@@ -25,7 +25,8 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from batsy.config import DATA_DIR
 
-LOGO = DATA_DIR / "assets" / "bat.svg"
+LOGO = Path(__file__).resolve().parent / "ui" / "assets" / "bat_emblem_transparent.svg"
+POSITION = DATA_DIR / "dock-position.json"
 FONTS = Path(__file__).resolve().parent / "ui" / "fonts"
 SIGNAL = QColor(255, 194, 14)
 BONE = QColor(238, 232, 218)
@@ -74,6 +75,7 @@ class Dock(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.resize(W, H)
         geo = QGuiApplication.primaryScreen().availableGeometry()
+        saved = self._saved_position()
         self.move(geo.right() - W - MARGIN + 1, geo.top() + TOP)
         self.bat = _bat_image(BAT_W * 2)  # drawn at half size: crisp on any scaling
         self.center = QPointF(W - 14 - BAT_W / 2, 14 + BAT_W * 0.25)  # the bat's centre in the window
@@ -82,6 +84,8 @@ class Dock(QWidget):
         self.bubble = 0.0      # 0 hidden .. 1 fully open
         self.you, self.text, self.title, self.thumb = "", "", "", None
         self.progress, self.plabel = None, ""  # the 3D printer's copy / print, under the bat
+        if saved:
+            self._place_center_at(*saved)
         self.anim = QVariantAnimation(self, duration=280, easingCurve=QEasingCurve.OutCubic)
         self.anim.valueChanged.connect(self._swell_to)
         self.banim = QVariantAnimation(self, duration=320, easingCurve=QEasingCurve.OutBack)
@@ -89,6 +93,42 @@ class Dock(QWidget):
         self.bubble_timer = QTimer(self, singleShot=True, timeout=self.close_bubble)
         self.breath = QTimer(self, interval=50, timeout=self.update)  # the gentle glow at rest
         self.setMouseTracking(True)
+        self._drag_at = None
+        self._dragged = False
+        self.setCursor(Qt.OpenHandCursor)
+
+    @staticmethod
+    def _saved_position() -> tuple[int, int] | None:
+        try:
+            value = json.loads(POSITION.read_text())
+            return int(value["x"]), int(value["y"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _save_position(self) -> None:
+        try:
+            POSITION.parent.mkdir(parents=True, exist_ok=True)
+            p = self.mapToGlobal(self.center.toPoint())
+            POSITION.write_text(json.dumps({"x": p.x(), "y": p.y()}))
+        except OSError:
+            pass
+
+    def _place_center_at(self, x: int, y: int) -> None:
+        """Keep the large, transparent dock window on-screen while the emblem can reach every edge."""
+        geo = QGuiApplication.primaryScreen().availableGeometry()
+        x = max(geo.left() + BAT_W // 2, min(int(x), geo.right() - BAT_W // 2))
+        y = max(geo.top() + BAT_W // 2, min(int(y), geo.bottom() - BAT_W // 2))
+        base_x, base_y = W - 14 - BAT_W / 2, 14 + BAT_W * 0.25
+        win_x = max(geo.left(), min(x - round(base_x), geo.right() - W + 1))
+        win_y = max(geo.top(), min(y - round(base_y), geo.bottom() - H + 1))
+        self.move(win_x, win_y)
+        self.center = QPointF(x - win_x, y - win_y)
+        self._shape()
+        self.update()
+
+    def _emit_origin(self) -> None:
+        g = self.mapToGlobal(self.center.toPoint())
+        emit({"event": "origin", "x": g.x(), "y": g.y()})
 
     # --- commands ---------------------------------------------------------------------------------------
     def handle(self, m: dict) -> None:
@@ -129,8 +169,7 @@ class Dock(QWidget):
         else:
             self._animate(self.banim, self.bubble, 0.0, 160)
         self._shape()
-        g = self.mapToGlobal(self.center.toPoint())
-        emit({"event": "origin", "x": g.x(), "y": g.y()})
+        self._emit_origin()
 
     def _gone(self) -> None:
         if self.swell > 0.95:
@@ -169,7 +208,11 @@ class Dock(QWidget):
         lines = QFontMetrics(f).boundingRect(QRect(0, 0, int(text_w), 2000), Qt.TextWordWrap, self._clip_text())
         h = max(lines.height() + (22 if self.title else 0) + (YOU_H if self.you else 0) + 26, 92 if self.thumb else 0)
         top = self.center.y() + BAT_W * 0.3 + 12 + (30 if self.progress is not None else 0)
-        return QRectF(W - 12 - BUBBLE_W, top, BUBBLE_W, min(h, H - top - 8))
+        left = max(12, min(self.center.x() - BUBBLE_W / 2, W - 12 - BUBBLE_W))
+        height = min(h, H - 16)
+        if top + height > H - 8:
+            top = max(8, self.center.y() - height - 12)
+        return QRectF(left, top, BUBBLE_W, height)
 
     def _clip_text(self) -> str:
         """The latest reply, from its start (it's one answer, read in order), cut at a word if it's long."""
@@ -184,7 +227,35 @@ class Dock(QWidget):
 
     # --- input ----------------------------------------------------------------------------------------
     def mousePressEvent(self, e) -> None:
-        emit({"event": "open"})
+        if e.button() == Qt.LeftButton and self._bat_rect().contains(e.position()):
+            self._drag_at = e.globalPosition().toPoint()
+            self._dragged = False
+            self.setCursor(Qt.ClosedHandCursor)
+            e.accept()
+
+    def mouseMoveEvent(self, e) -> None:
+        if self._drag_at is None or not (e.buttons() & Qt.LeftButton):
+            return
+        point = e.globalPosition().toPoint()
+        delta = point - self._drag_at
+        if delta.isNull():
+            return
+        current = self.mapToGlobal(self.center.toPoint())
+        self._place_center_at(current.x() + delta.x(), current.y() + delta.y())
+        self._drag_at = point
+        self._dragged = True
+        self._emit_origin()
+
+    def mouseReleaseEvent(self, e) -> None:
+        if e.button() != Qt.LeftButton or self._drag_at is None:
+            return
+        self._drag_at = None
+        self.setCursor(Qt.OpenHandCursor)
+        if self._dragged:
+            self._save_position()
+        else:
+            emit({"event": "open"})
+        self._dragged = False
 
     def enterEvent(self, e) -> None:
         self.bubble_timer.stop()  # reading it: keep it open

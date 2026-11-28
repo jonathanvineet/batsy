@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 from batsy.config import DATA_DIR
 
@@ -170,7 +171,7 @@ class Overlay:
             except ValueError:
                 continue
             if ev.get("event") == "origin":
-                logo = DATA_DIR / "assets" / "bat.svg"
+                logo = Path(__file__).resolve().parent / "ui" / "assets" / "bat_emblem_transparent.svg"
                 self.origin = {"x": ev["x"], "y": ev["y"], "logo": "batsy://file" + quote(str(logo)) if logo.exists() else ""}
                 self.send("origin", **self.origin)
             elif ev.get("event") == "open" and self.on_dock_open:
