@@ -171,13 +171,18 @@ def _run(app, path: Path, push: bool, job) -> None:
             job.step("Someone else pushed first: pulling their commits in")
             pc, pout = _git(path, "pull", "--rebase", "--autostash", "-q", "origin", "HEAD", timeout=180)
             if pc:
-                files = _git(path, "diff", "--name-only", "--diff-filter=U")[1].split()
-                _git(path, "rebase", "--abort")
-                app.announce(f"Committed, but someone else pushed changes to the same lines"
-                             + (f" in {', '.join(files[:3])}" if files else "")
-                             + ". I left everything as it was; those need merging by hand.")
-                return
-            app.announce("Someone else had pushed first. I pulled their changes in and I'm pushing again.")
+                ok, said = _resolve_with_claude(app, path, job)
+                if not ok:
+                    _git(path, "rebase", "--abort")
+                    app.announce(f"Committed, but the push needs a merge Claude couldn't finish: {said} "
+                                 f"I put everything back as it was.")
+                    return
+                app.announce(f"Claude merged the clash: {said} Pushing it now.")
+                merged = True
+            else:
+                merged = False
+            if not merged:
+                app.announce("Someone else had pushed first. I pulled their changes in and I'm pushing again.")
             code, out = _git(path, "push", "-q", "origin", "HEAD", timeout=180)
         if code:
             app.announce(f"Committed, but the push failed: {out[-200:]}")
@@ -186,6 +191,45 @@ def _run(app, path: Path, push: bool, job) -> None:
         app.announce(f"Committed and pushed {name}." if status else f"Pushed {name}.")
     else:
         app.announce(f"Committed {name}. Say push it when you want it on GitHub.")
+
+
+def _resolve_with_claude(app, path: Path, job) -> tuple[bool, str]:
+    """A rebase stopped on a conflict (you and someone else changed the same lines). Claude edits only the conflicted
+    files (no git: Batsy runs every git command itself); Batsy checks the markers are gone and carries the rebase on.
+    A rebase can stop more than once (one stop per commit of yours): up to 5 rounds. (False, why) when it can't."""
+    import os
+
+    from batsy import claude_code
+
+    told = []
+    for _ in range(5):
+        files = [f for f in _git(path, "diff", "--name-only", "--diff-filter=U")[1].split() if f]
+        if not files:
+            return False, "git stopped, but not on a file conflict."
+        job.step(f"Asking Claude to merge {', '.join(files[:3])}")
+        app.announce(f"Someone else changed the same lines in {', '.join(files[:3])}. Asking Claude to merge them.")
+        theirs = _git(path, "log", "-3", "--format=%an: %s", "REBASE_HEAD", "--not", "HEAD")[1] or ""
+        brief = (f"A git rebase in {path} stopped on conflicts in: {', '.join(files)}. Inside <<<<<<< / ======= / "
+                 f">>>>>>> markers, the upper side is what's on GitHub (someone else's newer work) and the lower side "
+                 f"is Jonathan's commit being replayed on top. Edit ONLY those files: keep what both sides meant (both "
+                 f"features working), remove every conflict marker, change nothing else. Don't run git or any other "
+                 f"command. Their commits: {theirs[:300]}. When done, reply with one short sentence a person can hear: "
+                 f"what each side changed and how you combined them, under 30 words.")
+        said = claude_code.run(brief, f"merge: {', '.join(files)[:40]}", cwd=str(path), timeout=900, cfg=app.cfg,
+                               args=["--allowedTools", "Read,Edit,MultiEdit,Grep,Glob"]) or ""
+        if claude_code.limited(said):
+            return False, said
+        left = [f for f in files if re.search(r"^(<{7}|>{7})( |$)", (path / f).read_text(errors="replace"), re.M)]
+        if left:
+            return False, f"conflict markers are still in {', '.join(left[:3])}."
+        told.append(said.strip().splitlines()[0][:400] if said.strip() else "")
+        job.step("Checking Claude's merge and carrying on")
+        _git(path, "add", "--", *files)
+        r = subprocess.run(["git", "-C", str(path), "rebase", "--continue"], capture_output=True, text=True, timeout=120,
+                           env={**os.environ, "GIT_EDITOR": "true"})
+        if r.returncode == 0:
+            return True, " ".join(t for t in told if t) or "done."
+    return False, "it kept stopping on more conflicts."
 
 
 def _commit(path: Path, msg: str) -> tuple[int, str]:
