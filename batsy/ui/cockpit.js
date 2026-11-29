@@ -37,17 +37,20 @@ function render(d) {
 
   // machines
   const ms = d.machines || [];
+  // each machine: three rings, CPU outside, temperature in the middle, RAM inside; the numbers under it
   $('#machines .rows').innerHTML = ms.map(m => {
-    if (!m.online) return `<div class="m"><div class="name"><i class="dot ${m.online === false ? 'off' : ''}"></i>${esc(m.name)}
-      <small>${m.online === false ? 'off' : 'checking'}</small></div></div>`;
-    const hot = (m.temp || 0) >= 90;
-    const ai = m.ai ? (m.ai.serving ? `<div class="ai">🧠 ${esc((m.ai.model || 'AI').split(':')[0])}${m.ai.first_s ? ` · speaks in ${m.ai.first_s}s` : ''}</div>`
-      : '<div class="ai" style="color:var(--muted)">AI on standby</div>') : '';
-    return `<div class="m"><div class="name"><i class="dot on"></i>${esc(m.name)}<small>${m.battery != null ?
-      `🔋 ${m.battery}%${m.charging ? ' ⚡' : ''}` : ''}</small></div>
-      <div class="gauges">${gauge('CPU', Math.round(m.cpu || 0) + '%', m.cpu)}${gauge('Temp', (m.temp ?? '–') + '°', m.temp, hot)}
-      ${gauge('RAM', m.ram_used_gb != null ? `${m.ram_used_gb}/${m.ram_total_gb}G` : Math.round(m.ram || 0) + '%', m.ram)}</div>${ai}</div>`;
+    if (!m.online) return `<div class="mc off"><svg viewBox="0 0 64 64">${[28, 21, 14].map(r => `<circle class="bg" cx="32" cy="32" r="${r}"/>`).join('')}</svg>
+      <b>${esc(m.name)}</b><small>${m.online === false ? 'off' : 'checking'}</small></div>`;
+    const temp = m.temp ?? 0, hot = temp >= 90, ram = m.ram ?? (m.ram_used_gb && m.ram_total_gb ? m.ram_used_gb / m.ram_total_gb * 100 : 0);
+    const arc = (r, pct, cls) => { const c = 2 * Math.PI * r, v = Math.max(0, Math.min(100, pct || 0));
+      return `<circle class="bg" cx="32" cy="32" r="${r}"/><circle class="${cls}" cx="32" cy="32" r="${r}" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - v / 100)}"/>`; };
+    const ai = m.ai && m.ai.serving ? `<em class="ai">🧠 ${esc((m.ai.model || 'AI').split(':')[0])}</em>` : '';
+    return `<div class="mc${hot ? ' hot' : ''}"><svg viewBox="0 0 64 64">${arc(28, m.cpu, 'cpu')}${arc(21, temp, 'tmp')}${arc(14, ram, 'ram')}
+      <text x="32" y="36">${Math.round(temp)}°</text></svg>
+      <b>${esc(m.name)}${m.battery != null ? ` <small>${m.battery}%${m.charging ? '⚡' : ''}</small>` : ''}</b>
+      <small class="v"><i class="k cpu"></i>${Math.round(m.cpu || 0)}% <i class="k ram"></i>${m.ram_used_gb != null ? m.ram_used_gb + '/' + m.ram_total_gb + 'G' : Math.round(ram) + '%'}</small>${ai}</div>`;
   }).join('') || '<p class="empty">No machines yet.</p>';
+  $('#machines h2').innerHTML = 'Machines <span class="legend"><i class="k cpu"></i>CPU <i class="k tmp"></i>temp <i class="k ram"></i>RAM</span>';
 
   // connected devices (+ the printer)
   const dev = [...(d.devices || [])];
@@ -55,6 +58,19 @@ function render(d) {
   const up = dev.filter(x => x.online).length;
   $('#devices ul').innerHTML = dev.map(x => `<li class="${x.online ? '' : 'down'}"><i class="dot ${x.online ? 'on' : 'off'}"></i>
     <span>${esc(x.name)}${x.via ? ` <small>· ${esc(x.via)}</small>` : ''}</span></li>`).join('');
+  // parcels on their way (parcels.py): their own panel, the shop's order and the courier's latest status
+  const parcels = d.parcels || [];
+  $('#orders').hidden = !parcels.length;
+  // what it is, then the courier's latest scan: what happened, where, when, and the expected day if it has one
+  $('#orders ul').innerHTML = parcels.map(p => {
+    const what = p.item ? p.item.replace(/\s+for$/, '').replace(/^\d+-Channel\s+\S+\s+/, '').split(/[|(]/)[0].slice(0, 30) : `${p.shop} #${p.order}`;
+    const scan = [p.status, p.where, p.when ? parcelWhen(p.when) : ''].filter(Boolean).join(' · ');
+    const done = p.delivered, est = (p.expected || '').startsWith('est.');
+    return `<li class="${done ? 'done' : ''}"><div class="o-top"><b>${esc(what)}</b>
+        <span class="o-eta${est ? ' est' : ''}">${done ? 'Delivered ✓' : esc((p.expected || '').replace('est. ', ''))}${est && !done ? '<small> est.</small>' : ''}</span></div>
+      <div class="o-track">${Array.from({length: (p.steps || 6) + 1}, (_, i) => `<i class="${i <= (p.step || 0) ? 'on' : ''}"></i>`).join('')}</div>
+      <small class="o-scan">${esc(scan)}${p.shop ? ` · ${esc(p.shop)}` : ''}</small></li>`;
+  }).join('');
   const off = ms.filter(m => m.online === false).map(m => m.name);
   $('#health').textContent = `${up} of ${dev.length} devices online` + (off.length ? ` · ${off.join(', ')} off` : '');
 
@@ -63,6 +79,13 @@ function render(d) {
   $('#claude').innerHTML = c ? ['session', 'week'].map(k => ring(k === 'session' ? '5-hour' : 'Week', (c[k] || {}).pct)).join('') : '';
 
   renderWidgets(d);
+}
+
+function parcelWhen(iso) {  // "today 4:01 PM", "yesterday 9:10 AM", "Thu 2:30 PM"
+  const d = new Date(iso), now = new Date(), day = 86400000;
+  const t = d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+  const diff = Math.floor((new Date(now.toDateString()) - new Date(d.toDateString())) / day);
+  return (diff === 0 ? 'today ' : diff === 1 ? 'yesterday ' : d.toLocaleDateString([], {weekday: 'short'}) + ' ') + t;
 }
 
 function gauge(label, value, pct, hot = false) {
@@ -81,13 +104,14 @@ function renderWidgets(d) {
   let html = '<p class="sub">Not connected</p>';
   if (p && p.connected) {
     if (p.printing || p.paused) {
-      const pct = p.progress || 0, left = p.remaining_s;
-      html = `<div class="big">${pct < 10 ? pct.toFixed(1) : Math.round(pct)}%</div>
-        <div class="line">${esc((p.job || '').split(' · ')[0])}</div>
-        <div class="sub">${p.paused ? 'Paused' : left ? `${dur(Math.round(left))} left · done ${new Date(Date.now() + left * 1000)
-          .toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}` : 'Printing'} · ${Math.round(p.hotend || 0)}° / ${Math.round(p.bed || 0)}°</div>
-        <div class="bar"><i style="width:${pct}%"></i></div>`;
-    } else html = `<div class="line">Idle</div><div class="sub">Nozzle ${Math.round(p.hotend || 0)}° · bed ${Math.round(p.bed || 0)}°</div>`;
+      const pct = p.progress || 0, left = p.remaining_s, c = 2 * Math.PI * 26;
+      html = `<div class="pr"><svg viewBox="0 0 64 64"><circle class="bg" cx="32" cy="32" r="26"/><circle class="fg" cx="32" cy="32" r="26"
+          stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - pct / 100)}"/><text x="32" y="37">${Math.round(pct)}%</text></svg>
+        <div><div class="line">${esc((p.job || '').split(' · ')[0])}</div>
+        <div class="sub">${p.paused ? 'Paused' : left ? `${dur(Math.round(left))} · done ${new Date(Date.now() + left * 1000)
+          .toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}` : 'Printing'}</div>
+        <div class="sub">${Math.round(p.hotend || 0)}° / ${Math.round(p.bed || 0)}°</div></div></div>`;
+    } else html = `<div class="line">Idle</div><div class="sub">${Math.round(p.hotend || 0)}° · bed ${Math.round(p.bed || 0)}°</div>`;
   }
   $('#w-printer .body').innerHTML = html;
   drawShop(d.shop);
@@ -106,10 +130,11 @@ function renderWidgets(d) {
   // today (the to-dos under the clock) + the next reminder
   const b = d.batsy || {}, today = (b.today || []).map(t => typeof t === 'string' ? {text: t} : t);
   const rem = b.next_reminder;
-  $('#w-today .body').innerHTML = (rem ? `<div class="sub">⏰ ${esc(rem.what)} · ${new Date(rem.at * 1000)
-    .toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</div>` : '') +
-    (today.length ? '<ul>' + today.slice(0, 4).map(t => `<li class="${t.done ? 'done' : ''}">${esc(t.text)}</li>`).join('') + '</ul>'
-      : '<p class="sub">Nothing planned</p>');
+  const coming = b.coming || today.map(t => ({...t, when: 'today'}));
+  $('#w-today .body').innerHTML = (coming.length ? '<ul>' + coming.slice(0, 4).map(t => `<li class="${t.done ? 'done' : ''}"
+      title="${esc(t.full || t.text)}"><span>${esc(t.text)}</span><time>${esc(t.when || '')}</time></li>`).join('') + '</ul>'
+      : '<p class="sub">Nothing coming up</p>') +
+    (rem ? `<div class="sub rem">⏰ ${esc(rem.what)} · ${new Date(rem.at * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}</div>` : '');
   drawTracking(d.tracking || []);
 }
 

@@ -412,6 +412,7 @@ class Hub:
                 "asks": [a["question"] for a in act["asks"]][:3],
                 "next_reminder": {"what": rem[0].get("what") or "timer", "at": int(rem[0]["next_run"])} if rem else None,
                 "today": self._today(),  # the day's to-dos, shown under the clock
+                "coming": self._coming(),  # the cockpit: today's and the week's, short, with the day and time
                 "listening_paused": time.time() < getattr(self.app, "muted_mic_until", 0.0),
                 "voice_muted": time.time() < getattr(self.app.speaker, "muted_until", 0.0)}
 
@@ -426,6 +427,27 @@ class Hub:
             rows = sorted(rows, key=lambda r: bool(r["done"]))[:4]  # still to do first, ticked ones after
             return [{"text": r["text"], "done": bool(r["done"])} for r in rows]
         except Exception:
+            return []
+
+    @staticmethod
+    def _coming(days: int = 7) -> list[dict]:
+        """Today's to-dos and the week's dates, each short ("QoreChain dev fest workshop 4") with when ("Tue 6 PM")."""
+        import datetime as dt
+
+        from batsy import agenda_short
+        from batsy.memory_store import get_store
+
+        try:
+            st, out = get_store(), []
+            for k in range(days):
+                day = dt.date.today() + dt.timedelta(days=k)
+                for r in st.agenda_for(day.isoformat()):
+                    if k and r["done"]:
+                        continue
+                    out.append({**agenda_short.item(r["text"], day), "done": bool(r["done"])})
+            return sorted(out, key=lambda x: (x["done"], x["at"]))[:6]
+        except Exception:
+            log.exception("coming up")
             return []
 
     # --- buttons -----------------------------------------------------------------------------------------

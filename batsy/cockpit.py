@@ -215,6 +215,12 @@ def payload(app) -> dict:
         out["tracking"] = [tracker.status(t) for t in tracker.active()]
     except Exception as e:
         log.debug("tracking: %s", e)
+    try:  # parcels on their way (parcels.py): shown in their own Orders panel
+        from batsy import parcels
+
+        out["parcels"] = parcels.cockpit()
+    except Exception as e:
+        log.debug("parcels: %s", e)
     try:  # the company (batsy/shop/): the queue, what's printing, the month's money
         from batsy.shop import reports as shop_reports
 

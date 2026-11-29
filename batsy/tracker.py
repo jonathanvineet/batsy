@@ -243,7 +243,15 @@ def refresh(app, tid: int, first: bool = False) -> None:
         app.announce(f"New dates for {cur['name']}: " + "; ".join(f"{x['what']}, {_when(x['when'])}" for x in new[:3]))
 
 
-RANK = {"web": 0, "page": 1, "email": 2}
+RANK = {"you": -2, "changed": -1, "web": 0, "page": 1, "email": 2}  # you said so > a changed date > the site > ...
+
+
+def _rank(x: dict) -> int:
+    return RANK["changed"] if x.get("changed") and x.get("source") == "email" else RANK.get(x.get("source"), 3)
+
+
+def _step(x: dict) -> str:
+    return next((k for k in ("submi", "regist", "result", "winner", "final", "demo", "judg") if k in x["what"].lower()), "")
 
 
 def _same(a: dict, b: dict) -> bool:
@@ -264,11 +272,22 @@ def _merge(old: list[dict], new: list[dict]) -> list[dict]:
     have_web = any(x.get("source") == "web" for x in [*old, *new])
     horizon = (dt.date.today() + dt.timedelta(days=200)).isoformat()
     out: list[dict] = []
-    for x in sorted([*old, *new], key=lambda x: RANK.get(x.get("source"), 3)):
-        if x.get("source") == "email" and (x["when"][:10] > horizon or have_web and not x.get("changed")):
-            continue  # with the official timeline in hand, an email only counts when it says a date changed
-        if not any(_same(x, y) for y in out):
-            out.append(x)
+    for x in sorted([*old, *new], key=_rank):
+        known = [y for y in [*old, *new] if y.get("source") in ("web", "page", "you")]
+        moves = x.get("changed") and _step(x) and any(_step(y) == _step(x) for y in known)
+        if x.get("source") == "email" and (x["when"][:10] > horizon or have_web and not moves):
+            continue  # with the official timeline in hand, an email only counts when it moves a step that's on it
+        if any(_same(x, y) for y in out):
+            continue
+        if _rank(x) < 0 and _step(x):  # a moved deadline (or yours): the old date for the same step goes
+            out = [y for y in out if not (_step(y) == _step(x) and _rank(y) >= 0 and
+                                          abs((dt.date.fromisoformat(y["when"][:10]) -
+                                               dt.date.fromisoformat(x["when"][:10])).days) <= 7)]
+        elif any(_step(x) and _step(y) == _step(x) and _rank(y) < 0 and
+                 abs((dt.date.fromisoformat(y["when"][:10]) - dt.date.fromisoformat(x["when"][:10])).days) <= 7
+                 for y in out):
+            continue  # an older date for a step that's been moved
+        out.append(x)
     return sorted(out, key=lambda x: x["when"])
 
 
@@ -474,6 +493,10 @@ def start_watching(app) -> None:
 # --- what it shows -------------------------------------------------------------------------------------------------------
 # what you've already done takes its deadline off the countdown: "I registered" -> "Registrations close" is done
 STEPS = {"regist": r"regist|sign(?:ed)? ?up|enrol", "submi": r"submi", "team": r"team"}
+FIX = re.compile(r"\b(?:it |the (?:submission|deadline|hackathon|event|thing) )?(?P<verb>ends|ending|closes|is due|due|"
+                 r"deadline is|submission is|starts|opens|results? (?:are|is|come out))\s+(?:on\s+)?"
+                 r"(?P<when>(?:today|tonight|tomorrow|on |this |next |\d|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|"
+                 r"jun|jul|aug|sep|oct|nov|dec).*)$")
 DID = re.compile(r"\b(?:i|we)(?:'ve| have)? (?:just |already |finally )?(?P<verb>registered|signed up|enrolled|"
                  r"submitted|formed (?:a |our )?team|made (?:a |our )?team|joined (?:a |the )?team)\b")
 
@@ -570,6 +593,24 @@ def handle(app, n: str) -> str | None:
     t = next((x for x in items if any(re.search(rf"\b{k}\b", n) for k in x["keywords"] if k not in GENERIC | KINDS)),
              None) or _heard(items, n) or \
         (items[0] if len(items) == 1 and re.search(r"\b(?:hackathon|it|the event|tracking)\b", n) else None)
+    fix = FIX.search(n)
+    if fix and t:
+        from batsy import mail
+
+        words = re.sub(r"\b(\d{1,2})[ :]?(\d{2})\s*(am|pm)\b", r"\1:\2 \3", fix.group("when"))  # "1159 pm" (as heard)
+        when = mail.when_to_date(words)
+        if when:
+            what = {"start": "Starts", "open": "Opens", "result": "Results"}.get(fix.group("verb")[:5].rstrip("s"),
+                                                                                "Submission deadline")
+            x = {"what": what, "when": when, "source": "you"}
+            with _lock:
+                all_ = _load()
+                cur = next(y for y in all_ if y["id"] == t["id"])
+                cur["timeline"] = _merge(cur.get("timeline", []), [x])
+                _save(all_)
+            _schedule(cur, [x])
+            _to_brain(cur)
+            return f"Got it. {t['name']}: {what.lower()} {_when(when)}. That's what the cockpit counts down to now."
     did = DID.search(n)
     if did:
         kind = _kind(did.group("verb")) or "team"
