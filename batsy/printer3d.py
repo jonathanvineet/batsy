@@ -176,6 +176,8 @@ class Printer:
         line = raw.decode(errors="replace").strip()
         if not line:
             return
+        if "cold extrusion" in line.lower():  # the nozzle wasn't hot: the printer ignored an extrusion
+            self.cold_extrusion = True
         m = TEMPS.search(line)
         if m:
             self.state.update(hotend=float(m.group(1)), hotend_target=float(m.group(2)), bed=float(m.group(3)),
@@ -452,6 +454,14 @@ class Printer:
             from batsy import vault_capture
 
             vault_capture.print_ended(st.get("job") or "print", state, error=st.get("error") or "")
+            try:  # what it took off the spool: the G-code's filament up to where it stopped
+                from batsy import filament
+                from batsy.shop import gcode as shop_gcode
+
+                g = shop_gcode.used(st["gcode"], line=st.get("line"))["grams"] if st.get("gcode") else 0
+                filament.used(g, st.get("job") or "", self._say)
+            except Exception:
+                log.exception("filament")
         if state == "done":
             self.state.update(progress=100, finished_at=time.time())
             self._say(f"The print is done: {st.get('job')}. Let the bed cool before taking it off.")
@@ -669,13 +679,97 @@ class Printer:
             self.send(c, 30)
         return f"Moved {axis} by {mm:g} millimetres."
 
+    def load_filament(self, temp: int = 200, feed_mm: int = 500, speed: float = 3.0, more: bool = False) -> str:
+        """A new spool: heat the nozzle, then the extruder pulls the new filament in and pushes the old colour out
+        (about 2 minutes at 3 mm/s), in 90 mm moves (Marlin won't take one long extrusion), bed 5 mm down so the
+        purge falls clear. stop_load() halts it and turns the heat off."""
+        if self.state.get("printing") or self.state.get("loading"):
+            return "The printer is busy."
+        if not self.ser:
+            return "The printer isn't connected."
+        if more:  # "purge more": another 10 cm, no bed move
+            feed_mm = 100
+        self.state["loading"], self.stop_loading, self.cold_extrusion = True, False, False
+
+        def wait(secs: float) -> bool:
+            end = time.time() + secs
+            while time.time() < end:
+                if self.stop_loading:
+                    return False
+                time.sleep(0.5)
+            return True
+
+        def go():
+            try:
+                self.send(f"M104 S{temp}")
+                if not more:
+                    self._say(f"Heating the nozzle to {temp} degrees to load the new filament.")
+                end, hot = time.time() + 300, 0
+                while time.time() < end and not self.stop_loading:
+                    self.send("M105", 5, until=r"T:")
+                    # hot for real: three readings in a row at the temperature, then a few seconds to settle
+                    hot = hot + 1 if (self.state.get("hotend") or 0) >= temp - 3 else 0
+                    if hot >= 3:
+                        time.sleep(5)
+                        break
+                    time.sleep(2)
+                else:
+                    if not self.stop_loading:
+                        self._say("The nozzle didn't get hot enough, so I stopped.")
+                    return
+                if self.stop_loading:
+                    return
+                for c in (("M83",) if more else ("G91", "G1 Z5 F600", "G90", "M83")):  # bed 5 mm down (Ender-5: Z+ = down)
+                    self.send(c, 15)
+                self._say("Purging another 10 centimetres." if more else
+                          f"Hot. Pulling the new filament through the tube and purging the old colour out, about "
+                          f"{round(feed_mm / speed / 60)} minutes.")
+                done = 0
+                while done < feed_mm and not self.stop_loading:
+                    step = min(90, feed_mm - done)
+                    self.send(f"G1 E{step} F{speed * 60:g}", 10)
+                    done += step
+                    if not wait(step / speed):
+                        break
+                if self.stop_loading:
+                    return
+                self.send("G1 E-1.5 F1800", 10)  # a little back, so it doesn't ooze while cooling
+                if getattr(self, "cold_extrusion", False):
+                    self._say("The printer refused to push the filament: it said the nozzle wasn't hot enough. "
+                              "Nothing was purged. Try again in a minute.")
+                else:
+                    self._say("Done. If the old colour is still coming out, say purge more, or tap Purge more. "
+                              "Pull the purged blob off once it's cooled for a few seconds.")
+            except Exception as e:
+                log.warning("load filament: %s", e)
+                self._say(f"Loading stopped: {e}")
+            finally:
+                try:
+                    self.send("M104 S0")
+                except Exception:
+                    pass
+                self.state["loading"] = False
+
+        threading.Thread(target=go, daemon=True, name="load-filament").start()
+        return "Loading the filament: heating up first."
+
+    def stop_load(self) -> str:
+        self.stop_loading = True
+        try:
+            self.send("M410")  # stop the moves already queued, now
+            self.send("M104 S0")
+        except Exception:
+            pass
+        return "Stopped loading. Heater off."
+
     def motors_off(self) -> str:
         self.send("M84")
         return "Motors off. You can move the head by hand now."
 
     def pause(self) -> str:
         if self._streaming():
-            return self._control("pause", "Paused. The printer finishes the move it's on and keeps its temperature.")
+            return self._control("pause", "Paused. The head moves to its corner and the bed stays where it is; it "
+                                          "keeps its temperature. Resume puts it back exactly where it was.")
         self.send("M25")
         self.state["paused"] = True
         return "Paused."
@@ -963,6 +1057,12 @@ def _print(app, pr: Printer, what: str, proc: str | None) -> str | None:
     when = f" It takes about {slicer._say_time(r['time'])}" if r.get("time") else ""
     grams = f" and {round(r['grams'])} grams of filament" if r.get("grams") else ""
     warn = (" " + re.sub(r"\s*Lie it down instead\?", "", r["warn"])) if r.get("warn") else ""  # one question only
+    try:  # not enough on the spool: said before it starts
+        from batsy import filament
+
+        warn += filament.enough(r.get("grams") or 0)
+    except Exception:
+        pass
     if not app._confirm_now(f"Print {model.stem.replace('_', ' ')} with {r['process']}?{when}{grams}.{warn} Is the bed clear?"):
         return "Okay, not printing."
     return pr.print_now(Path(r["gcode"]), model.stem.replace("_", " "))

@@ -262,7 +262,19 @@ class Hub:
     # --- the data ---------------------------------------------------------------------------------------
     def status(self) -> dict:
         self.last_seen = time.time()
-        out = {"t": int(time.time()), "machines": [self._laptop()], "claude": self._claude(),
+        try:
+            from batsy import filament
+
+            so_far = 0.0  # a print running now: its filament so far comes off the loaded spool on screen, live
+            pr = getattr(self.app, "printer3d", None)
+            if pr is not None and pr.state.get("printing") and pr.state.get("gcode"):
+                from batsy.shop import gcode as shop_gcode
+
+                so_far = shop_gcode.used(pr.state["gcode"], fraction=(pr.state.get("progress") or 0) / 100)["grams"]
+            spools = filament.status(so_far)  # the printer card: the spools, which one's loaded, how much is left
+        except Exception:
+            spools = None
+        out = {"t": int(time.time()), "machines": [self._laptop()], "claude": self._claude(), "filament": spools,
                "spotify": self._spotify(), "batsy": self._batsy(),
                "events": [e for e in getattr(self.app, "events", []) if time.time() - e["t"] < 600][-5:]}
         mp = getattr(self.app, "model_preview", None)
@@ -1225,6 +1237,31 @@ def _handler(hub: Hub):
                 return self._send(200, {"token": token(), "remote": hub.remote_url()})
             if not self._authed():
                 return
+            if self.path == "/api/filament":  # the printer card: tap a spool = it's loaded; or it's empty
+                from batsy import filament
+
+                b = self._body()
+                sid, act = int(b.get("id") or 0), str(b.get("action") or "")
+                if act == "load":
+                    sp = filament.load(spool_id=sid)
+                    return self._send(200, {"ok": bool(sp), "say": f"{sp['colour'].title()} is loaded." if sp else
+                                            "No such spool.", "filament": filament.status()})
+                if act == "feed":  # the new spool's in the extruder: heat, pull it in, purge the old colour out
+                    sp = filament.load(spool_id=sid)
+                    pr = getattr(hub.app, "printer3d", None)
+                    if not sp or pr is None:
+                        return self._send(200, {"ok": False, "say": "No such spool." if not sp else "No printer."})
+                    return self._send(200, {"ok": True, "say": pr.load_filament(), "filament": filament.status()})
+                if act == "more":  # the old colour's still coming out: another 10 cm
+                    pr = getattr(hub.app, "printer3d", None)
+                    return self._send(200, {"ok": True, "say": pr.load_filament(more=True) if pr else "No printer."})
+                if act == "stop":
+                    pr = getattr(hub.app, "printer3d", None)
+                    return self._send(200, {"ok": True, "say": pr.stop_load() if pr else "No printer."})
+                if act == "empty":
+                    filament.handle(hub.app, f"the {next((x['colour'] for x in filament.spools() if x['id'] == sid), '')} spool is empty")
+                    return self._send(200, {"ok": True, "filament": filament.status()})
+                return self._send(400, {"error": "action is load, feed, stop or empty"})
             if self.path == "/api/browser/visit":  # the browser extension: the tab you switched to (title + address)
                 from batsy import browser
 

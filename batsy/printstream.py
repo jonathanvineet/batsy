@@ -120,6 +120,7 @@ class Stream:
             if not self.send(n, self.lines[i]):
                 n, i = self._back(n, i)
                 continue
+            self._track(self.lines[i])
             n, i = n + 1, i + 1
             self.st["line"] = i
         self.st["state"] = "done"
@@ -140,6 +141,7 @@ class Stream:
         if what == "pause":
             self.st["state"] = "paused"
             self.save(True)
+            spot = self._park()
             while True:  # wait here; the printer finishes the moves it has and holds its temperatures
                 time.sleep(0.5)
                 while self.ser.in_waiting:
@@ -148,6 +150,7 @@ class Stream:
                     nxt = CONTROL.read_text().strip()
                     CONTROL.unlink(missing_ok=True)
                     if nxt == "resume":
+                        self._unpark(spot)
                         self.st["state"] = "printing"
                         self.save(True)
                         return False
@@ -157,6 +160,58 @@ class Stream:
         if what == "cancel":
             return self._cancel()
         return False
+
+    # --- pause: the head goes home (X and Y only: the bed, Z, never moves), and back exactly where it was ----------
+    feed, e_mode, xyz_mode = 1500.0, "M83", "G90"
+
+    def _track(self, line: str) -> None:
+        """What the G-code has set so far, to put back after a pause: the feed rate and the positioning modes."""
+        word = line.split(" ", 1)[0].upper()
+        if word in ("G0", "G1"):
+            m = re.search(r"\bF([\d.]+)", line, re.I)
+            if m:
+                self.feed = float(m.group(1))
+        elif word in ("M82", "M83"):
+            self.e_mode = word
+        elif word in ("G90", "G91"):
+            self.xyz_mode = word
+
+    def _raw(self, cmd: str, timeout: float = 30) -> list[str]:
+        """An unnumbered command and its answer (between numbered lines, like the cancel moves)."""
+        self.ser.write((cmd + "\n").encode())
+        got, end = [], time.time() + timeout
+        while time.time() < end:
+            line = self.read()
+            if line:
+                got.append(line)
+            if line.startswith("ok"):
+                break
+        return got
+
+    def _park(self) -> dict | None:
+        """Finish the moves already sent, note where the nozzle is, pull the filament back a little and home X and Y.
+        Z isn't touched: the bed stays exactly where it is."""
+        try:
+            self._raw("M400", 120)  # every move already queued, done
+            pos = {}
+            for line in self._raw("M114", 10):
+                for k, v in re.findall(r"\b([XYZE]):(-?[\d.]+)", line):
+                    pos.setdefault(k, float(v))
+            if "X" not in pos or "Y" not in pos:
+                return None
+            for cmd in ("M83", "G1 E-1.5 F1800", "G28 X Y"):  # no ooze while it waits; the head to its corner
+                self._raw(cmd, 60)
+            return pos
+        except Exception:
+            return None
+
+    def _unpark(self, pos: dict | None) -> None:
+        """Back to exactly where it stopped, the filament pushed back, the feed rate and modes as the G-code had them."""
+        if not pos:
+            return
+        for cmd in ("G90", f"G1 X{pos['X']:.3f} Y{pos['Y']:.3f} F6000", "M400", "M83", "G1 E1.5 F1800",
+                    self.e_mode, self.xyz_mode, f"G1 F{self.feed:g}"):
+            self._raw(cmd, 60)
 
     def _cancel(self) -> bool:
         for cmd in ("M104 S0", "M140 S0", "M107", "G91", "G1 Z10 F600", "G90", "G28 X Y", "M84"):

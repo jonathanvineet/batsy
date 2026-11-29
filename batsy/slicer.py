@@ -522,8 +522,93 @@ def slice_model(model: Path, process: str | None = None, overrides: dict | None 
         overrides = {**sticky, **(overrides or {})}
         label = label or "custom"
     what = plate_name([model, *(others or [])])
-    with activity.work(f"Slicing {what}", "slice", f"Slicing {what} with {process or settings().get('default', 'your preset')} (OrcaSlicer)"):
+    with _one_at_a_time(what), activity.work(f"Slicing {what}", "slice",
+                                             f"Slicing {what} with {process or settings().get('default', 'your preset')} (OrcaSlicer)"):
+        _room_for(model)
         return _slice_model(model, process, overrides, label, filament_overrides, others)
+
+
+# --- heavy slices can't take the laptop down (30 Nov: four 1.8 M-triangle lithophanes at 0.08 mm froze it until it
+# rebooted). One slice at a time across every process (the print expert runs `batsy print slice` on its own), only
+# with enough free memory, and OrcaSlicer itself capped so a runaway slice is stopped instead of the whole laptop.
+SLICE_LOCK = DATA_DIR / "slice.lock"
+HUGE = 800_000          # triangles: past this, no shape analysis of our own (the preset decides brim and supports)
+NEED_FREE_GB = 2.5      # free memory to start a heavy slice
+ORCA_MAX = "4G"         # OrcaSlicer's memory ceiling
+
+
+class _one_at_a_time:
+    def __init__(self, what: str):
+        self.what = what
+
+    def __enter__(self):
+        import fcntl
+
+        self.f = open(SLICE_LOCK, "w")
+        try:
+            fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log.info("slicing %s: waiting for the slice before it to finish", self.what)
+            fcntl.flock(self.f, fcntl.LOCK_EX)  # queued behind the one running now
+        return self
+
+    def __exit__(self, *exc):
+        import fcntl
+
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
+
+
+def triangles(model: Path) -> int:
+    """A binary STL's triangle count, from its header (0 when unknown)."""
+    try:
+        if model.suffix.lower() != ".stl":
+            return 0
+        with open(model, "rb") as f:
+            f.read(80)
+            n = int.from_bytes(f.read(4), "little")
+        return n if model.stat().st_size == 84 + n * 50 else 0
+    except OSError:
+        return 0
+
+
+def free_gb() -> float:
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / 1e6
+    except OSError:
+        pass
+    return 99.0
+
+
+def _close_cockpit() -> None:
+    import os
+    import signal
+
+    for pid in (int(x) for x in os.listdir("/proc") if x.isdigit()):
+        try:
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+        except OSError:
+            continue
+        if b"batsy.cockpit_window" in cmd:
+            os.kill(pid, signal.SIGTERM)
+            log.info("closed the cockpit window to make room for a heavy slice")
+            time.sleep(3)
+
+
+def _room_for(model: Path) -> None:
+    """A heavy mesh waits (up to 3 minutes) for enough free memory; then it's refused, never forced."""
+    if triangles(model) < 300_000:
+        return
+    if free_gb() < NEED_FREE_GB:  # the cockpit's web view holds about 1 GB and reopens by itself: make room first
+        _close_cockpit()
+    end = time.time() + 180
+    while free_gb() < NEED_FREE_GB and time.time() < end:
+        time.sleep(5)
+    if free_gb() < NEED_FREE_GB:
+        raise ValueError(f"there isn't enough free memory to slice {model.stem} safely "
+                         f"({free_gb():.1f} GB free, it needs {NEED_FREE_GB} GB). Close Brave or something big and ask again.")
 
 
 _busy = threading.Lock()  # a slice running (from handle): another request waits its turn instead of piling on
@@ -615,7 +700,10 @@ def _slice_model(model: Path, process: str | None = None, overrides: dict | None
     # Arc fitting off: OrcaSlicer turned near-straight curves into G2/G3 arcs with radii up to 2 m, and the
     # Ender-5 Pro's Marlin can misread one of those as a full circle and race the head to the bed's edge. That's
     # what shifted tree2 a few mm up (19 Nov). Plain short moves print the same curves safely.
-    auto, decided = smart([model, *(others or [])])  # brim and supports by shape; what you asked for still wins
+    if max(triangles(m) for m in [model, *(others or [])]) > HUGE:  # (the shape analysis alone is heavy at this size)
+        auto, decided = {}, ["a very detailed mesh: brim and supports as the preset has them"]
+    else:
+        auto, decided = smart([model, *(others or [])])  # brim and supports by shape; what you asked for still wins
     proc = {**flatten(json.loads(pfile.read_text()), "process"), "enable_arc_fitting": ["0"], **auto, **(overrides or {})}
     log.info("slicing %s: %s", plate_name([model, *(others or [])]), "; ".join(decided))
     for cfg in (printer, proc):  # everything is complete now: no "only for printer X" checks against Orca's bundles
@@ -642,7 +730,12 @@ def _slice_model(model: Path, process: str | None = None, overrides: dict | None
         args += ["--arrange", "1", "--orient", "0", "--slice", "0", "--outputdir", str(work), str(model),
                  *[str(o) for o in others or []]]  # several models: arranged together on the one plate
         t0 = time.time()
-        p = subprocess.run(args, capture_output=True, text=True, timeout=900, errors="replace")
+        if shutil.which("systemd-run"):  # low priority, and a memory ceiling: a runaway slice is stopped, not the laptop
+            args = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={ORCA_MAX}", "-p", "MemorySwapMax=0",
+                    "nice", "-n", "10", *args]
+        p = subprocess.run(args, capture_output=True, text=True, timeout=1800, errors="replace")
+        if p.returncode in (137, -9) and not list(work.glob("*.gcode")):
+            raise ValueError(f"it needed more than {ORCA_MAX}B of memory, so I stopped it before it froze the laptop")
         gcodes = sorted(work.glob("*.gcode"))
         if not gcodes:
             tail = (p.stderr or p.stdout).strip().splitlines()[-3:]

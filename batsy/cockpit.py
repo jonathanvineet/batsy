@@ -197,6 +197,7 @@ def payload(app) -> dict:
     snap = activity.snapshot()
     out = {"t": time.time(), "machines": base.get("machines", []), "printer": base.get("printer"),
            "music": base.get("spotify"), "claude": base.get("claude"), "batsy": base.get("batsy", {}),
+           "filament": base.get("filament"),  # the spools on the printer card (filament.py)
            "jobs": [a for a in snap["agents"] if a.get("kind") != "monitor"], "asks": snap.get("asks", []),
            "done": snap.get("done", [])[:4], "devices": app.cockpit.devices() if getattr(app, "cockpit", None) else []}
     try:

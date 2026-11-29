@@ -238,3 +238,34 @@ body.on #cockpit { opacity: 1; transform: none; }
 .widgets { grid-template-columns: .85fr 1.75fr 1fr .7fr !important; height: 124px !important; }
 #w-today li { padding-top: 1px; padding-bottom: 1px; line-height: 1.35; }
 #w-today li::before { top: .45em; }
+
+/* --- printer: the spools (inner ring in the loaded filament's colour; the rest as small rings) ------------------- */
+#w-printer .pr circle { fill: none; stroke-linecap: round; transition: stroke-dashoffset .6s; }
+#w-printer .pr circle.bg { stroke: var(--line); }
+#w-printer .sw { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; border: 1px solid rgba(255,255,255,.35); vertical-align: -1px; }
+#w-printer .spl.low { color: var(--bad); }
+#w-printer .spools { display: flex; gap: 5px; margin-top: 4px; }
+#w-printer .sp svg { width: 20px; height: 20px; transform: rotate(-90deg); }
+#w-printer .sp.low svg { filter: drop-shadow(0 0 2px var(--bad)); }
+
+#w-printer .pr { grid-template-columns: 66px 1fr; gap: 9px; }
+#w-printer .pr svg { width: 66px; height: 66px; }
+#w-printer .pi { min-width: 0; }
+#w-printer .pi .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#w-printer .spl { display: flex; align-items: center; gap: 0; margin-top: 3px; }
+#w-printer .spools { display: inline-flex; gap: 3px; margin: 0 0 0 7px; }
+#w-printer .sp svg { width: 16px; height: 16px; }
+
+/* --- the spools: a meter each (colour fill = what's left), grams under it, the loaded one outlined -------------- */
+#w-printer .pr { grid-template-columns: 62px 1fr auto; }
+#w-printer .pr svg { width: 62px; height: 62px; }
+#w-printer .meters { display: flex; gap: 6px; align-items: flex-end; height: 74px; }
+#w-printer .mt { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+#w-printer .mt i { position: relative; display: block; width: 13px; height: 54px; border-radius: 4px; background: var(--line);
+  overflow: hidden; border: 1px solid transparent; }
+#w-printer .mt i b { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 3px; transition: height .6s; }
+#w-printer .mt.on i { border-color: var(--signal); box-shadow: 0 0 6px rgba(245,197,24,.35); }
+#w-printer .mt small { font: 600 10px var(--display); color: var(--muted); }
+#w-printer .mt.low small { color: var(--bad); }
+#w-printer .mt.low i { border-color: var(--bad); }
+.widgets { grid-template-columns: 1.15fr 1.6fr .95fr .6fr !important; }

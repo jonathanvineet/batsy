@@ -92,9 +92,18 @@ def ask(request: str, context: str = "", on_text=None, cfg=None, timeout: int = 
     from batsy import slicer
     from batsy.learning import norm
 
-    model = slicer.resolve_model(slicer.canonical(norm(request))[0])  # "the flute Karan sent": that file, by name
+    batch = just_sent() if BATCH.search(norm(request)) else []
+    model = None if batch else slicer.resolve_model(slicer.canonical(norm(request))[0])  # "the flute Karan sent"
     info = _info(str(model) if model else None)
-    if model:  # (without this it took "the last model": the camera stand, when he'd asked for Karan's flute)
+    if batch:  # "slice all four of the files I sent": those, not the last slice (it re-sliced the flute instead)
+        context = (f"THE FILES HE MEANS ({len(batch)}, just sent): " + "; ".join(f"{m.name} ({m})" for m in batch)
+                   + ". Slice EACH of these separately, one after another (never two at once: they're heavy), "
+                     "with the settings he asked for. Not the last slice, not any other model.\n") + context
+        if any(_is_litho(m) for m in batch):
+            context = ("These are LITHOPHANES (thin plates, light shines through): start from his `litho` preset "
+                       "(solid walls, made for them), keep them standing upright as they are, and put only what he "
+                       "asked on top (his layer height, slower walls, a wider brim than the preset's).\n") + context
+    elif model:  # (without this it took "the last model": the camera stand, when he'd asked for Karan's flute)
         context = (f"THE MODEL HE MEANS: {model.name} ({model}). Slice THIS file, not the last one or another "
                    f"recent model.\n") + context
     return claude_code.run(BRIEF.format(request=request, info=json.dumps(info)[:6000], context=context),
@@ -120,11 +129,60 @@ def _brief_preset(name: str) -> dict:
         return {}
 
 
+BATCH = re.compile(r"\b(?:all|both|each|every|these|those|them|the (?:files|models|ones)|(?:two|three|four|five|six|\d) "
+                   r"(?:of )?(?:the |my |them|files|models|stls?))\b|\bfiles? (?:that )?i (?:just )?sent\b")
+
+
+def _is_litho(m: Path) -> bool:
+    """A lithophane: "litho" in the name, or a thin plate (under 6 mm one way, over 40 mm the other two)."""
+    if "litho" in m.stem.lower():
+        return True
+    got = _stl_header(m) if m.suffix.lower() == ".stl" else None
+    if not got:
+        return False
+    a, b, c = sorted(got[1])
+    return a < 6 and b > 40 and c > 40
+
+
+def just_sent(minutes: float = 90) -> list[Path]:
+    """The models that arrived in the last hour and a half (waiting to be sliced first), newest last."""
+    from batsy import plate, printplan
+
+    cut = time.time() - minutes * 60
+    out = [m for m in plate.waiting() if m.exists()]
+    for m in printplan._received_models()[:12]:
+        if m.exists() and m.stat().st_mtime > cut and m not in out and not m.stem.endswith((" laid", " turned")):
+            out.append(m)
+    return out
+
+
+def _stl_header(path: Path) -> tuple[int, list[float]] | None:
+    """A binary STL's triangle count and size without loading it all as a mesh (lithophanes: 88 MB, 1.8 M triangles)."""
+    import numpy as np
+
+    try:
+        with open(path, "rb") as f:
+            f.read(80)
+            n = int.from_bytes(f.read(4), "little")
+        if path.stat().st_size != 84 + n * 50:
+            return None  # ASCII STL
+        rec = np.memmap(path, dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]), mode="r", offset=84,
+                        shape=(n,))
+        v = np.asarray(rec["v"]).reshape(-1, 3)
+        return n, [round(float(x), 1) for x in (v.max(0) - v.min(0))]
+    except (OSError, ValueError):
+        return None
+
+
 def _model_info(path: Path) -> dict:
     import trimesh
 
     from batsy import printweight
 
+    if path.suffix.lower() == ".stl" and path.stat().st_size > 20_000_000:  # big: measured from the file, not loaded
+        got = _stl_header(path)
+        if got:
+            return {"name": path.stem, "path": str(path), "size_mm": got[1], "triangles": got[0], "heavy": True}
     m = trimesh.load(str(path), force="mesh")
     est = printweight.estimate(m)
     return {"name": path.stem, "path": str(path), "size_mm": [round(float(v), 1) for v in m.extents],

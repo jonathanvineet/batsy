@@ -3,7 +3,8 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
-const token = (() => { try { return JSON.parse(localStorage.getItem('token')) || ''; } catch { return ''; } })();
+let token = (() => { try { return JSON.parse(localStorage.getItem('token')) || ''; } catch { return ''; } })();
+const OWNER_TABS = ['remote', 'printer', 'company', 'orders'];
 let me = null;
 
 async function api(path, body, timeout = 15000) {
@@ -35,7 +36,7 @@ const bytes = n => n == null ? '' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Mat
 const loaders = {};
 function show() {
   const [tab, arg] = (location.hash.slice(1) || 'live').split('/');
-  const name = document.getElementById(tab) && (tab !== 'remote' || me?.owner) ? tab : 'live';
+  const name = document.getElementById(tab) && (!OWNER_TABS.includes(tab) || me?.owner) ? tab : 'live';
   document.querySelectorAll('.tab').forEach(s => s.hidden = s.id !== name);
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === name));
   loaders[name]?.(arg);
@@ -59,7 +60,23 @@ loaders.live = async () => {
   printer(s.printer);
   if (me?.owner) { music(s.spotify); claude(s.claude); }
   $('#machines').innerHTML = (s.machines || []).map(machine).join('');
+  if (me?.owner) liveExtras();
 };
+// yours: what's coming up (two weeks) and what you're keeping track of
+async function liveExtras() {
+  if (Date.now() - (liveExtras.at || 0) < 30000) return;  // these change slowly
+  liveExtras.at = Date.now();
+  const o = await api('/api/web/admin/overview').catch(() => null);
+  if (!o) return;
+  $('#c-coming').hidden = $('#c-track').hidden = false;
+  $('#coming').innerHTML = (o.coming || []).map(c => `<li class="${c.done ? 'done' : ''}"><span>${esc(c.text)}</span><b>${esc(c.when)}</b></li>`).join('')
+    || '<li class="dim">Nothing coming up.</li>';
+  $('#track').innerHTML = (o.tracking || []).map(t => `<div class="trk"><div><b>${esc(t.name)}</b>
+      <div class="dim small">${t.round ? esc(t.round.what) + ' · ' + esc(t.round.when) : 'No deadline found yet'}${t.end && (!t.round || t.end.when !== t.round.when)
+        ? ' · ends ' + esc(t.end.when.slice(0, 10)) : ''}${t.repo ? ' · ' + esc(t.repo.name.split('/').pop()) + ' ' + (t.repo.today || 0) + ' commits today' : ''}</div></div>
+      <div class="big">${t.left_s == null ? '' : t.left_s <= 0 ? 'now' : t.left_s < 86400 ? Math.round(t.left_s / 3600) + 'h' : Math.floor(t.left_s / 86400) + 'd'}</div></div>`).join('')
+    || '<p class="dim">Nothing tracked. Say “keep track of …”.</p>';
+}
 function printer(p) {
   const el = $('#p-body');
   if (!p) { el.innerHTML = '<span class="dim">No printer connected.</span>'; return; }
@@ -103,6 +120,175 @@ document.addEventListener('click', async e => {
   const r = await api('/api/web/remote', {action: 'confirm', id: +(yes || no).dataset[yes ? 'yes' : 'no'], yes: !!yes}).catch(x => ({say: x.message}));
   toast(r.say); loaders.live();
 });
+
+// --- printer (yours): the phone app's own API, with its key (handed to the owner only) -------------------------------
+async function ensureToken() {
+  if (token) return;
+  const r = await api('/api/web/admin/token');
+  token = r.token;
+  try { localStorage.setItem('token', JSON.stringify(token)); } catch {}  // /app/slice.html (the 3D view) reads it here
+}
+const img = async (url, el) => { try { const r = await fetch(url, {headers: {Authorization: 'Bearer ' + token}});
+  if (r.ok) { el.src = URL.createObjectURL(await r.blob()); el.hidden = false; } } catch {} };
+const ring = (pct, label, colour = 'var(--signal)', size = 120) => { const c = 2 * Math.PI * 52, v = Math.max(0, Math.min(100, pct || 0));
+  return `<svg class="ring" viewBox="0 0 120 120" style="width:${size}px;height:${size}px"><circle cx="60" cy="60" r="52" class="bg"/>
+    <circle cx="60" cy="60" r="52" style="stroke:${colour}" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - v / 100)}"/>
+    <text x="60" y="68">${label}</text></svg>`; };
+let sliceT = null, slicesSeen = '';
+loaders.printer = async () => {
+  await ensureToken().catch(e => toast(e.message));
+  const s = await api('/api/status').catch(e => (toast(e.message), null));
+  if (!s) return;
+  const p = s.printer || {}, busy = p.printing || p.paused;
+  // status
+  const t = (v, g) => v == null ? '–' : `${Math.round(v)}°` + (g ? ` / ${Math.round(g)}°` : '');
+  $('#pr-body').innerHTML = !p.connected ? 'Printer off or unplugged.' : `<div class="pr">${ring(busy ? p.progress : 0, busy ? Math.round(p.progress || 0) + '%' : p.loading ? '…' : 'idle')}
+    <div><div class="title">${esc(p.loading ? 'Loading filament' : busy ? (p.job || 'Printing') : p.done ? 'Finished' : 'Ready')}</div>
+    <div class="dim">${busy ? (p.paused ? 'Paused' : p.remaining_s ? dur(p.remaining_s) + ' left · done ' + new Date(Date.now() + p.remaining_s * 1000)
+      .toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : 'Printing') : ''}</div>
+    <dl class="kv"><dt>Nozzle</dt><dd>${t(p.hotend, p.hotend_target)}</dd><dt>Bed</dt><dd>${t(p.bed, p.bed_target)}</dd></dl></div></div>`;
+  // controls: what makes sense right now
+  const btn = (a, l, c = '') => `<button data-pr="${a}" class="${c}">${l}</button>`;
+  $('#pr-btns').innerHTML = !p.connected ? '<span class="dim">Not connected.</span>'
+    : p.loading ? btn('load-stop', 'Stop loading', 'danger')
+    : busy ? (p.paused ? btn('resume', 'Resume', 'primary') : btn('pause', 'Pause')) + btn('cancel', 'Stop print', 'danger')
+    : [['home', 'Home'], ['preheat', 'Heat for PLA'], ['preheat-petg', 'Heat for PETG'], ['cool', 'Cool down'], ['bed-down', 'Bed ↓ 10 mm'],
+       ['bed-up', 'Bed ↑ 10 mm'], ['motors_off', 'Motors off'], ['load-more', 'Purge 10 cm']].map(([a, l]) => btn(a, l)).join('');
+  // filament: a meter per spool, and what you can do with each
+  const f = s.filament || {spools: []};
+  $('#fil-body').innerHTML = f.spools.length ? f.spools.map(x => `<div class="spool${x.loaded ? ' on' : ''}${x.left_g <= f.low_g ? ' low' : ''}">
+      <i class="sw" style="background:${x.hex}"></i><div class="grow"><b>${esc(x.colour)} ${esc(x.material)}</b>${x.loaded ? ' <span class="tag done">loaded</span>' : ''}
+      <div class="meter2"><b style="width:${Math.min(100, x.pct)}%;background:${x.hex}"></b></div><div class="dim small">${Math.round(x.left_g)} g of ${x.total_g} g</div></div>
+      <div class="col">${busy ? '' : `<button data-spool="${x.id}" data-do="feed" class="small-btn">Load &amp; purge</button>`}
+        ${x.loaded ? '' : `<button data-spool="${x.id}" data-do="load" class="small-btn">Mark loaded</button>`}
+        <button data-spool="${x.id}" data-do="empty" class="small-btn danger">Empty</button></div></div>`).join('')
+    : '<span class="dim">No spools. Say “I bought 2 white PLA spools”.</span>';
+  // the current slice: picture, numbers, 3D, print
+  const cur = await api('/api/slice').catch(() => null);
+  if (cur && cur.t !== sliceT) {
+    sliceT = cur.t;
+    $('#cur-info').innerHTML = cur.title ? `<div class="title">${esc(cur.title)}</div><div class="dim">${esc(cur.time || '')}${cur.grams ? ' · ' + Math.round(cur.grams) + ' g' : ''}${cur.metres ? ' · ' + cur.metres + ' m' : ''}</div>` : 'Nothing sliced yet.';
+    img('/api/slice/preview', $('#cur-img'));
+    if (!$('#viewer').hidden) $('#viewer').src = '/app/slice.html?t=' + cur.t;
+  }
+  $('#cur-print').disabled = !!busy || !p.connected;
+  // recent slices
+  const r = await api('/api/slices').catch(() => ({slices: []}));
+  const key = (r.slices || []).map(x => x.key + x.t).join('|');
+  if (key !== slicesSeen) {
+    slicesSeen = key;
+    $('#slices').innerHTML = (r.slices || []).map(x => `<button class="slice" data-key="${esc(x.key)}"><img alt="" data-key="${esc(x.key)}" hidden>
+      <b>${esc(x.name)}</b><span class="dim small">${esc([x.preset, x.time, x.grams ? Math.round(x.grams) + ' g' : ''].filter(Boolean).join(' · '))}</span>
+      <span class="dim small">${ago(x.t)}${x.who && x.who !== 'Jonathan' ? ' · ' + esc(x.who) : ''}</span></button>`).join('') || '<p class="dim">Nothing sliced yet.</p>';
+    $('#slices').querySelectorAll('img').forEach(i => img('/api/slices/preview?key=' + encodeURIComponent(i.dataset.key), i));
+  }
+  // presets, printer settings, history (once a minute is plenty)
+  if (!loaders.printer.slowAt || Date.now() - loaders.printer.slowAt > 60000) {
+    loaders.printer.slowAt = Date.now();
+    const o = await api('/api/web/admin/overview').catch(() => ({}));
+    const ps = o.presets || {list: {}};
+    const LABEL = {layer_height: 'Layer', wall_loops: 'Walls', sparse_infill_density: 'Infill', sparse_infill_pattern: 'Pattern',
+      brim_width: 'Brim', outer_wall_speed: 'Outer wall', top_shell_layers: 'Top layers', ironing_type: 'Ironing', enable_support: 'Supports'};
+    $('#presets').innerHTML = Object.entries(ps.list).map(([n, v]) => `<article class="card preset${n === ps.default ? ' def' : ''}">
+      <div class="row between"><h2>${esc(n)}</h2>${n === ps.default ? '<span class="tag done">default</span>' : `<button class="small-btn" data-preset="${esc(n)}">Make default</button>`}</div>
+      <dl class="kv">${Object.entries(LABEL).filter(([k]) => v[k] != null).map(([k, l]) => `<dt>${l}</dt><dd>${esc(k === 'enable_support' ? (v[k] === '1' ? 'on' : 'off')
+        : k.endsWith('speed') ? v[k] + ' mm/s' : k === 'layer_height' || k === 'brim_width' ? v[k] + ' mm' : v[k])}</dd>`).join('')}</dl></article>`).join('');
+    const st = o.printer_settings || {};
+    $('#psettings').innerHTML = [['Printer', st.machine], ['Filament profile', st.filament], ['Nozzle temperature', st.nozzle_temp && st.nozzle_temp + '°'],
+      ['Default preset', st.default], ['Settings from', st.bundle]].filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
+    const h = await api('/api/printer', {action: 'history'}).catch(() => ({prints: []}));
+    $('#history').innerHTML = (h.prints || []).slice(0, 8).map(x => `<li><span>${esc(x.job)}</span><b>${ago(x.t)}</b></li>`).join('') || '<li class="dim">Nothing yet.</li>';
+  }
+};
+$('#cur-3d').addEventListener('click', () => {
+  const v = $('#viewer'); v.hidden = !v.hidden;
+  if (!v.hidden) v.src = '/app/slice.html?t=' + (sliceT || Date.now());
+  $('#cur-3d').textContent = v.hidden ? '3D view' : 'Hide 3D';
+});
+$('#cur-print').addEventListener('click', async () => {
+  if (!confirm('Print the current slice? Is the bed clear?')) return;
+  try { toast((await api('/api/printer', {action: 'print_last'}, 60000)).say); loaders.printer(); } catch (x) { toast(x.message); }
+});
+$('#slices').addEventListener('click', async e => {
+  const b = e.target.closest('[data-key]'); if (!b) return;
+  try { await api('/api/slices/select', {key: b.dataset.key}); sliceT = null; toast('That’s the current slice now.'); await loaders.printer();
+    document.querySelector('.current').scrollIntoView({behavior: 'smooth'}); } catch (x) { toast(x.message); }
+});
+$('#printer').addEventListener('click', async e => {
+  const b = e.target.closest('[data-pr], [data-spool], [data-preset]'); if (!b) return;
+  try {
+    if (b.dataset.preset) { toast((await api('/api/web/admin/preset', {name: b.dataset.preset})).say); loaders.printer.slowAt = 0; return loaders.printer(); }
+    if (b.dataset.spool) {
+      const what = b.dataset.do;
+      if (what === 'feed' && !confirm('Load & purge: heat the nozzle to 200°, pull the new filament in and push the old colour out (about 3 minutes). Is the new spool in the extruder and the bed clear?')) return;
+      if (what === 'empty' && !confirm('Mark this spool empty?')) return;
+      toast((await api('/api/filament', {action: what, id: +b.dataset.spool}, 20000)).say || 'Done.');
+      return loaders.printer();
+    }
+    const a = b.dataset.pr;
+    const ASK = {cancel: 'Stop the print? It can’t be resumed after this.', preheat: 'Heat the printer for PLA (190° / 60°)?',
+      'preheat-petg': 'Heat the printer for PETG (235° / 75°)?', home: 'Home the printer? The head and bed will move.',
+      'load-more': 'Purge another 10 cm of filament? The nozzle heats up first.'};
+    if (ASK[a] && !confirm(ASK[a])) return;
+    const body = a === 'preheat' ? {action: 'preheat', material: 'pla'} : a === 'preheat-petg' ? {action: 'preheat', material: 'petg'}
+      : a === 'bed-down' ? {action: 'move', axis: 'Z', mm: 10} : a === 'bed-up' ? {action: 'move', axis: 'Z', mm: -10} : {action: a};
+    const r = a === 'load-stop' ? await api('/api/filament', {action: 'stop'}) : a === 'load-more' ? await api('/api/filament', {action: 'more'})
+      : await api('/api/printer', body, a === 'home' ? 90000 : 20000);
+    toast(r.say); setTimeout(loaders.printer, 1200);
+  } catch (x) { toast(x.message); }
+});
+
+// --- company (yours): this month, the queue, quotes, losses, the orders ---------------------------------------------
+const inr = n => (n < 0 ? '−₹' : '₹') + Math.abs(Math.round(n || 0)).toLocaleString('en-IN');
+let orderOpen = null;
+loaders.company = async () => {
+  await ensureToken().catch(() => {});
+  const o = await api('/api/shop/overview').catch(e => (toast(e.message), null));
+  if (!o) return;
+  const m = o.month || {};
+  $('#co-stats').innerHTML = [['Revenue', inr(m.revenue)], ['Profit', inr(m.profit), m.profit < 0 ? 'bad' : 'good'], ['Lost to failures', inr(m.failure_loss), m.failure_loss ? 'bad' : ''],
+    ['Owed to you', inr(m.owed)], ['Delivered', m.orders_delivered || 0], ['Print hours', (m.print_hours || 0).toFixed?.(1) ?? m.print_hours],
+    ['Filament used', Math.round(m.grams_used || 0) + ' g'], ['Failure rate', Math.round((m.failure_rate || 0) * 100) + '%']]
+    .map(([k, v, c]) => `<div class="stat ${c || ''}"><span>${k}</span><b>${v}</b></div>`).join('') + '<p class="dim small" style="grid-column:1/-1;margin:0">Last 30 days</p>';
+  $('#co-queue').innerHTML = (o.queue || []).map(q => `<li><span>${esc(q.title || q.code || 'Job')}</span><b>${esc(q.status || '')}</b></li>`).join('') || '<li class="dim">Nothing queued.</li>';
+  $('#co-quotes').innerHTML = (o.quotes || []).map(q => `<li><span>${esc(q.title)} <span class="dim small">${esc(q.code)}</span></span><b>${q.override ? inr(q.override) : inr(q.price) + ' <em class="dim">suggested</em>'}</b></li>`).join('') || '<li class="dim">No quotes waiting.</li>';
+  $('#co-losses').innerHTML = (o.losses || []).map(l => `<li><span>${esc(l.title)} <span class="dim small">${l.outcome === 'cancelled' ? 'stopped' : 'failed'} · ${Math.round(l.grams || 0)} g</span></span><b class="bad">−${inr(l.loss)}</b></li>`).join('') || '<li class="dim">No losses.</li>';
+  const r = await api('/api/shop/orders?limit=100').catch(() => ({orders: []}));
+  $('#co-orders').innerHTML = (r.orders || []).map(x => `<li data-order="${x.id}" class="${x.id === orderOpen ? 'on' : ''}"><div class="grow">
+      <div class="title">${esc(x.title || x.code)}</div><div class="dim small">${esc(x.code || '')}${x.customer_name ? ' · ' + esc(x.customer_name) : ''}${x.due ? ' · due ' + esc(x.due) : ''}</div></div>
+      <span class="tag">${esc(x.status || '')}</span></li>`).join('') || '<li class="dim">No orders yet.</li>';
+  if (orderOpen) openOrder(orderOpen);
+};
+$('#co-orders').addEventListener('click', e => { const li = e.target.closest('[data-order]'); if (li) { orderOpen = +li.dataset.order; loaders.company(); } });
+async function openOrder(id) {
+  const o = await api('/api/shop/order?id=' + id).catch(() => null);
+  const el = $('#co-order');
+  if (!o || o.error) { el.innerHTML = '<p class="empty dim">Not found.</p>'; return; }
+  const skip = new Set(['id', 'parts', 'runs', 'events', 'customer', 'lines']);
+  const fields = Object.entries(o).filter(([k, v]) => !skip.has(k) && v != null && v !== '' && typeof v !== 'object');
+  const list = (name, rows, fmt) => rows && rows.length ? `<h2 style="margin-top:16px">${name}</h2><ul class="lines">${rows.map(fmt).join('')}</ul>` : '';
+  el.innerHTML = `<div class="card"><div class="r-head"><h1>${esc(o.title || o.code)}</h1><span class="tag">${esc(o.status || '')}</span></div>
+    <dl class="kv">${fields.map(([k, v]) => `<dt>${esc(k.replace(/_/g, ' '))}</dt><dd>${esc(/price|cost|loss|paid|override|discount/.test(k) && typeof v === 'number' ? inr(v)
+      : /(^t$|_at$|^created|^updated)/.test(k) && typeof v === 'number' && v > 1e9 ? new Date(v * 1000).toLocaleString() : v)}</dd>`).join('')}</dl>
+    ${list('Parts', o.parts, x => `<li><span>${esc(x.name || x.file || 'part')}</span><b>${x.grams ? Math.round(x.grams) + ' g' : ''} ${x.hours ? x.hours.toFixed(1) + ' h' : ''}</b></li>`)}
+    ${list('Print runs', o.runs, x => `<li><span>${esc(x.outcome)} · ${Math.round(x.progress || 0)}%</span><b>${x.loss ? '−' + inr(x.loss) : inr(x.cost)}</b></li>`)}
+    ${list('History', o.events, x => `<li><span>${esc(x.text || x.what || '')}</span><b>${x.t ? ago(x.t) : ''}</b></li>`)}</div>`;
+}
+
+// --- orders (yours): parcels on their way ----------------------------------------------------------------------------
+loaders.orders = async () => {
+  const o = await api('/api/web/admin/overview').catch(e => (toast(e.message), {}));
+  const STEPS = ['Ordered', 'Picked up', 'On the way', 'Out for delivery', 'Delivered'];
+  $('#parcels').innerHTML = (o.parcels || []).map(p => {
+    const n = p.steps || 6, step = p.step || 0, est = (p.expected || '').startsWith('est.');
+    return `<article class="card parcel${p.delivered ? ' done' : ''}"><div class="row between"><div><div class="title">${esc((p.item || '').replace(/\s+for$/, '') || p.shop + ' order')}</div>
+      <div class="dim small">${esc(p.shop)} · order #${esc(p.order)} · ${esc(p.courier)} ${esc(p.awb)}</div></div>
+      <div class="eta"><span class="dim small">${p.delivered ? '' : est ? 'expected (estimate)' : 'expected'}</span><b>${p.delivered ? 'Delivered ✓' : esc((p.expected || '').replace('est. ', ''))}</b></div></div>
+      <div class="track">${Array.from({length: n + 1}, (_, i) => `<i class="${i <= step ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="row between small"><span>${esc(p.status || '')}${p.where ? ' · ' + esc(p.where) : ''}${p.when ? ' · ' + new Date(p.when).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'}) : ''}</span>
+      <span class="dim">${STEPS.join(' → ')}</span></div></article>`;
+  }).join('') || '<p class="dim">Nothing on its way. Shipping mails with a tracking number show up here.</p>';
+};
 
 // --- chat ----------------------------------------------------------------------------------------------------
 function bubble(role, text, cls = '') {
@@ -288,12 +474,36 @@ async function enablePush() {
 // --- files ----------------------------------------------------------------------------------------------------
 loaders.files = async () => {
   const r = await api('/api/web/files').catch(() => ({files: []}));
-  $('#files-note').textContent = me?.owner ? 'Everything people have sent you.' : 'Files you’ve sent to Batsy.';
-  $('#file-list').innerHTML = r.files.map(f => `<li><div class="grow"><div class="title">${esc(f.name)}</div>
+  $('#files-note').textContent = me?.owner ? 'Everything people have sent you. Click one to preview it.' : 'Files you’ve sent to Batsy.';
+  const ICON = {model: '🧊', pdf: '📄', text: '📝', image: '🖼', other: '📦'};
+  $('#file-list').innerHTML = r.files.map(f => `<li data-file="${f.id}" data-show="${f.show}" data-name="${esc(f.name)}" class="${f.missing ? '' : 'previewable'}">
+    <div class="thumb">${!f.missing && ['image', 'model', 'pdf'].includes(f.show)
+      ? `<img loading="lazy" src="/api/web/files/thumb?id=${f.id}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('span'),{textContent:'${ICON[f.show] || '📦'}'}))">`
+      : `<span>${ICON[f.show] || '📦'}</span>`}</div>
+    <div class="grow"><div class="title">${esc(f.name)}</div>
     <div class="dim small">${ago(f.t)} · ${bytes(f.size)}${me?.owner && f.sender ? ' · from ' + esc(f.sender) : ''}${f.missing ? ' · moved' : ''}</div></div>
     ${f.missing ? '' : `<a class="btn" href="/api/web/files/raw?id=${f.id}" download>Download</a>`}</li>`).join('')
     || '<li class="dim">No files yet.</li>';
 };
+// click a file: a big preview (a photo, a PDF, the 3D model to spin around, or the text)
+$('#file-list').addEventListener('click', e => {
+  if (e.target.closest('a')) return;  // (Download)
+  const li = e.target.closest('li.previewable'); if (!li) return;
+  const id = li.dataset.file, show = li.dataset.show, name = li.dataset.name;
+  const raw = `/api/web/files/raw?id=${id}&inline=1`;
+  const body = show === 'image' ? `<img src="${raw}" alt="">`
+    : show === 'pdf' ? `<iframe src="${raw}" title="${esc(name)}"></iframe>`
+    : show === 'model' ? `<iframe src="/app/model.html?src=${encodeURIComponent('/api/web/files/model?id=' + id)}" title="${esc(name)}"></iframe>`
+    : show === 'text' ? `<iframe class="txt" src="${raw}" title="${esc(name)}"></iframe>`
+    : `<p class="dim">No preview for this kind of file.</p>`;
+  $('#preview .pv-name').textContent = name;
+  $('#preview .pv-dl').href = `/api/web/files/raw?id=${id}`;
+  $('#preview .pv-body').innerHTML = body;
+  $('#preview').hidden = false;
+});
+const closePreview = () => { $('#preview').hidden = true; $('#preview .pv-body').innerHTML = ''; };
+$('#preview').addEventListener('click', e => { if (e.target.id === 'preview' || e.target.closest('.pv-x')) closePreview(); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#preview').hidden) closePreview(); });
 
 // --- remote (you only) --------------------------------------------------------------------------------------------------
 loaders.remote = async () => {
@@ -354,5 +564,10 @@ $('#pc-setup').addEventListener('submit', async e => {
   document.querySelectorAll('.owner-only').forEach(x => x.hidden = !me.owner);
   if (!me.owner) $('#chat-hint').textContent = 'Batsy searches the web for you. It can’t see anything on Jonathan’s computers.';
   show();
-  setInterval(() => { if (!$('#live').hidden && !document.hidden) loaders.live(); }, 4000);
+  if (me.owner) ensureToken().catch(() => {});
+  setInterval(() => {
+    if (document.hidden) return;
+    if (!$('#live').hidden) loaders.live();
+    else if (!$('#printer').hidden) loaders.printer();
+  }, 4000);
 })();

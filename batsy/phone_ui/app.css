@@ -763,3 +763,14 @@ body:not(.dash) .fab-mic { bottom: max(52px, env(safe-area-inset-bottom)); } bod
 .fab-mic.dragging { transition: none; transform: scale(1.08); box-shadow: 0 10px 30px rgba(0,0,0,.55); }
 .fab-mic.snapping { transition: left .24s cubic-bezier(.2,.8,.2,1), top .24s cubic-bezier(.2,.8,.2,1); }
 .fab-mic.rest { opacity: .55; }
+
+/* filament spools on the printer card: a ring each (its colour, how full), the loaded one ringed in yellow */
+.pw-spools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; position: relative; z-index: 1; }
+.pw-spools .sp { display: flex; flex-direction: column; align-items: center; gap: 1px; background: none; border: 0; padding: 0; color: var(--text); }
+.pw-spools .sp svg { width: 34px; height: 34px; transform: rotate(-90deg); border-radius: 50%; }
+.pw-spools .sp circle { fill: none; stroke-width: 6; stroke-linecap: round; }
+.pw-spools .sp circle.bg { stroke: rgba(255, 255, 255, .12); }
+.pw-spools .sp.on svg { box-shadow: 0 0 0 2px var(--signal, #f5c518); }
+.pw-spools .sp.low small { color: #ff6b6b; }
+.pw-spools .sp small { font-size: 10px; opacity: .75; font-variant-numeric: tabular-nums; }
+.pw-spools .sp-now { font-size: 11px; opacity: .6; }

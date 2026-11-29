@@ -965,6 +965,8 @@ function leftText() {
 }
 function drawPrinter(p) {
   const card = $('#pw');
+  window.lastPrinter = p;
+  if (p && p.loading) window.loadedAt = Date.now();  // after loading: Purge more / Colour looks right, for 10 minutes
   card.className = 'w pw ' + pr.state;
   const shown = pr.pct == null ? null : Math.min(100, pr.pct);
   $('#pw-liquid').style.height = (shown == null ? 0 : Math.max(4, shown)) + '%';
@@ -988,7 +990,11 @@ function drawPrinter(p) {
   const t = (v, g) => v == null ? '–' : `${Math.round(v)}°` + (g ? ` / ${Math.round(g)}°` : '');
   $('#pw-noz').textContent = t(p && p.hotend, p && p.hotend_target);
   $('#pw-bed').textContent = t(p && p.bed, p && p.bed_target);
-  const btns = pr.state === 'printing' || pr.state === 'heating' ? [['pause', 'Pause'], ['cancel', 'Stop', 'danger']]
+  if (p && p.loading) $('#pw-state').textContent = 'Loading filament';
+  const btns = p && p.loading ? [['load-stop', 'Stop loading', 'danger']]
+    : window.loadedAt && Date.now() - window.loadedAt < 10 * 60000 && pr.state !== 'printing'
+      ? [['load-more', 'Purge more'], ['load-done', 'Colour looks right']]
+    : pr.state === 'printing' || pr.state === 'heating' ? [['pause', 'Pause'], ['cancel', 'Stop', 'danger']]
     : pr.state === 'paused' ? [['resume', 'Resume'], ['cancel', 'Stop', 'danger']]
     : pr.state === 'uploading' ? [['cancel', 'Stop', 'danger']] : pr.state === 'offline' ? [] : null;
   const html = btns ? btns.map(([a, l, c]) => `<button data-pr="${a}" class="${c || ''}">${l}</button>`).join('')
@@ -997,10 +1003,49 @@ function drawPrinter(p) {
         .map(([a, l]) => `<button data-pr="${a}">${l}</button>`).join('')}</div>`;
   if ($('#pw-btns').innerHTML !== html) $('#pw-btns').innerHTML = html;
 }
+// --- filament: a ring per spool (its colour, how full); the loaded one is marked. Tap one = it's in the printer now.
+let spoolsSeen = '';
+function drawSpools(f) {
+  const box = $('#pw-spools');
+  if (!box) return;
+  const list = (f && f.spools) || [], key = JSON.stringify(list.map(x => [x.id, x.left_g, x.loaded]));
+  if (key === spoolsSeen) return;
+  spoolsSeen = key;
+  box.hidden = !list.length;
+  box.innerHTML = list.map(x => {
+    const c = 2 * Math.PI * 15, low = x.left_g <= (f.low_g || 150);
+    return `<button class="sp${x.loaded ? ' on' : ''}${low ? ' low' : ''}" data-spool="${x.id}" aria-label="${esc(x.colour)} ${Math.round(x.left_g)} grams">
+      <svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="15" class="bg"/><circle cx="20" cy="20" r="15" style="stroke:${x.hex}"
+        stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - Math.max(0, Math.min(100, x.pct)) / 100)}"/></svg>
+      <small>${Math.round(x.left_g)}g</small></button>`;
+  }).join('') + (f.loaded ? `<span class="sp-now">${esc(f.loaded.colour)} ${esc(f.loaded.material)} loaded</span>` : '<span class="sp-now">tap the spool that\'s loaded</span>');
+}
+$('#pw-spools') && $('#pw-spools').addEventListener('click', async e => {
+  const b = e.target.closest('[data-spool]');
+  if (!b) return;
+  const name = b.getAttribute('aria-label').replace(/ \d+ grams$/, '');
+  // Load & purge: Batsy heats the nozzle, the extruder pulls the new filament in and pushes the old colour out
+  const how = await confirmBox(`New ${name} spool in the extruder? Load & purge heats the nozzle to 200°, pulls it in `
+    + `and pushes the old colour out (about 2 minutes). Keep the bed clear.`, b, {yes: 'Load & purge', alt: 'Already loaded'});
+  if (!how) return;
+  try {
+    const r = await api('/api/filament', {action: how === 'alt' ? 'load' : 'feed', id: Number(b.dataset.spool)}, 20000);
+    toast(r.say); spoolsSeen = ''; drawSpools(r.filament); setTimeout(refresh, 1500);
+  } catch (err) { toast(err.message); }
+});
 $('#pw-btns').addEventListener('click', async e => {
   const b = e.target.closest('[data-pr]');
   if (!b) return;
   const a = b.dataset.pr;
+  if (a === 'load-more' || a === 'load-done') {
+    if (a === 'load-done') { window.loadedAt = 0; return drawPrinter(window.lastPrinter); }
+    try { toast((await api('/api/filament', {action: 'more'})).say); setTimeout(refresh, 1000); } catch (err) { toast(err.message); }
+    return;
+  }
+  if (a === 'load-stop') {
+    try { toast((await api('/api/filament', {action: 'stop'})).say); setTimeout(refresh, 1000); } catch (err) { toast(err.message); }
+    return;
+  }
   if (a === 'cancel' && !await confirmBox('Stop the print? It can\'t be resumed after this.', b, {danger: true, yes: 'Stop'})) return;
   const heat = {preheat: ['pla', 'PLA (190° / 60°)'], 'preheat-petg': ['petg', 'PETG (235° / 75°)']}[a];
   if (heat && !await confirmBox(`Heat the printer for ${heat[1]}?`, b, {yes: 'Heat'})) return;
@@ -1698,6 +1743,7 @@ async function refresh() {
     takeEvents(s.events);
     takeModels(s.models);
     takePreview(s.model_preview);
+    drawSpools(s.filament);
     if (Date.now() - (window.prAt || 0) > 9000) { window.prAt = Date.now(); loadPrinter(s); } else drawPrinter(s.printer);
   } catch (e) {
     if (String(e.message).startsWith('Not paired')) toast(e.message);

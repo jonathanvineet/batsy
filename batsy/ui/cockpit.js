@@ -100,19 +100,33 @@ function ring(label, pct) {
 
 function renderWidgets(d) {
   // printer
-  const p = d.printer;
-  let html = '<p class="sub">Not connected</p>';
-  if (p && p.connected) {
-    if (p.printing || p.paused) {
-      const pct = p.progress || 0, left = p.remaining_s, c = 2 * Math.PI * 26;
-      html = `<div class="pr"><svg viewBox="0 0 64 64"><circle class="bg" cx="32" cy="32" r="26"/><circle class="fg" cx="32" cy="32" r="26"
-          stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - pct / 100)}"/><text x="32" y="37">${Math.round(pct)}%</text></svg>
-        <div><div class="line">${esc((p.job || '').split(' · ')[0])}</div>
-        <div class="sub">${p.paused ? 'Paused' : left ? `${dur(Math.round(left))} · done ${new Date(Date.now() + left * 1000)
-          .toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}` : 'Printing'}</div>
-        <div class="sub">${Math.round(p.hotend || 0)}° / ${Math.round(p.bed || 0)}°</div></div></div>`;
-    } else html = `<div class="line">Idle</div><div class="sub">${Math.round(p.hotend || 0)}° · bed ${Math.round(p.bed || 0)}°</div>`;
-  }
+  // printer: outer ring = the print, inner ring = the loaded spool (its own colour); the other spools underneath
+  const p = d.printer, fil = d.filament || {spools: []}, lo = fil.loaded ? fil.spools.find(x => x.id === fil.loaded.id) : null;
+  // a dark filament (black) on a dark card: draw it a little lighter so the ring shows
+  const vis = hex => { const n = parseInt((hex || '#999').slice(1), 16), l = ((n >> 16) + (n >> 8 & 255) + (n & 255)) / 3; return l < 70 ? '#6d6d72' : hex; };
+  const ring = (r, pct, colour, w) => { colour = colour.startsWith('#') ? vis(colour) : colour; const c = 2 * Math.PI * r, v = Math.max(0, Math.min(100, pct || 0));
+    return `<circle class="bg" cx="32" cy="32" r="${r}" style="stroke-width:${w}"/><circle cx="32" cy="32" r="${r}"
+      style="stroke:${colour};stroke-width:${w}" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - v / 100)}"/>`; };
+  const printing = p && p.connected && (p.printing || p.paused), pct = printing ? (p.progress || 0) : 0;
+  const centre = printing ? `${Math.round(pct)}%` : lo ? `${Math.round(lo.left_g)}g` : '–';
+  const spoolLine = lo ? `<span class="sw" style="background:${lo.hex}"></span>${esc(lo.colour)} ${esc(lo.material)} · ${Math.round(lo.left_g)} g`
+    : (fil.spools.length ? 'No spool loaded' : '');
+  let info;
+  if (!p || !p.connected) info = `<div class="line">Not connected</div>`;
+  else if (printing) {
+    const left = p.remaining_s;
+    info = `<div class="line">${esc((p.job || '').split(' · ')[0])}</div><div class="sub" title="${Math.round(p.hotend || 0)}° / ${Math.round(p.bed || 0)}°">${
+      p.paused ? 'Paused' : left ? `${dur(Math.round(left))} · ${new Date(Date.now() + left * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}` : 'Printing'}</div>`;
+  } else info = `<div class="line">Idle</div><div class="sub">${Math.round(p.hotend || 0)}° · bed ${Math.round(p.bed || 0)}°</div>`;
+  // a meter per spool: its colour filling up to how much is left, the grams under it; the loaded one outlined
+  const meters = fil.spools.map(x => { const v = Math.max(0, Math.min(100, 100 * x.left_g / (x.total_g || 1)));
+    return `<div class="mt${x.loaded ? ' on' : ''}${x.left_g <= fil.low_g ? ' low' : ''}" title="${esc(x.colour)} ${esc(x.material)}${x.loaded ? ' · loaded' : ''}">
+      <i><b style="height:${v}%;background:${vis(x.hex)}"></b></i><small>${x.left_g >= 1000 ? (x.left_g / 1000).toFixed(1) + 'k' : Math.round(x.left_g)}</small></div>`; }).join('');
+  const others = '';
+  const html = `<div class="pr"><svg viewBox="0 0 64 64">${printing ? ring(28, pct, 'var(--signal)', 5) : ''}${lo ? ring(printing ? 20 : 26, lo.pct,
+      lo.hex, printing ? 5 : 7) : ''}<text x="32" y="36">${centre}</text></svg>
+    <div class="pi">${info}<div class="sub spl${lo && lo.left_g <= fil.low_g ? ' low' : ''}">${spoolLine}</div></div>
+    ${meters ? `<div class="meters">${meters}</div>` : ''}</div>`;
   $('#w-printer .body').innerHTML = html;
   drawShop(d.shop);
   // music
@@ -134,7 +148,7 @@ function renderWidgets(d) {
   $('#w-today .body').innerHTML = (coming.length ? '<ul>' + coming.slice(0, 4).map(t => `<li class="${t.done ? 'done' : ''}"
       title="${esc(t.full || t.text)}"><span>${esc(t.text)}</span><time>${esc(t.when || '')}</time></li>`).join('') + '</ul>'
       : '<p class="sub">Nothing coming up</p>') +
-    (rem ? `<div class="sub rem">⏰ ${esc(rem.what)} · ${new Date(rem.at * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}</div>` : '');
+    (rem && coming.length < 4 ? `<div class="sub rem">⏰ ${esc(rem.what)} · ${new Date(rem.at * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}</div>` : '');
   drawTracking(d.tracking || []);
 }
 

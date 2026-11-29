@@ -1004,6 +1004,17 @@ class Batsy:
             self._reply(said)
             return True
         try:
+            from batsy import filament
+
+            said = filament.handle(self, n)  # "switch to the black filament", "how much white is left"
+        except Exception:
+            log.exception("filament")
+            said = None
+        if said:
+            self._route = "instant"
+            self._reply(said)
+            return True
+        try:
             from batsy import tracker
 
             said = tracker.handle(self, n)  # "keep track, I'm doing the scaler hackathon", "how's the hackathon going"

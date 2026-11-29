@@ -13,6 +13,9 @@
   <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.6c-.4-1.3-1.2-2.1-2.4-2.2-.6-1.5-2.1-2.3-3.9-1.9.5-1.2.2-2.6-.8-3.6C3.3 8.6 1.9 9.9 1 11.6c1.5-.4 2.8 0 3.6 1.1 1.3-.5 2.8 0 3.4 1.3 1.4 0 2.6.8 3 2.2l.5.6.5-.6c.4-1.4 1.6-2.2 3-2.2.6-1.3 2.1-1.8 3.4-1.3.8-1.1 2.1-1.5 3.6-1.1-.9-1.7-2.3-3-4.1-3.7-1 1-1.3 2.4-.8 3.6-1.8-.4-3.3.4-3.9 1.9-.4 0-.8.1-1.1.3l-.2-1.3-.5.6-.5-.6-.2 1.3c-.3-.2-.7-.3-1.1-.3z"/></svg><span>Batsy</span></div>
   <nav id="tabs" aria-label="Sections">
     <a href="#live" data-tab="live">Live</a>
+    <a href="#printer" data-tab="printer" class="owner-only" hidden>Printer</a>
+    <a href="#company" data-tab="company" class="owner-only" hidden>Company</a>
+    <a href="#orders" data-tab="orders" class="owner-only" hidden>Orders</a>
     <a href="#chat" data-tab="chat">Chat</a>
     <a href="#research" data-tab="research">Research</a>
     <a href="#reminders" data-tab="reminders">Reminders</a>
@@ -42,6 +45,14 @@
         <h2>Now playing</h2>
         <div id="m-body" class="dim">Nothing playing</div>
       </article>
+      <article class="card owner-only" id="c-coming" hidden>
+        <h2>Coming up</h2>
+        <ul id="coming" class="lines"></ul>
+      </article>
+      <article class="card wide owner-only" id="c-track" hidden>
+        <h2>Tracking</h2>
+        <div id="track"></div>
+      </article>
       <article class="card owner-only" id="c-claude" hidden>
         <h2>Claude</h2>
         <div class="meter"><span>Session</span><i><b id="cl-s"></b></i><em id="cl-sp">–</em></div>
@@ -51,6 +62,48 @@
     </div>
     <h3 class="sub">Machines</h3>
     <div class="grid" id="machines"></div>
+  </section>
+
+  <!-- PRINTER (you only): status, controls, filament, the current slice in 3D, recent slices, presets ------------ -->
+  <section id="printer" class="tab" hidden>
+    <div class="grid">
+      <article class="card" id="pr-status"><h2>Printer</h2><div id="pr-body" class="dim">—</div></article>
+      <article class="card" id="pr-controls"><h2>Controls</h2><div class="buttons" id="pr-btns"></div></article>
+      <article class="card" id="pr-fil"><h2>Filament</h2><div id="fil-body" class="dim">—</div></article>
+    </div>
+    <article class="card current">
+      <div class="row between"><h2>Current slice</h2>
+        <div class="row"><button id="cur-3d">3D view</button><button id="cur-print" class="primary">Print it</button></div></div>
+      <div class="cur"><img id="cur-img" alt=""><div id="cur-info" class="dim">Nothing sliced yet.</div></div>
+      <iframe id="viewer" title="3D view of the slice" hidden></iframe>
+    </article>
+    <h3 class="sub">Recently sliced</h3>
+    <div class="slices" id="slices"></div>
+    <h3 class="sub">Presets</h3>
+    <div class="grid" id="presets"></div>
+    <div class="grid" style="margin-top:14px">
+      <article class="card"><h2>Printer settings</h2><dl class="kv" id="psettings"></dl></article>
+      <article class="card"><h2>Printed lately</h2><ul class="lines" id="history"></ul></article>
+    </div>
+  </section>
+
+  <!-- COMPANY (you only): this month's numbers, the queue, quotes to price, losses, every order ------------------ -->
+  <section id="company" class="tab" hidden>
+    <div class="stats" id="co-stats"></div>
+    <div class="grid" style="margin-top:14px">
+      <article class="card"><h2>Queue</h2><ul class="lines" id="co-queue"></ul></article>
+      <article class="card"><h2>Quotes to price</h2><ul class="lines" id="co-quotes"></ul></article>
+      <article class="card"><h2>Losses</h2><ul class="lines" id="co-losses"></ul></article>
+    </div>
+    <div class="split" style="margin-top:14px">
+      <aside class="list"><h3 class="sub" style="margin-top:0">Orders</h3><ul id="co-orders" class="items"></ul></aside>
+      <div class="detail" id="co-order"><p class="empty dim">Pick an order.</p></div>
+    </div>
+  </section>
+
+  <!-- ORDERS (you only): parcels on their way, from your shipping mails and the courier ------------------------ -->
+  <section id="orders" class="tab" hidden>
+    <div class="parcels narrow" id="parcels"></div>
   </section>
 
   <!-- CHAT ------------------------------------------------------------------------------------------ -->
@@ -160,6 +213,12 @@
   </section>
 </main>
 
+<!-- a file's preview (the Files tab) -->
+<div id="preview" class="preview" hidden>
+  <div class="pv-card"><div class="row between"><b class="pv-name"></b>
+    <div class="row"><a class="btn pv-dl" download>Download</a><button class="pv-x" aria-label="Close">✕</button></div></div>
+    <div class="pv-body"></div></div>
+</div>
 <div id="toast" role="status"></div>
 <script src="web.js"></script>
 </body>

@@ -357,8 +357,23 @@ def files(app, p: Person) -> list[dict]:
     from batsy import received
 
     rows = received.all_rows(sender=None if p.owner else p.name, limit=200)
+    from batsy import file_preview
+
     return [{"id": r["id"], "name": Path(r["path"]).name, "sender": r.get("sender"), "kind": r.get("kind"),
-             "size": r.get("size"), "t": r.get("received"), "missing": r.get("missing", False)} for r in rows]
+             "size": r.get("size"), "t": r.get("received"), "missing": r.get("missing", False),
+             "show": file_preview.kind(Path(r["path"]))} for r in rows]
+
+
+def _send_file(h, f: Path, ctype: str, name: str, inline: bool) -> None:
+    h.send_response(200)
+    h.send_header("Content-Type", ctype)
+    h.send_header("Content-Disposition", f'{"inline" if inline else "attachment"}; filename="{name}"')
+    h.send_header("Content-Length", str(f.stat().st_size))
+    h.send_header("Cache-Control", "private, max-age=3600")
+    h.end_headers()
+    with open(f, "rb") as fh:
+        while chunk := fh.read(1 << 16):
+            h.wfile.write(chunk)
 
 
 def file_path(app, p: Person, fid: int) -> Path | None:
@@ -543,7 +558,7 @@ def serve(h, app, method: str) -> bool:
         CONFIRMS.owner_seen = time.time()
     q = {k: v[0] for k, v in parse_qs(url.query).items()}
     body = h._body() if method == "POST" else {}
-    owner_only = path.startswith("/api/web/remote")
+    owner_only = path.startswith(("/api/web/remote", "/api/web/admin"))
     if owner_only and not p.owner:
         h._send(403, {"error": "only for " + (app.cfg.get("user.name") or "Jonathan")})
         return True
@@ -584,18 +599,31 @@ def _route(app, p: Person, method: str, path: str, q: dict, body: dict, h):
         return {"research": research_list(p)}
     if path == "/api/web/files":
         return {"files": files(app, p)}
-    if path == "/api/web/files/raw":
+    if path in ("/api/web/files/raw", "/api/web/files/thumb", "/api/web/files/model"):
+        import mimetypes
+
+        from batsy import file_preview
+
         f = file_path(app, p, int(q.get("id", 0)))
         if f is None or not f.exists():
             return {"error": "not found"}
-        h.send_response(200)
-        h.send_header("Content-Type", "application/octet-stream")
-        h.send_header("Content-Disposition", f'attachment; filename="{f.name}"')
-        h.send_header("Content-Length", str(f.stat().st_size))
-        h.end_headers()
-        with open(f, "rb") as fh:
-            while chunk := fh.read(1 << 16):
-                h.wfile.write(chunk)
+        if path.endswith("/thumb"):  # the list's picture (made once, then kept)
+            t = file_preview.thumb(f)
+            if not t:
+                return {"error": "no preview"}
+            _send_file(h, t, "image/png", f.stem + ".png", True)
+            return None
+        if path.endswith("/model"):  # the 3D viewer's mesh: the STL itself, or a STEP / OBJ / 3MF converted once
+            m = file_preview.mesh(f)
+            if not m:
+                return {"error": "not a 3D model"}
+            _send_file(h, m, "model/stl", f.stem + ".stl", True)
+            return None
+        inline = q.get("inline") == "1"  # a photo or PDF opened in the page, not downloaded
+        ctype = (mimetypes.guess_type(f.name)[0] or "application/octet-stream") if inline else "application/octet-stream"
+        if inline and file_preview.kind(f) == "text":
+            ctype = "text/plain; charset=utf-8"
+        _send_file(h, f, ctype, f.name, inline)
         return None
     if path == "/api/web/push":
         push.subscribe(body.get("sub") or {}, f"web: {p.name}", user="" if p.owner else p.key)
@@ -610,7 +638,49 @@ def _route(app, p: Person, method: str, path: str, q: dict, body: dict, h):
         return None
     if path == "/api/web/remote":
         return remote_action(app, body) if method == "POST" else remote_status(app)
+    if path.startswith("/api/web/admin"):  # yours only (checked above): the printer, the company, everything
+        return admin(app, path, method, body)
     return {"error": "no such thing"}
+
+
+def admin(app, path: str, method: str, body: dict) -> dict:
+    """Jonathan's admin view (the Printer / Company / Orders tabs). The printer's buttons, the slices and the 3D view
+    use the phone app's own API; this hands that key to the owner only (Tailscale identity checked by serve())."""
+    from batsy import phone
+
+    if path == "/api/web/admin/token":
+        return {"token": phone.token()}
+    if path == "/api/web/admin/overview":
+        from batsy import parcels, slicer, tracker
+
+        out = {}
+        for key, fn in (("tracking", lambda: [tracker.status(t) for t in tracker.active()]),
+                        ("parcels", parcels.cockpit), ("coming", lambda: phone.Hub._coming(14)),
+                        ("presets", _presets), ("printer_settings", slicer.settings)):
+            try:
+                out[key] = fn()
+            except Exception as e:  # one part failing doesn't blank the rest
+                log.debug("admin %s: %s", key, e)
+                out[key] = None
+        return out
+    if path == "/api/web/admin/preset" and method == "POST":  # "make this the default preset"
+        from batsy import slicer
+
+        name = str(body.get("name") or "")
+        if name not in slicer.processes():
+            return {"error": "no such preset"}
+        f = slicer.PRINTER / "settings.json"
+        s = slicer.settings()
+        s["default"] = name
+        f.write_text(json.dumps(s, indent=1))
+        return {"ok": True, "say": f"{name} is the default preset now."}
+    return {"error": "no such thing"}
+
+
+def _presets() -> dict:
+    from batsy import printagent, slicer
+
+    return {"default": slicer.settings().get("default"), "list": {n: printagent._brief_preset(n) for n in slicer.processes()}}
 
 
 def _safe(fn):
