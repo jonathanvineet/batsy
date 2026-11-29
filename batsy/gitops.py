@@ -166,6 +166,19 @@ def _run(app, path: Path, push: bool, job) -> None:
     if push:
         job.step("Pushing to GitHub")
         code, out = _git(path, "push", "-q", "origin", "HEAD", timeout=180)
+        if code and re.search(r"rejected|fetch first|non-fast-forward|behind", out):
+            # someone else pushed first (Karan, from his Mac): theirs in, ours on top, then push again
+            job.step("Someone else pushed first: pulling their commits in")
+            pc, pout = _git(path, "pull", "--rebase", "--autostash", "-q", "origin", "HEAD", timeout=180)
+            if pc:
+                files = _git(path, "diff", "--name-only", "--diff-filter=U")[1].split()
+                _git(path, "rebase", "--abort")
+                app.announce(f"Committed, but someone else pushed changes to the same lines"
+                             + (f" in {', '.join(files[:3])}" if files else "")
+                             + ". I left everything as it was; those need merging by hand.")
+                return
+            app.announce("Someone else had pushed first. I pulled their changes in and I'm pushing again.")
+            code, out = _git(path, "push", "-q", "origin", "HEAD", timeout=180)
         if code:
             app.announce(f"Committed, but the push failed: {out[-200:]}")
             return
