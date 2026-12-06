@@ -221,6 +221,7 @@ class Ears:
         thresh = self.threshold()
         started, silent, waited, total, spoken = False, 0, 0, 0, 0
         last_loud = 0
+        peaks: list[float] = []
         levels: list[float] = []  # the last 3 s: their quiet stretches are the room (music on the speaker...)
         self.cancel.clear()
         while total < max_seconds * FRAMES_PER_SEC:
@@ -237,9 +238,12 @@ class Ears:
             room = float(np.percentile(levels, 20)) if len(levels) >= FRAMES_PER_SEC else 0.0
             # speech is what stands clearly above the room right now: with music playing the fixed threshold never
             # went quiet, and every request recorded its full 15 s before Batsy answered
-            loud = level > max(thresh, room * 1.6)
-            if on_frame:
-                on_frame(frame, level / (thresh * 6), started or loud)
+            # and once you're talking, only what's near your own loudness counts: you're close to the mic, the music
+            # is across the room (its peaks, 1,400, kept beating the fixed bar between your words, 3,000-6,800)
+            voice = sorted(peaks)[-3] if len(peaks) >= 3 else 0.0
+            loud = level > max(thresh, room * 1.6, voice * 0.2)
+            if on_frame and on_frame(frame, level / (thresh * 6), started or loud) is True and started:
+                break  # (the caller knows you've finished: your voice ended over music)
             if not started:
                 if loud:
                     started, silent = True, 0
@@ -252,6 +256,8 @@ class Ears:
                 continue
             silent = 0 if loud else silent + 1
             spoken += loud
+            if loud:
+                peaks = (peaks + [level])[-40:]  # your recent loud moments (the 3rd loudest: one bang doesn't count)
             if loud:
                 last_loud = len(frames)
             pause = end_silence if spoken >= min_speech * FRAMES_PER_SEC else max(end_silence, 1.6)
@@ -269,7 +275,29 @@ class Ears:
 TRANSCRIPT_ALIASES = ["thats it", "thatsy", "matty", "matsy", "latzy", "lattsy", "patsy", "batty", "baxy", "bassy",
                       "betsy", "bitsy", "pasty"]
 # What may come before the wake word: "hey Batsy", "okay Batsy", "um, Batsy".
-LEAD_INS = {"hey", "hi", "hello", "ok", "okay", "oh", "ah", "yo", "um", "uh", "so"}
+LEAD_INS = {"hey", "hi", "hello", "ok", "okay", "oh", "ah", "yo", "um", "uh", "so", "mm", "mmhmm", "hmm", "and"}
+
+
+# How "Batsy" comes out when said quickly in one breath with the question ("Fatigue, who am I?")
+QUICK_ALIASES = [a for a in TRANSCRIPT_ALIASES if not a.startswith("that")] + ["fatigue", "bachy", "batchy", "badsy",
+                                                                                 "batsi"]
+
+
+def wake_somewhere(text: str, wake_words: list[str]) -> bool:
+    """For the check right after the wake word fired: is "Batsy" anywhere in these ~2.5 s? Looser than
+    strip_wake_word on purpose: the clip starts before you spoke ("Mm-hmm. Batsy, ...") and a quick "Batsy, who am
+    I" in one breath comes out mangled; both were thrown away as false wakes, so you had to pause after the name."""
+    import difflib
+
+    words = [re.sub(r"[^a-z]", "", w.lower()) for w in text.split()]
+    targets = [w.replace(" ", "") for w in wake_words] + QUICK_ALIASES
+    for i, w in enumerate(words):
+        pair = w + words[i + 1] if i + 1 < len(words) and len(w) <= 4 and len(words[i + 1]) <= 4 else ""  # "bat see"
+        for cand in (w, pair):
+            if cand and any(cand == t or (len(cand) >= 4 and difflib.SequenceMatcher(None, cand, t).ratio() >= 0.8)
+                            for t in targets):
+                return True
+    return False
 
 
 def strip_wake_word(text: str, wake_words: list[str]) -> tuple[bool, str]:

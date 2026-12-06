@@ -237,6 +237,13 @@ CLAIMS = re.compile(r"^\W*(?:done|all set|got it[,.!]? (?:i(?:'?ve| have)|it'?s|
                     r"you(?:'re| are) (?:wearing|holding|sitting|standing))\b", re.I)
 
 
+# ...and the same in any shape: "I've re‑centered the model(s)" (curly ’, a non-breaking hyphen), "objects rearranged
+# and centered": an action word for something only a tool could have done
+DID = re.compile(r"\bi(?:['’]ve| have)\s+(?:just\s+|already\s+)?(?:re[-‑]?)?[a-z]+ed\b|\b(?:re[-‑]?)?(?:arranged|centered|"
+                 r"centred|sliced|re[-‑]?sliced|saved|printed|uploaded|deleted|moved|rotated|scaled|queued|paused|"
+                 r"resumed|cancell?ed|stopped|started|set up|switched (?:on|off))\b", re.I)
+
+
 class LocalBrain:
     def __init__(self, cfg, registry: ToolRegistry):
         self.cfg = cfg
@@ -342,13 +349,22 @@ class LocalBrain:
                 sys_msg = persona.PERSONA.format(**who(self.cfg)).split("\n\nYou can't operate anything")[0] + (
                     "\n\nYou have Batsy's tools: use them for live information (this laptop, weather, files, notes, "
                     "search) and to do what he asks, then say what you found or did in your own voice. Never claim "
-                    "you did something a tool didn't do.\n\n[What you know right now]\n" + context.full(getattr(self, "app", None), talk=False)
+                    "you did something a tool didn't do. You can't see: never describe a camera or screen (old "
+                    "conversations that did were then, not now); for that, call look.\n\n[What you know right now]\n" + context.full(getattr(self, "app", None), talk=False)
                     + "\n\n" + persona.recall(said))
                 msgs = [{"role": "system", "content": sys_msg}, *persona.history(),
                         *[m for m in messages if m["role"] != "system"]]
                 content, calls = groq.chat(msgs, self.tools)
                 if abort.is_set():
                     return None
+                used_tool = any(m.get("role") == "tool" for m in messages)
+                if content and not calls and not used_tool and (CLAIMS.search(content) or REFUSES.search(content)
+                                                                  or DID.search(content)):
+                    # "objects rearranged and centred" with no tool behind it (it wasn't), or "I can't stop the
+                    # print" (Batsy can): never said; Claude takes it
+                    log.warning("tool path claimed or refused without a tool: %r: to Claude", content[:100])
+                    self._handoff = True
+                    return "", []
                 if content and not calls:
                     chunker.feed(content)
                 return content, calls
@@ -726,6 +742,15 @@ class LocalBrain:
                     break
             if result is None:
                 break
+            if getattr(self, "_handoff", False):
+                self._handoff = False
+                if self.claude_ok:
+                    self.route = "claude"
+                    self.last_claude_t = time.time()
+                    self._claude(text, context, emit, on_marker, on_tool, actions)
+                    return self._finish(source, text, spoken, actions, abort)
+                emit("I'm not able to do that myself.")
+                break
             chunker.flush()
             content, calls = result
             messages.append({"role": "assistant", "content": content, **({"tool_calls": calls} if calls else {})})
@@ -875,6 +900,22 @@ class LocalBrain:
 
         img = WORKSPACE / ".vision" / f"{source}.jpg"
         self.status("Looking through the camera" if source == "webcam" else "Reading the screen")
+        if source == "webcam":  # a short video, not one photo: 4 frames over ~2.5 s, and who's in it (faces.py)
+            try:
+                from batsy import faces
+
+                img.parent.mkdir(parents=True, exist_ok=True)
+                names = faces.clip(getattr(self, "app", None), img)
+                if img.exists() and time.time() - img.stat().st_mtime < 30:
+                    actions.append("looked at webcam (clip)")
+                    known = f" Face recognition says this is {', '.join(names)}: use their name." if names else ""
+                    self._claude(f"{question}\n\n(Read the image at {img}: four frames from the user's webcam over the "
+                                 f"last 2.5 seconds, in order left to right, top then bottom, times in the corner. Treat "
+                                 f"it as a short video: notice movement and what changes.{known})",
+                                 context, emit, on_marker, on_tool, actions)
+                    return
+            except Exception as e:
+                log.warning("webcam clip: %s (one photo instead)", e)
         err = capture(source, img, self.cfg)
         if err:
             emit(f"I couldn't see the {source}: {err[:120]}")

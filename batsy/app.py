@@ -1180,6 +1180,14 @@ class Batsy:
             self._took("brain")
             self._reply(said)
             return True
+        from batsy import slicer
+
+        said = slicer.arrange_command(self, n) if self._may("print") else None  # "centre each object on the bed"
+        if said:
+            self._route = "instant"
+            self._took("print")
+            self._reply(said)
+            return True
         from batsy import printagent
 
         if self._may("print") and printagent.wants(_norm(text), self):  # planning a print: talked through by the print expert, not by rules
@@ -1288,6 +1296,17 @@ class Batsy:
         if self._claude_budget_command(n):
             return True
         if self._voiceprint_command(n) or self._wake_training(n):
+            return True
+        try:
+            from batsy import faces
+
+            said = faces.handle(self, n)  # "learn my face", "who am I", "forget my face"
+        except Exception:
+            log.exception("faces")
+            said = None
+        if said:
+            self._route = "instant"
+            self._reply(said)
             return True
         said = (calc.answer(text) or instant.answer(self, n, text)) if self._may("info", "todo", "system") else None
         if said:  # maths, time, weather, to-dos, small talk...: no AI
@@ -1580,8 +1599,9 @@ class Batsy:
                         text = rest or text
                     # clearly your voice (your voiceprint scores 0.9+) and a real sentence, right after Batsy spoke:
                     # a reply ("my friends are coming today"), even without a question mark or the name
-                    yours = getattr(self.voiceprint, "last_score", 0.0) >= 0.85 and len(_norm(core).split()) >= 3
-                    for_me = said_name or yours or core.rstrip().endswith("?") or FOR_BATSY.match(_norm(text)) or \
+                    # (no "it sounds like you, so it's a reply": on the webcam mic his voiceprint scores songs as high
+                    # as him, and lyrics got answers)
+                    for_me = said_name or core.rstrip().endswith("?") or FOR_BATSY.match(_norm(text)) or \
                         (model3d.VIEWER.active() and model3d.parse(_norm(text)) is not None)  # "rotate it", "top view"
                     if _norm(text) in ignore or is_filler(text) or not (awaiting or asked or for_me):
                         log.info("follow-up ignored: %r", text)
@@ -1591,7 +1611,9 @@ class Batsy:
                 else:
                     frame = self.ears.read(0.5)
                     if frame is None or time.time() < self.phone_ears_until or time.time() < self.muted_mic_until or \
-                            not self.ears.wake_hit(frame, strict=self.music_on):  # music on: no half-heard "Batsy"s
+                            not self.ears.wake_hit(frame):  # (strict with music on waited for a phrase's end that
+                        # never came over the song: "Batsy" only worked the second time. Every wake is checked anyway:
+                        # your voice and the transcript, false ones stay hidden)
                         continue  # (while the phone is Batsy's ears, the laptop's mic doesn't wake it)
                     text = self._listen_after_wake(strip_wake_word)
                     if text is None:
@@ -1858,7 +1880,9 @@ class Batsy:
             preroll = self.ears.preroll(2.4)
             clip = np.frombuffer(b"".join(preroll), dtype=np.int16)
             check = self.stt.transcribe(clip, quiet=True)
-            real = strip_wake_word(check, self.cfg.get("voice.wake_words"))[0]
+            from batsy.voice.ears import wake_somewhere
+
+            real = wake_somewhere(check, self.cfg.get("voice.wake_words"))
             wake.save_sample(clip, "real" if real else "false", "vosk")  # examples for "train my wake word"
             if not real and self.stt.engine != "vosk":
                 log.info("false wake (%r): staying hidden", check)

@@ -1274,3 +1274,57 @@ def close_3d() -> None:
 
 SHOW = re.compile(r"^(?:please )?(?:show|open|let me see)(?: me)? (?:the |my )?(?:slic(?:ing|e)|slice preview|preview|"
                   r"toolpaths?|g ?code preview)(?: in 3d)?$|^show (?:me )?(?:it|the print) in 3d$")
+
+
+ARRANGE = re.compile(r"\b(?:re-?arrange|arrange|cent(?:er|re)|middle|spread|pack|lay out)\b.*\b(?:objects?|parts?|pieces?|"
+                     r"models?|things?|it|them|bed|plate)\b|\b(?:objects?|parts?|pieces?)\b.*\b(?:cent(?:er|re)|middle)\b")
+
+
+def split_parts(model: Path) -> list[Path]:
+    """A file that's really several separate objects (Karan's probe: 4 parts spread edge to edge): each part as its
+    own STL, so the slicer can arrange them (one file is one object to it, however far apart its parts are)."""
+    import trimesh
+
+    m = trimesh.load(str(model), force="mesh")
+    parts = [p for p in m.split(only_watertight=False) if p.volume > abs(m.volume) * 0.002 or p.area > m.area * 0.01]
+    if len(parts) < 2:
+        return [model]
+    out_dir = (model.parent if model.parent.name == "sliced" else model.parent / "sliced") / "parts"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = []
+    for i, p in enumerate(parts, 1):
+        f = out_dir / f"{model.stem} part {i}.stl"
+        p.export(str(f))
+        files.append(f)
+    return files
+
+
+def arrange_command(app, n: str) -> str | None:
+    """"centre each object on the bed" / "rearrange the parts": split the last model into its parts and slice them
+    arranged together in the middle. Says what really happened (it once claimed it had, and hadn't)."""
+    if not ARRANGE.search(n) or not re.search(r"\b(?:object|objects|part|parts|piece|pieces|bed|plate|slic|print|"
+                                              r"model|models|deepak|probe)", n):
+        return None
+    from batsy import printagent
+
+    last = printagent.recall()
+    if not last or not last.get("model") or not Path(last["model"]).exists():
+        return "I don't have a model sliced to rearrange. Send me the file first."
+    model = Path(last["model"])
+    parts = split_parts(model)
+    if len(parts) < 2:
+        return f"{model.stem} is one single piece, so there's nothing to spread out. The slicer already puts it in the middle."
+
+    def go():
+        try:
+            r = slice_model(parts[0], process=last.get("process"), others=parts[1:], label="arranged")
+        except Exception as e:
+            app.announce(f"I couldn't slice the arranged parts: {e}")
+            return
+        app.slice_last = {"model": str(parts[0]), "process": last.get("process"), "overrides": {}, "result": r,
+                          "others": [str(p) for p in parts[1:]]}
+        app.announce(f"{model.stem} is re-sliced with its {len(parts)} parts together in the middle of the bed: "
+                     f"{r.get('time', '')}, {round(r.get('grams') or 0)} grams. Say print it when you want it.")
+
+    threading.Thread(target=go, daemon=True, name="arrange").start()
+    return f"{model.stem} is {len(parts)} separate parts. I'm slicing them arranged together in the middle of the bed; I'll tell you when it's done."

@@ -56,10 +56,6 @@ class VoicePrint:
         self.last_score = score  # how sure it was (a follow-up that's clearly you is a reply, not talk to others)
         ok = score >= (self.cfg.get("voice.speaker_match_wake") if strict else self.cfg.get("voice.speaker_match"))
         log.info("speaker score %.2f (%s)", score, "you" if ok else "not you; ignoring")
-        if score >= 0.8 and audio.size >= 16000:  # surely you: a little of it into the print, so it keeps up with
-            self.owner = self.owner * 0.95 + self.embed(audio) * 0.05  # new rooms, distances and microphones
-            self.owner /= np.linalg.norm(self.owner) + 1e-9
-            np.save(PRINT_PATH, self.owner)
         return ok
 
     def only_you(self, audio: np.ndarray, win: float = 1.0, hop: float = 0.5) -> np.ndarray:
