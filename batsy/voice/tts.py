@@ -122,7 +122,7 @@ class Speaker:
 
     def chime(self) -> None:
         if self.enabled and self.cfg.get("voice.chime") and self.player and time.time() >= self.muted_until:
-            subprocess.Popen([*self.player, str(self.chime_path)], stderr=subprocess.DEVNULL)
+            subprocess.Popen([*self.player, *self._target_args(), str(self.chime_path)], stderr=subprocess.DEVNULL)
 
     def stop(self) -> None:
         with self._lock:  # silence first: the sentence playing now dies before anything else is tidied up
@@ -193,13 +193,24 @@ class Speaker:
                         self.on_play(_envelope(path), 0.04)
                     except Exception:
                         pass
-                self._run([*self.player, *self._volume_args(), path], gen)
+                self._run([*self.player, *self._volume_args(), *self._target_args(), path], gen)
             except Exception as e:
                 log.error("audio playback failed: %s", e)
             finally:
                 Path(path).unlink(missing_ok=True)
                 self.q.task_done()
                 self._maybe_idle()
+
+    def _target_args(self) -> list[str]:
+        """Batsy's voice always on the laptop's own speaker (voice.output), never the Bluetooth speaker the music
+        plays on. Left to the default when that speaker isn't there."""
+        try:
+            sink = self.cfg.get("voice.output")
+        except (KeyError, TypeError):
+            sink = None
+        if not sink or not self.player:
+            return []
+        return {"pw-play": [f"--target={sink}"], "paplay": [f"--device={sink}"]}.get(self.player[0], [])
 
     def _volume_args(self) -> list[str]:
         v = self.volume

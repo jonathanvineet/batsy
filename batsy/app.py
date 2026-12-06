@@ -88,6 +88,65 @@ def _norm(text: str) -> str:
     return _unstutter(re.sub(r"\s+", " ", re.sub(r"[^a-z0-9' ]", "", t).replace("qdotq", ".")).strip())
 
 
+
+def keep_heard(audio, text: str) -> None:
+    """The last 20 recordings with what Batsy made of them (DATA_DIR/heard): to find where words nobody said came
+    from ("Google Classroom") instead of guessing. Kept on this laptop only."""
+    import wave
+
+    try:
+        d = DATA_DIR / "heard"
+        d.mkdir(exist_ok=True)
+        name = time.strftime("%Y%m%d-%H%M%S") + "-" + re.sub(r"[^\w]+", "-", (text or "nothing").lower())[:50].strip("-")
+        with wave.open(str(d / f"{name}.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(audio.tobytes())
+        for old in sorted(d.glob("*.wav"))[:-20]:
+            old.unlink()
+    except Exception as e:
+        log.debug("keep heard: %s", e)
+
+
+def best_mic(cfg) -> None:
+    """Batsy listens through the best microphone plugged in (voice.mics, in order: the USB mic, then the webcam's,
+    then the laptop's own), moving its echo-cancelled input when one comes or goes. Fixed to one mic, it fell back
+    to the laptop's when the USB card was unplugged and stayed there, hearing "Batsy" as "I think"."""
+    import json as _json
+
+    want = cfg.get("voice.mics")
+    sources = [x for x in _json.loads(subprocess.run(["pactl", "-f", "json", "list", "sources"], capture_output=True,
+                                                     text=True, timeout=10).stdout or "[]")
+               if x.get("name", "").startswith("alsa_input.")]
+    best = next((x for key in want for x in sources if key in x["name"]), None)
+    if not best:
+        return
+    for so in _json.loads(subprocess.run(["pactl", "-f", "json", "list", "source-outputs"], capture_output=True,
+                                         text=True, timeout=10).stdout or "[]"):
+        if so.get("properties", {}).get("node.name") == "batsy_ec_capture" and so.get("source") != best["index"]:
+            subprocess.run(["pactl", "move-source-output", str(so["index"]), best["name"]], timeout=10)
+            log.info("listening through %s now", best.get("description") or best["name"])
+
+
+def music_to_bluetooth() -> None:
+    """The laptop's Spotify app plays on the Bluetooth speaker whenever one is connected (the Musi
+    Barrel); Batsy's own voice stays on the laptop speaker (voice.output)."""
+    import json as _json
+
+    sinks = _json.loads(subprocess.run(["pactl", "-f", "json", "list", "sinks"], capture_output=True, text=True,
+                                       timeout=10).stdout or "[]")
+    bt = next((x for x in sinks if x.get("name", "").startswith("bluez_output.")), None)
+    if not bt:
+        return
+    for si in _json.loads(subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"], capture_output=True, text=True,
+                                         timeout=10).stdout or "[]"):
+        props = si.get("properties", {})
+        app_name = (props.get("application.process.binary") or props.get("application.name") or "").lower()
+        if app_name in ("spotify", "spotifyd") and si.get("sink") != bt.get("index"):
+            subprocess.run(["pactl", "move-sink-input", str(si["index"]), bt["name"]], timeout=10)
+            log.info("music now on %s", bt.get("description") or bt["name"])
+
 class Batsy:
     @property
     def slice_last(self) -> dict | None:
@@ -728,6 +787,14 @@ class Batsy:
                              "needs a finished phrase" if self.music_on else "is back to normal")
             except Exception:
                 self.music_on = False
+            try:
+                music_to_bluetooth()
+            except Exception as e:
+                log.debug("music to bluetooth: %s", e)
+            try:
+                best_mic(self.cfg)
+            except Exception as e:
+                log.debug("best mic: %s", e)
             time.sleep(30)
 
     def phone_event(self, text: str, question: bool = False, url: str | None = None) -> None:
@@ -1225,7 +1292,10 @@ class Batsy:
             return True
         if ATTENTION.match(n):
             said = screen.open_camera(self.cfg)
-            self._reply("Show me." if said.endswith("open.") else said)
+            if said.endswith("open.") and re.search(r"\bme\b|\b(?:can|do) you see\b", n):
+                time.sleep(1.5)  # "look at me": actually look (the brain takes a frame for Claude), not just open it
+                return False
+            self._reply("Show me." if said.endswith("open.") else said)  # "look at this": you show, then ask
             return True
         from batsy import saver
 
@@ -1386,7 +1456,7 @@ class Batsy:
             try:
                 from batsy.voice.clap import Clap
 
-                Clap(self.ears, lambda: self.busy() or getattr(self, "music_on", False), lambda: threading.Thread(
+                Clap(self.ears, self.busy, lambda: threading.Thread(  # (not muted for Spotify: it plays on the iPad too)
                     target=home.clap, args=(self,), daemon=True, name="clap-light").start()).start()
             except Exception:
                 log.exception("clap listener unavailable")
@@ -1471,11 +1541,12 @@ class Batsy:
                     self.overlay.think()  # you've stopped talking: the screen shows it's working straight away
                     self.overlay.send("status", text="Transcribing")
                     live = self._live
-                    if getattr(self, "music_on", False):  # music on: only your voice, not the song's vocals
+                    if audio is not None:  # only your voice: not music, a video or someone talking after you
                         mine = self.voiceprint.only_you(audio)
                         if mine is not audio and mine.size < audio.size:
                             audio, live = mine, None
                     text = self.stt.transcribe(audio, live=live)
+                    keep_heard(audio, text)
                     if was_wake_only:  # "Batsy ... Batsy, open YouTube"
                         text = strip_wake_word(text, self.cfg.get("voice.wake_words"))[1] or text
                     awaiting = self.routines.capturing or self.last_skill or self.tasks.store.pending or \
@@ -1786,16 +1857,18 @@ class Batsy:
             # they said just the wake word and waited; check the pre-roll really contained it
             audio = np.frombuffer(b"".join(preroll), dtype=np.int16)
         if not self.voiceprint.is_owner(audio, strict=True):  # waking up: a video / TV voice mustn't pass
-            self.overlay.hide()
+            self.overlay.say("I didn't recognise your voice.")  # (silently hiding looked like being stuck listening)
+            self.overlay.done()
             return None
         self.overlay.think()  # you've stopped talking: the screen shows it's working straight away
         self.overlay.send("status", text="Transcribing")
         live = self._live
-        if getattr(self, "music_on", False):  # music on: only your part of the recording, not the song's vocals
+        if audio is not None:  # only your part of the recording: not music, a video or someone talking after you
             mine = self.voiceprint.only_you(audio)
             if mine is not audio and mine.size < audio.size:
                 audio, live = mine, None  # (the live transcript covered the whole recording)
         text = self.stt.transcribe(audio, live=live)  # it checks the audio matches what it heard
+        keep_heard(audio, text)
         found, rest = strip_wake_word(text, self.cfg.get("voice.wake_words"))
         if not found:
             # The quick check above already heard "Batsy", so the full transcript can't veto it ("Bachy, how

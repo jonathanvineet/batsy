@@ -13,33 +13,51 @@ import time
 
 import numpy as np
 
-from batsy.voice.ears import FRAMES_PER_SEC
-
 log = logging.getLogger("batsy.clap")
 
 # measured from Jonathan's real claps on the USB mic (6 Dec): peaks ~31,000 (the mic's limit), ~20x the room, ringing
 # 100-210 ms (the room's echo), 0.30-0.37 s apart. The room's other sharp sounds peak 6,000-16,000.
 MIN_PEAK = 20000       # int16 sample peak
-OVER_BACKGROUND = 6    # onset loudness (loudest 10 ms) vs the room (8 missed claps by a hair)
-QUIET_BEFORE = 2.5     # the frame before must be near the room level (not mid-sentence)
+OVER_BACKGROUND = 6    # a clap's 10 ms slice vs the room (8 missed claps by a hair)
+QUIET_BEFORE = 2.5     # some of the 30 ms before must be near the room level (not mid-sentence)
 DECAY = 0.35           # it must fade to this fraction of its loudest...
 DECAY_MS = 300         # ...within this long (it used to demand a fade in 50 ms: every real clap was refused)
-GAP = (0.2, 0.9)       # seconds between the two claps
+GAP = (0.12, 0.9)      # seconds between the two claps (fast ones ~0.15 s; closer, this mic hears one long clap)
 SETTLE = 0.6           # no third clap this soon after the second
 CALM_BEFORE = 1.5      # seconds before the first clap with at most one other sharp sound (music, a video, typing, tapping:
                        # a stream of them made two land like a double clap and the light flipped by itself)
 
 
-def _level(frame: bytes) -> tuple[float, float]:
-    """(loudness, peak). Loudness is the loudest 10 ms slice, not the whole 80 ms frame: a clap is over in ~10 ms,
-    and averaged over the frame it sank into the fan noise of the USB mic (room ~1,150, claps missed)."""
+DIP = 0.55             # through this mic a clap rings ~130 ms at full loudness; a fast pair shows as a dip below
+                       # this fraction between two loud stretches (17,000 -> 6,000 -> 17,000)
+JUMP = 1.5             # a clap's start: its 10 ms slice is this much louder than the quietest of the 30 ms before
+SLICE = 160            # 10 ms at 16 kHz
+
+
+MIN_CENTRE = 1800      # Hz: claps are a hiss-like burst centred ~2,000-2,250 Hz; "Batsy" ~1,500, the room ~1,200
+MAX_LOW = 0.08         # share of energy under 500 Hz: claps 1-3%, speech ~17%, a tap on the desk is mostly thump
+
+
+def sounds_like_clap(x: np.ndarray) -> tuple[bool, int, float]:
+    """(is it a clap's sound, pitch centre Hz, low share) for the first ~40 ms of a candidate. Taps and words were
+    loud and short enough to pass as claps; their sound gives them away."""
+    if len(x) < 256:
+        return True, 0, 0.0
+    s = np.abs(np.fft.rfft(x * np.hanning(len(x)))) + 1e-9
+    f = np.fft.rfftfreq(len(x), 1 / 16000)
+    centre, low = float((s * f).sum() / s.sum()), float(s[f < 500].sum() / s.sum())
+    return centre >= MIN_CENTRE and low <= MAX_LOW, int(centre), low
+
+
+def _slices(frame: bytes) -> list[tuple[float, float, np.ndarray]]:
+    """The frame as 10 ms slices, each (loudness, peak). A clap is over in ~10 ms: whole 80 ms frames sank it into
+    the USB mic's fan noise, and 50 ms frames blurred a fast second clap into the first one's echo."""
     a = np.frombuffer(frame, dtype=np.int16).astype(np.float32)
-    if not a.size:
-        return 0.0, 0.0
-    n = 160  # 10 ms at 16 kHz
-    k = len(a) // n
-    burst = np.sqrt((a[:k * n].reshape(k, n) ** 2).mean(1)).max() if k else np.sqrt(np.mean(a * a))
-    return float(burst), float(np.abs(a).max())
+    k = len(a) // SLICE
+    if not k:
+        return []
+    s = a[:k * SLICE].reshape(k, SLICE)
+    return list(zip(np.sqrt((s ** 2).mean(1)).tolist(), np.abs(s).max(1).tolist(), s))
 
 
 class Clap(threading.Thread):
@@ -47,58 +65,85 @@ class Clap(threading.Thread):
         super().__init__(daemon=True, name="clap")
         self.frames = ears.tap()
         self.busy, self.on_double = busy, on_double
-        self.levels = collections.deque(maxlen=FRAMES_PER_SEC * 5)
+        self.levels = collections.deque(maxlen=500)  # the last 5 s of 10 ms slices: the room's level
         self._told = 0.0
-        self.loud: collections.deque[float] = collections.deque(maxlen=64)  # times of every sharp sound
+        self.loud: collections.deque[float] = collections.deque(maxlen=64)  # sharp sounds that weren't claps
+
+    def _confirm(self, claps: list, began: float, head: list, seen: dict) -> None:
+        """A loud, short sound: a clap only if it also sounds like one (not a tap or a word)."""
+        ok, centre, low = sounds_like_clap(np.concatenate(head))
+        if not ok:
+            self.loud.append(began)
+            log.info("loud and short, but not a clap's sound: centre %d Hz (needs %d), low %.0f%% (max %.0f%%)",
+                     centre, MIN_CENTRE, low * 100, MAX_LOW * 100)
+            return
+        claps.append(began)
+        seen["claps"] += 1
+        log.info("clap (%d so far): centre %d Hz, low %.0f%%", len(claps), centre, low * 100)
 
     def run(self) -> None:
-        recent: collections.deque[float] = collections.deque(maxlen=3)  # rms of the last 3 frames
-        candidate = None  # (loudest so far, frames since onset, when it started)
+        hist: collections.deque[float] = collections.deque(maxlen=3)  # the last 30 ms
+        candidate = None  # [loudest, when it started, has it started fading, its first 40 ms]
         claps: list[float] = []
+        seen = {"frames": 0, "busy": 0, "claps": 0, "t": time.monotonic()}  # a line every 5 minutes: is it hearing?
         while True:
+            if time.monotonic() - seen["t"] > 300:
+                log.info("listening for claps: %d frames in 5 min (%d skipped, Batsy busy), %d claps heard",
+                         seen["frames"], seen["busy"], seen["claps"])
+                seen.update(frames=0, busy=0, claps=0, t=time.monotonic())
             try:
                 frame = self.frames.get(timeout=1)
             except queue.Empty:
                 continue
+            seen["frames"] += 1
             if self.busy():  # Batsy's own voice and keyboard taps aren't claps
-                recent.clear()
+                seen["busy"] += 1
+                hist.clear()
                 candidate, claps = None, []
                 continue
-            rms, peak = _level(frame)
-            self.levels.append(rms)
-            bg = max(float(np.percentile(self.levels, 20)), 30.0) if len(self.levels) > FRAMES_PER_SEC else None
             now = time.monotonic()
+            sl = _slices(frame)
+            bg = max(float(np.percentile(self.levels, 20)), 30.0) if len(self.levels) > 100 else None
+            for i, (e, peak, raw) in enumerate(sl):
+                t = now - (len(sl) - i) * SLICE / 16000
+                self.levels.append(e)
+                onset = bool(bg) and peak >= MIN_PEAK and e > bg * OVER_BACKGROUND and \
+                    e > JUMP * min(hist, default=0.0) and (not hist or min(hist) < bg * QUIET_BEFORE or candidate
+                                                            or claps and t - claps[-1] < GAP[1])
+                if candidate is not None:
+                    top, began, dipped, head = candidate
+                    if len(head) < 4:
+                        head.append(raw)
+                    if dipped and e > top * 0.8 and peak >= MIN_PEAK:
+                        # loud again after a dip: a fast second clap landing in the first one's ~130 ms ring
+                        self._confirm(claps, began, head, seen)
+                        candidate = [e, t, False, [raw]]
+                    elif e < top * DECAY:  # faded fast: a clap, not a word or a note
+                        candidate = None
+                        self._confirm(claps, began, head, seen)
+                    elif (t - began) * 1000 > DECAY_MS:
+                        candidate = None
+                        self.loud.append(began)
+                        log.info("loud sound, not a clap: didn't fade (%.0f -> %.0f)", top, e)
+                    else:
+                        candidate = [max(top, e), began, dipped or e < top * DIP, head]
+                elif onset:
+                    candidate = [e, t, False, [raw]]
+                elif bg and peak >= MIN_PEAK and (not self.loud or t - self.loud[-1] > 0.1):
+                    self.loud.append(t)  # loud but not a clap's start: it blocks a double clap just after
+                    if t - self._told > 2:  # (and why, for tuning)
+                        self._told = t
+                        log.info("loud sound, not a clap: %.0f (needs %.0f and a jump from %.0f), peak %.0f",
+                                 e, bg * OVER_BACKGROUND, min(hist, default=0.0), peak)
+                hist.append(e)
 
-            if candidate is not None:  # does the burst fade fast enough to be a clap (not a word or a note)?
-                top, age, start = candidate
-                age, top = age + 1, max(top, rms)
-                if rms < top * DECAY:
-                    candidate = None
-                    claps.append(start)
-                    log.info("clap (%d so far)", len(claps))
-                elif age * 1000 / FRAMES_PER_SEC > DECAY_MS:
-                    candidate = None
-                    self.loud.append(start)
-                    log.info("loud sound, not a clap: didn't fade (%.0f -> %.0f)", top, rms)
-                else:
-                    candidate = (top, age, start)
-            elif bg and peak >= MIN_PEAK and rms > bg * OVER_BACKGROUND and recent and \
-                    (recent[-1] < bg * QUIET_BEFORE or len(recent) > 1 and recent[-2] < bg * QUIET_BEFORE):
-                candidate = (rms, 0, now)  # (quiet one or two frames back: a clap can start at a frame's very end)
-            elif bg and peak >= MIN_PEAK:  # loud but not a clap's start: a sharp sound that blocks a double clap
-                self.loud.append(now)
-                if now - self._told > 2:  # (and why, for tuning)
-                    self._told = now
-                    log.info("loud sound, not a clap: burst %.0f (needs %.0f), before %.0f (max %.0f), peak %.0f",
-                             rms, bg * OVER_BACKGROUND, recent[-1] if recent else 0, bg * QUIET_BEFORE, peak)
-            recent.append(rms)
-
-            claps = [t for t in claps if now - t < GAP[1] + SETTLE]
+            claps = [c for c in claps if now - c < GAP[1] + SETTLE]
             if len(claps) >= 3:  # applause or a beat
                 claps = [claps[-1]]
-            if len(claps) == 2 and GAP[0] <= claps[1] - claps[0] <= GAP[1] and now - claps[1] >= SETTLE:
+            if len(claps) == 2 and GAP[0] <= claps[1] - claps[0] <= GAP[1] and now - claps[1] >= SETTLE \
+                    and candidate is None:
                 first, claps = claps[0], []
-                noisy = [t for t in self.loud if first - CALM_BEFORE <= t < first - 0.15]
+                noisy = [c for c in self.loud if first - CALM_BEFORE <= c < first - 0.15]
                 if len(noisy) >= 2:
                     log.info("double clap ignored: %d other sharp sounds just before (music, tapping?)", len(noisy))
                     continue

@@ -227,6 +227,16 @@ REFUSES = re.compile(r"\bI (?:can'?t|can’t|cannot|can not|don'?t have (?:the a
                      r"’m not able)\b|\byou'?ll need to (?:adjust|change|do|open|set)|\bI'?ll need you to\b", re.I)
 
 
+# the chat brain (no tools) saying it DID something: it can't have ("keep it at 55" -> "Speaker at 55 percent." while
+# the speaker stayed at 63, copied from Batsy's real replies earlier in the talk). Handed on instead of spoken.
+CLAIMS = re.compile(r"^\W*(?:done|all set|got it[,.!]? (?:i(?:'?ve| have)|it'?s|speaker|volume|set)|ok(?:ay)?[,.!]? (?:i(?:'?ve| have)|it'?s|setting|"
+                    r"turning|done)|i(?:'?ve| have) (?:set|turned|switched|started|stopped|paused|played|opened|closed|sent|added|"
+                    r"changed|moved|lowered|raised)|(?:speaker|volume|music volume) (?:is )?(?:at|now|set)|set (?:to|it)|"
+                    r"turn(?:ed|ing) (?:it |the )?(?:on|off|up|down)|switch(?:ed|ing)|light(?:s)? (?:on|off)|playing|paused|"
+                    r"opening|opened|starting|started|stopping|stopped|sending|sent|lowering|raising|i (?:can )?see (?:you|a|the|your)|"
+                    r"you(?:'re| are) (?:wearing|holding|sitting|standing))\b", re.I)
+
+
 class LocalBrain:
     def __init__(self, cfg, registry: ToolRegistry):
         self.cfg = cfg
@@ -477,8 +487,8 @@ class LocalBrain:
                     return True
                 content += piece
                 if not started:
-                    if "PASS" in content.upper()[:12] or REFUSES.search(content):
-                        return False  # (it said "I can't change the retraction": the tools and experts can)
+                    if "PASS" in content.upper()[:12] or REFUSES.search(content) or CLAIMS.search(content):
+                        return False  # ("I can't change the retraction" / "Speaker at 55 percent": the tools can, it can't)
                     if len(content.strip()) < 60 and not re.search(r"[.!?]\s", content):
                         continue  # the first sentence held back until it's clearly not a refusal
                     started = True
@@ -489,7 +499,7 @@ class LocalBrain:
             if not started:
                 return None
         if not started:
-            if "PASS" in content.upper() or REFUSES.search(content):
+            if "PASS" in content.upper() or REFUSES.search(content) or CLAIMS.search(content):
                 return False
             if not content.strip():
                 return None

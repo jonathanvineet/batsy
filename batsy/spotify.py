@@ -918,6 +918,26 @@ def taste_command(sp: Spotify, n: str) -> str | None:
     return f"Got it. {song[0]} is {era}{' and '.join(new['m']) or 'that'}, and I'll treat songs like it the same way."
 
 
+_volume_t = 0.0  # the last volume command: "keep it at 50" soon after means the music
+
+
+def speaker_volume(change: int | None, to: int | None = None) -> str | None:
+    """The Bluetooth speaker's own level (the laptop sends it 40% by default: Spotify at 100% was still quiet).
+    None when no Bluetooth speaker is connected (then it's Spotify's volume)."""
+    import json as _json
+    import subprocess
+
+    sinks = _json.loads(subprocess.run(["pactl", "-f", "json", "list", "sinks"], capture_output=True, text=True,
+                                       timeout=10).stdout or "[]")
+    bt = next((x for x in sinks if x.get("name", "").startswith("bluez_output.")), None)
+    if not bt:
+        return None
+    now = round(sum(int(v["value_percent"].rstrip("%")) for v in bt["volume"].values()) / max(1, len(bt["volume"])))
+    new = max(0, min(100, to if to is not None else now + change))
+    subprocess.run(["pactl", "set-sink-volume", bt["name"], f"{new}%"], timeout=10)
+    return f"Speaker at {new} percent." if new < 100 or now < 100 else "The speaker's already at full volume."
+
+
 def handle_local(sp: Spotify, n: str) -> str | None:
     """Zero-token handling of a normalised utterance. Returns the reply ('' = silent), or None if not music."""
     said = sp.choose(n)  # "yes" / "the second one" / "not that one"
@@ -944,9 +964,36 @@ def handle_local(sp: Spotify, n: str) -> str | None:
         return sp.now_playing()
     if re.fullmatch(r"(like|save|love|heart) (this|the|this) song|add this( song)? to (my )?(liked songs|likes|library)", n):
         return sp.like_current()
-    m = re.fullmatch(r"(set )?(the )?(music|spotify|ipad) volume (to )?(\d{1,3})( percent)?", n)
+    # "set the music volume to 60", "keep the music volume at 58", "music at 40", and right after a volume change
+    # "keep it at 50" / "make it 30" (those went to the AI, which can't touch the speaker)
+    m = re.fullmatch(r"(?:please )?(?:(?:set|keep|put|make|turn|bring|change|leave)(?: the)? )?(?:music|spotify|ipad|speaker|"
+                     r"song|sound)(?: volume)? (?:to |at |on )?(\d{1,3})(?: percent| %)?(?: please)?", n) or \
+        re.fullmatch(r"(?:please )?(?:set|keep|put|make|turn|bring|change|leave)(?: the)? volume (?:to |at )?(\d{1,3})"
+                     r"(?: percent| %)?(?: please)?", n) or \
+        (time.time() - _volume_t < 180 and re.fullmatch(
+            r"(?:please )?(?:set|keep|put|make|turn|bring|change|leave)? ?(?:it|that) (?:to |at |down to |up to )?(\d{1,3})"
+            r"(?: percent| %)?(?: please)?", n))
     if m:
-        return sp.volume(int(m.group(5)))
+        globals()["_volume_t"] = time.time()
+        to = int(m.group(1))
+        return speaker_volume(None, to) or sp.volume(to)
+    up = re.fullmatch(r"(?:please )?(?:(?:increase|raise|turn up|bump up|pump up|crank up)(?: the)? (?:music|song|spotify|volume|"
+                      r"music volume|speaker)(?: volume)?(?: up)?|(?:turn )?(?:the )?(?:music|song|spotify|volume|music volume) up|"
+                      r"(?:make )?(?:the )?(?:music|song|it) louder|louder|volume up)(?: a (?:bit|little|lot))?(?: please)?", n)
+    down = re.fullmatch(r"(?:please )?(?:(?:decrease|lower|reduce|turn down)(?: the)? (?:music|song|spotify|volume|"
+                        r"music volume|speaker)(?: volume)?(?: down)?|(?:turn )?(?:the )?(?:music|song|spotify|volume|music volume) down|"
+                        r"(?:make )?(?:the )?(?:music|song|it) (?:quieter|softer)|quieter|softer|volume down)(?: a (?:bit|little|lot))?(?: please)?", n)
+    if up or down:  # ("increase the music volume" went to the slow AI: 3 minutes, then "say yes or no")
+        globals()["_volume_t"] = time.time()  # ("keep it at 50" right after is about this)
+        step = 25 if "lot" in n else 8 if re.search(r"\b(bit|little)\b", n) else 15
+        said = speaker_volume(step if up else -step)  # on the Bluetooth speaker, its level is the one that counts
+        if said:
+            return said
+        dev = (sp._req("GET", "/me/player") or {}).get("device") or {}
+        now = dev.get("volume_percent")
+        if now is None:
+            return "Nothing's playing, so there's no music volume to change."
+        return sp.volume(max(0, min(100, now + (step if up else -step))))
     m = re.fullmatch(r"(turn )?shuffle (on|off)", n)
     if m:
         return sp.shuffle(m.group(2) == "on")

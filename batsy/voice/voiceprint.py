@@ -56,11 +56,15 @@ class VoicePrint:
         self.last_score = score  # how sure it was (a follow-up that's clearly you is a reply, not talk to others)
         ok = score >= (self.cfg.get("voice.speaker_match_wake") if strict else self.cfg.get("voice.speaker_match"))
         log.info("speaker score %.2f (%s)", score, "you" if ok else "not you; ignoring")
+        if score >= 0.8 and audio.size >= 16000:  # surely you: a little of it into the print, so it keeps up with
+            self.owner = self.owner * 0.95 + self.embed(audio) * 0.05  # new rooms, distances and microphones
+            self.owner /= np.linalg.norm(self.owner) + 1e-9
+            np.save(PRINT_PATH, self.owner)
         return ok
 
     def only_you(self, audio: np.ndarray, win: float = 1.0, hop: float = 0.5) -> np.ndarray:
-        """With music on, the recording runs on into the song's vocals: keep just the stretch where it's your voice
-        (1 s slices, first to last that sound like you). The whole recording when it can't tell."""
+        """Keep just the stretch of a recording that's your voice (1 s slices, first to last that sound like you):
+        music, a video or someone else talking before or after you is dropped. The whole recording when it can't tell."""
         if not self.active or audio is None or audio.size < 16000 * 2:
             return audio
         w, h = int(16000 * win), int(16000 * hop)
@@ -68,8 +72,11 @@ class VoicePrint:
             bar = float(self.cfg.get("voice.speaker_match_slice"))
         except (KeyError, TypeError, ValueError):
             bar = 0.72
-        yours = [i for i in range(0, max(1, audio.size - w + 1), h)
-                 if float(self.embed(audio[i:i + w]) @ self.owner) >= bar]
+        scores = {i: float(self.embed(audio[i:i + w]) @ self.owner) for i in range(0, max(1, audio.size - w + 1), h)}
+        best = max(scores.values())
+        # yours = close to your own best moment in this very recording (the absolute bar alone failed on a new mic,
+        # and someone else talking after you, "Google Classroom", got transcribed as part of your request)
+        yours = [i for i, sc in scores.items() if sc >= min(bar, best - 0.2) and sc >= 0.4]
         if not yours:
             return audio
         start, end = max(0, yours[0] - h // 2), min(audio.size, yours[-1] + w + h // 2)

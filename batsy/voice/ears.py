@@ -220,6 +220,8 @@ class Ears:
         end_silence = end_silence or self.cfg.get("voice.end_silence")
         thresh = self.threshold()
         started, silent, waited, total, spoken = False, 0, 0, 0, 0
+        last_loud = 0
+        levels: list[float] = []  # the last 3 s: their quiet stretches are the room (music on the speaker...)
         self.cancel.clear()
         while total < max_seconds * FRAMES_PER_SEC:
             frame = self.read(timeout=1.0)
@@ -231,7 +233,11 @@ class Ears:
             frames.append(frame)
             total += 1
             level = rms(frame)
-            loud = level > thresh
+            levels = (levels + [level])[-FRAMES_PER_SEC * 3:]
+            room = float(np.percentile(levels, 20)) if len(levels) >= FRAMES_PER_SEC else 0.0
+            # speech is what stands clearly above the room right now: with music playing the fixed threshold never
+            # went quiet, and every request recorded its full 15 s before Batsy answered
+            loud = level > max(thresh, room * 1.6)
             if on_frame:
                 on_frame(frame, level / (thresh * 6), started or loud)
             if not started:
@@ -246,10 +252,14 @@ class Ears:
                 continue
             silent = 0 if loud else silent + 1
             spoken += loud
+            if loud:
+                last_loud = len(frames)
             pause = end_silence if spoken >= min_speech * FRAMES_PER_SEC else max(end_silence, 1.6)
             if silent > pause * FRAMES_PER_SEC:
                 break
         self.wake.Reset()
+        if started and last_loud:  # the quiet tail after you stopped: recognisers invent words in it
+            frames = frames[:min(len(frames), last_loud + int(FRAMES_PER_SEC * 0.3))]
         return np.frombuffer(b"".join(frames), dtype=np.int16)
 
 

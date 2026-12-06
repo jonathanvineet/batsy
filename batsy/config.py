@@ -88,7 +88,7 @@ DEFAULTS = {
     },
     "spotify": {
         "client_id": "",        # from developer.spotify.com (see README)
-        "device": "ipad",       # preferred Spotify Connect device (name contains this)
+        "device": "workstation",  # preferred Spotify device (name contains this): the Spotify app on this laptop
         "redirect_port": 8888,  # login callback http://127.0.0.1:8888/callback
     },
     # Batsy's own budget for Claude Code (your Pro plan). Change by voice: "set my weekly Claude limit to 5 million"
@@ -165,9 +165,12 @@ DEFAULTS = {
         # Everyday vocabulary to expect and to repair after recognition (batsy/lexicon.py): your project names are
         # always added. Drop a domain you don't use.
         "lexicon": ["developer", "3d", "student"],
+        "mics": ["usb-Generic_USB2.0", "Lenovo_FHD_Webcam", "pci-0000_00_1f.3"],  # first one plugged in is used
+        "output": "alsa_output.pci-0000_00_1f.3.analog-stereo",  # Batsy speaks here (the laptop), music goes to Bluetooth
         "speaker_model": "wespeaker_en_voxceleb_resnet34_LM.onnx",  # after "learn my voice", only you trigger Batsy
         "speaker_match": 0.5,
-        "speaker_match_wake": 0.75,  # stricter when waking up: videos / TV scored 0.55-0.74, you 0.79+        # 0..1; raise if others still trigger it, lower if it ignores you
+        "speaker_match_wake": 0.5,  # (0.75 refused Jonathan 8 times in 14 on the USB mic: the wake word spotter already
+                                     # picks out "Batsy"; this only has to stop voices that are clearly someone else)  # stricter when waking up: videos / TV scored 0.55-0.74, you 0.79+        # 0..1; raise if others still trigger it, lower if it ignores you
         "whisper_model": "base.en",  # fast on CPU; small.en is more accurate but slower
         "end_silence": 0.7,          # seconds of quiet that mean you've finished talking
         "tts_engine": "auto",  # auto | piper | espeak
