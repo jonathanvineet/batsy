@@ -96,6 +96,10 @@ class Printer:
         except (OSError, ValueError):
             self.stopped_byte = None
         self._stop = False
+        from batsy import printhost
+
+        if printhost.enabled():  # the HP streams the prints: its status copied here every 2 s
+            printhost.start_mirror()
         threading.Thread(target=self._keep, daemon=True, name="printer3d").start()
 
     # --- the link ----------------------------------------------------------------------------------------------
@@ -123,25 +127,32 @@ class Printer:
                 self._sync_stream()
                 self.stream_ended()
                 self.stream_seen = False
-            port = find_port()
+            from batsy import printhost
+
+            remote = printhost.enabled()
+            port = printhost.url() if remote else find_port()  # (on the HP: its bridge, printhost/bridge.py)
             if not port:
                 self.state["connected"] = False
                 time.sleep(5)
                 continue
             try:
-                s = serial.Serial()
-                s.port, s.baudrate, s.timeout = port, BAUD, 0.5
-                s.open()  # DTR stays as it is: with -hupcl below, reopening never pulses it, so the board never resets
+                if remote:
+                    s = serial.serial_for_url(port, baudrate=BAUD, timeout=0.5)
+                else:
+                    s = serial.Serial()
+                    s.port, s.baudrate, s.timeout = port, BAUD, 0.5
+                    s.open()  # DTR stays as it is: with -hupcl below, reopening never pulses it, so the board never resets
             except (OSError, serial.SerialException) as e:
                 log.info("printer: can't open %s (%s)", port, e)
                 time.sleep(10)
                 continue
             self.ser = s
-            # keep DTR up when the port closes (stty -hupcl): otherwise the next open (a Batsy restart) reboots the
-            # printer's board and kills a print. The board restarts once now, on this first open, never again.
-            subprocess.run(["stty", "-F", port, "-hupcl"], capture_output=True)
+            if not remote:
+                # keep DTR up when the port closes (stty -hupcl): otherwise the next open (a Batsy restart) reboots
+                # the printer's board and kills a print. The board restarts once now, on this first open, never again.
+                subprocess.run(["stty", "-F", port, "-hupcl"], capture_output=True)
+                remember_port(port)
             log.info("printer: connected on %s", port)
-            remember_port(port)
             boot_until = time.time() + 6  # the board restarts as the port opens: let it finish
             try:
                 self._read_until(boot_until)
@@ -389,6 +400,18 @@ class Printer:
                 pass
             self.ser = None
         printstream.STATUS.unlink(missing_ok=True)
+        from batsy import printhost
+
+        if printhost.enabled():  # the HP streams it: the print carries on whatever this laptop does
+            err = printhost.start(keep, job, start)
+            if err:
+                self.hand_over = False
+                return f"I couldn't start {job}: {err}."
+            self.state.update(job=job, printing=True, paused=False, progress=0, started=time.time(), gcode=str(keep),
+                              uploading=None, connected=True)
+            self._load_times(str(keep))
+            self.stream_seen = False
+            return f"Printing {job}, streamed by the HP. It's saved, so you can print it again any time."
         cmd = [sys.executable, "-m", "batsy.printstream", str(keep), job, port, *([str(start)] if start else [])]
         if shutil.which("systemd-inhibit"):  # the laptop mustn't sleep in the middle of a print
             cmd = ["systemd-inhibit", "--what=sleep:idle", "--who=Batsy", f"--why=Printing {job}", "--mode=block"] + cmd
@@ -415,6 +438,11 @@ class Printer:
         import os
 
         st = self._stream_status()
+        from batsy import printhost
+
+        if printhost.enabled():  # (its process is on the HP: a fresh status says it's alive)
+            return printhost.alive(st) or bool(getattr(self, "hand_over", False)
+                                              and time.time() - (self.state.get("started") or 0) < 30)
         pid = st.get("pid")
         if not pid or st.get("state") in ("done", "failed", "cancelled"):
             return bool(getattr(self, "hand_over", False) and time.time() - (self.state.get("started") or 0) < 30)
@@ -478,9 +506,12 @@ class Printer:
         self._to_dock()
 
     def _control(self, what: str, said: str) -> str:
-        from batsy import printstream
+        from batsy import printhost, printstream
 
-        printstream.CONTROL.write_text(what)
+        if printhost.enabled():
+            printhost.control(what)
+        else:
+            printstream.CONTROL.write_text(what)
         if what == "pause":
             self.state["paused"] = True
         elif what == "resume":

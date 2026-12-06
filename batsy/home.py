@@ -8,6 +8,7 @@ Good night: routines.night() asks off_after_conversation(): the light goes off o
 is over (Batsy done speaking, nothing said or shown for a few seconds), never in the middle of it.
 """
 import re
+import logging
 import threading
 import time
 import urllib.error
@@ -23,12 +24,14 @@ ASK = re.compile(rf"^(?:is|are) {THING} (?:on|off)|{THING} status|(?:is|are) {TH
 TOGGLE = re.compile(rf"^(?:please )?(?:toggle|flip|switch) {THING}$")
 
 
+log = logging.getLogger("batsy.home")
+
 class Light:
     def __init__(self, name: str, url: str):
         self.name, self.url = name, url.rstrip("/")
 
     def _get(self, path: str) -> str:
-        with urllib.request.urlopen(self.url + path, timeout=4) as r:
+        with urllib.request.urlopen(self.url + path, timeout=8) as r:  # (its Wi-Fi: replies took up to 4.7 s)
             return r.read().decode("utf-8", "replace")
 
     def state(self) -> bool | None:
@@ -49,6 +52,7 @@ class Light:
                 pass
             now = self.state()
             if now == on:
+                _known[self.name] = now  # (a clap later needn't ask first)
                 return now
             time.sleep(0.3)
         return self.state()
@@ -119,11 +123,35 @@ def handle(app, n: str) -> str | None:
     return f"{light.name.capitalize()} {'on' if want else 'off'}."
 
 
+_known: dict[str, bool] = {}  # what each light was last set to: a clap needn't ask the slow ESP32 first
+_last_clap = 0.0
+
+
 def clap(app) -> None:
-    """Two claps (batsy/voice/clap.py): flip the light. Silent when it works; says so if the ESP32 doesn't answer."""
-    said = handle(app, "toggle the light")
-    if said and not re.fullmatch(r"\w[\w ]* (?:on|off)\.", said):
-        app.speaker.say(said)
+    """Two claps (batsy/voice/clap.py): flip the light at once. It sends on/off and doesn't wait for the ESP32 to
+    confirm (its Wi-Fi took 30 s to, and claps meanwhile were dropped); claps within 1.5 s of a flip are ignored."""
+    global _last_clap
+    if time.time() - _last_clap < 1.5:
+        return
+    _last_clap = time.time()
+    for light in lights(app.cfg):
+        was = _known.get(light.name)
+        if was is None:
+            was = light.state()
+        if was is None:
+            app.speaker.say(f"The {light.name} isn't answering.")
+            continue
+        _known[light.name] = not was
+        log.info("clap: %s %s", light.name, "on" if not was else "off")
+
+        def send(light=light, on=not was):
+            try:
+                light._get("/on" if on else "/off")
+            except (urllib.error.URLError, OSError, ValueError) as e:
+                log.info("clap: %s didn't take it (%s)", light.name, e)
+                _known.pop(light.name, None)  # (ask it next time)
+
+        threading.Thread(target=send, daemon=True, name="clap-send").start()
 
 
 def off_when_done_speaking(app) -> None:

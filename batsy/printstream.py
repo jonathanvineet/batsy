@@ -90,6 +90,7 @@ class Stream:
     def save(self, force: bool = False) -> None:
         if force or time.time() - self.saved_at > 2:
             self.saved_at = time.time()
+            self.st["t"] = self.saved_at  # (how fresh it is: Batsy reads it from another machine, the HP)
             tmp = STATUS.with_suffix(".tmp")
             tmp.write_text(json.dumps(self.st))
             tmp.replace(STATUS)

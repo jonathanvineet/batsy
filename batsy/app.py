@@ -109,7 +109,7 @@ def keep_heard(audio, text: str) -> None:
         log.debug("keep heard: %s", e)
 
 
-def best_mic(cfg) -> None:
+def best_mic(cfg) -> str | None:
     """Batsy listens through the best microphone plugged in (voice.mics, in order: the USB mic, then the webcam's,
     then the laptop's own), moving its echo-cancelled input when one comes or goes. Fixed to one mic, it fell back
     to the laptop's when the USB card was unplugged and stayed there, hearing "Batsy" as "I think"."""
@@ -121,12 +121,13 @@ def best_mic(cfg) -> None:
                if x.get("name", "").startswith("alsa_input.")]
     best = next((x for key in want for x in sources if key in x["name"]), None)
     if not best:
-        return
+        return None
     for so in _json.loads(subprocess.run(["pactl", "-f", "json", "list", "source-outputs"], capture_output=True,
                                          text=True, timeout=10).stdout or "[]"):
         if so.get("properties", {}).get("node.name") == "batsy_ec_capture" and so.get("source") != best["index"]:
             subprocess.run(["pactl", "move-source-output", str(so["index"]), best["name"]], timeout=10)
             log.info("listening through %s now", best.get("description") or best["name"])
+    return best["name"]
 
 
 def music_to_bluetooth() -> None:
@@ -792,7 +793,7 @@ class Batsy:
             except Exception as e:
                 log.debug("music to bluetooth: %s", e)
             try:
-                best_mic(self.cfg)
+                self.mic_now = best_mic(self.cfg) or getattr(self, "mic_now", "")
             except Exception as e:
                 log.debug("best mic: %s", e)
             time.sleep(30)
@@ -1457,7 +1458,8 @@ class Batsy:
                 from batsy.voice.clap import Clap
 
                 Clap(self.ears, self.busy, lambda: threading.Thread(  # (not muted for Spotify: it plays on the iPad too)
-                    target=home.clap, args=(self,), daemon=True, name="clap-light").start()).start()
+                    target=home.clap, args=(self,), daemon=True, name="clap-light").start(),
+                     mic=lambda: getattr(self, "mic_now", "")).start()
             except Exception:
                 log.exception("clap listener unavailable")
         ControlServer(self).start()

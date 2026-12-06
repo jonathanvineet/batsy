@@ -23,7 +23,8 @@ QUIET_BEFORE = 2.5     # some of the 30 ms before must be near the room level (n
 DECAY = 0.35           # it must fade to this fraction of its loudest...
 DECAY_MS = 300         # ...within this long (it used to demand a fade in 50 ms: every real clap was refused)
 GAP = (0.12, 0.9)      # seconds between the two claps (fast ones ~0.15 s; closer, this mic hears one long clap)
-SETTLE = 0.6           # no third clap this soon after the second
+SETTLE = 0.9           # wait this long after the second clap: no third, and saying "Batsy" (whose "ts"/"sy" can pass
+                       # as two claps) has woken Batsy by then, which cancels it
 CALM_BEFORE = 1.5      # seconds before the first clap with at most one other sharp sound (music, a video, typing, tapping:
                        # a stream of them made two land like a double clap and the light flipped by itself)
 
@@ -34,6 +35,8 @@ JUMP = 1.5             # a clap's start: its 10 ms slice is this much louder tha
 SLICE = 160            # 10 ms at 16 kHz
 
 
+MIN_TOP = 12000        # loudest 10 ms of a clap on the USB mic: his claps 14,000-21,000, his speech under 11,000
+MIN_TOP_BY_MIC = {"usb-Generic": 12000, "Lenovo": 8000}  # the webcam mic hears his claps at 8,000-15,000
 MIN_CENTRE = 1800      # Hz: claps are a hiss-like burst centred ~2,000-2,250 Hz; "Batsy" ~1,500, the room ~1,200
 MAX_LOW = 0.08         # share of energy under 500 Hz: claps 1-3%, speech ~17%, a tap on the desk is mostly thump
 
@@ -61,16 +64,35 @@ def _slices(frame: bytes) -> list[tuple[float, float, np.ndarray]]:
 
 
 class Clap(threading.Thread):
-    def __init__(self, ears, busy, on_double):
+    def __init__(self, ears, busy, on_double, mic=lambda: ""):
         super().__init__(daemon=True, name="clap")
+        self.mic = mic  # the microphone in use now: the loudness bar depends on it
         self.frames = ears.tap()
         self.busy, self.on_double = busy, on_double
         self.levels = collections.deque(maxlen=500)  # the last 5 s of 10 ms slices: the room's level
         self._told = 0.0
         self.loud: collections.deque[float] = collections.deque(maxlen=64)  # sharp sounds that weren't claps
+        self.trail: collections.deque[tuple[float, float]] = collections.deque(maxlen=400)  # (time, loudness) 4 s
 
-    def _confirm(self, claps: list, began: float, head: list, seen: dict) -> None:
-        """A loud, short sound: a clap only if it also sounds like one (not a tap or a word)."""
+    def _quiet_around(self, first: float, second: float, bg: float) -> bool:
+        """A real double clap sits in a quiet moment: near-silence just before the first and just after the second.
+        Inside a word or sentence ("emancipated" passed as two claps) there's talking on either side."""
+        before = [e for t, e in self.trail if first - 0.4 <= t < first - 0.05]
+        after = [e for t, e in self.trail if second + 0.3 <= t < second + 0.6]
+        b = float(np.median(before)) if before else 0.0
+        a = float(np.median(after)) if after else 0.0
+        if b > bg * QUIET_BEFORE or a > bg * QUIET_BEFORE:
+            log.info("double clap ignored: sound around it (before %.0f, after %.0f, room %.0f): talking?", b, a, bg)
+            return False
+        return True
+
+    def _confirm(self, claps: list, began: float, head: list, seen: dict, top: float) -> None:
+        """A loud, short sound: a clap only if it's as loud as one and sounds like one (not a tap or a word)."""
+        bar = next((v for k, v in MIN_TOP_BY_MIC.items() if k in (self.mic() or "")), MIN_TOP)
+        if top < bar:
+            self.loud.append(began)
+            log.info("short and sharp, but too quiet for a clap: %.0f (needs %d): a word?", top, bar)
+            return
         ok, centre, low = sounds_like_clap(np.concatenate(head))
         if not ok:
             self.loud.append(began)
@@ -79,7 +101,7 @@ class Clap(threading.Thread):
             return
         claps.append(began)
         seen["claps"] += 1
-        log.info("clap (%d so far): centre %d Hz, low %.0f%%", len(claps), centre, low * 100)
+        log.info("clap (%d so far): centre %d Hz, low %.0f%%, top %.0f", len(claps), centre, low * 100, top)
 
     def run(self) -> None:
         hist: collections.deque[float] = collections.deque(maxlen=3)  # the last 30 ms
@@ -107,6 +129,7 @@ class Clap(threading.Thread):
             for i, (e, peak, raw) in enumerate(sl):
                 t = now - (len(sl) - i) * SLICE / 16000
                 self.levels.append(e)
+                self.trail.append((t, e))
                 onset = bool(bg) and peak >= MIN_PEAK and e > bg * OVER_BACKGROUND and \
                     e > JUMP * min(hist, default=0.0) and (not hist or min(hist) < bg * QUIET_BEFORE or candidate
                                                             or claps and t - claps[-1] < GAP[1])
@@ -116,11 +139,11 @@ class Clap(threading.Thread):
                         head.append(raw)
                     if dipped and e > top * 0.8 and peak >= MIN_PEAK:
                         # loud again after a dip: a fast second clap landing in the first one's ~130 ms ring
-                        self._confirm(claps, began, head, seen)
+                        self._confirm(claps, began, head, seen, top)
                         candidate = [e, t, False, [raw]]
                     elif e < top * DECAY:  # faded fast: a clap, not a word or a note
                         candidate = None
-                        self._confirm(claps, began, head, seen)
+                        self._confirm(claps, began, head, seen, top)
                     elif (t - began) * 1000 > DECAY_MS:
                         candidate = None
                         self.loud.append(began)
@@ -142,7 +165,9 @@ class Clap(threading.Thread):
                 claps = [claps[-1]]
             if len(claps) == 2 and GAP[0] <= claps[1] - claps[0] <= GAP[1] and now - claps[1] >= SETTLE \
                     and candidate is None:
-                first, claps = claps[0], []
+                first, second, claps = claps[0], claps[1], []
+                if bg and not self._quiet_around(first, second, bg):
+                    continue
                 noisy = [c for c in self.loud if first - CALM_BEFORE <= c < first - 0.15]
                 if len(noisy) >= 2:
                     log.info("double clap ignored: %d other sharp sounds just before (music, tapping?)", len(noisy))

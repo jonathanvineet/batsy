@@ -144,6 +144,10 @@ DEFAULTS = {
     "weather": {
         "city": "Chennai",            # "what's the weather" with no place named
     },
+    "printhost": {  # the printer on the HP: it streams the prints (batsy/printhost.py); empty host = on this laptop
+        "host": "jonathan@10.10.10.4",
+        "bridge": "socket://10.10.10.4:8771",
+    },
     "camera": {
         "name": "lenovo",       # matched against the V4L2 device name; first camera if none match
         "device": None,         # force /dev/videoN by number
