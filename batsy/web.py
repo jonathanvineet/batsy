@@ -663,6 +663,16 @@ def admin(app, path: str, method: str, body: dict) -> dict:
                 log.debug("admin %s: %s", key, e)
                 out[key] = None
         return out
+    if path == "/api/web/admin/gmail" and method == "POST":  # sign Gmail in again from anywhere (mail.login_url)
+        from batsy import mail
+
+        try:
+            if body.get("url"):
+                return {"say": mail.login_finish(str(body["url"]))}
+            return {"url": mail.login_url()}
+        except Exception as e:
+            log.warning("gmail sign-in: %s", e)
+            return {"error": f"Google refused: {str(e)[:160]}"}
     if path == "/api/web/admin/preset" and method == "POST":  # "make this the default preset"
         from batsy import slicer
 

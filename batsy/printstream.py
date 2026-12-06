@@ -43,9 +43,8 @@ class Stream:
                    "started": time.time(), "pid": os.getpid(), "hotend": None, "hotend_target": 0, "bed": None,
                    "bed_target": 0, "error": None}
         port = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else "/dev/ttyUSB0"
-        self.ser = serial.Serial()
-        self.ser.port, self.ser.baudrate, self.ser.timeout = port, 115200, 0.5
-        self.ser.open()  # -hupcl is set on the port: opening doesn't restart the printer
+        self.link = _stable_name(port)  # its /dev/serial/by-id name: the ttyUSB number can change when it comes back
+        self.ser = _open(port)
         self.saved_at = 0.0
 
     # --- talking ------------------------------------------------------------------------------------------
@@ -96,6 +95,50 @@ class Stream:
             tmp.replace(STATUS)
 
     # --- printing -----------------------------------------------------------------------------------------
+    # --- the USB link dropping mid-print: paused, not failed; carried on from the same line when it's back ------------
+    def _lost(self, n: int, i: int) -> int | None:
+        """The cable dropped. Paused (Batsy and the phone show why), waiting up to 30 minutes for the printer to come
+        back. Then: the same printer still where it was (it kept power, just the USB went) -> the next line number
+        again; it restarted (position gone) -> None, it stays paused for you (printing on would put it in the air)."""
+        import glob
+
+        self.st.update(state="paused", lost=True, reason="The USB link to the printer dropped. Waiting for it to come back.")
+        self.save(True)
+        try:
+            self.ser.close()
+        except Exception:
+            pass
+        end = time.time() + 30 * 60
+        while time.time() < end:
+            time.sleep(3)
+            dev = self.link if Path(self.link).exists() else next(iter(sorted(glob.glob("/dev/ttyUSB*"))), None)
+            if not dev:
+                continue
+            try:
+                self.ser = _open(dev)
+                time.sleep(1.5)
+                while self.ser.in_waiting:
+                    self.read()
+                pos = " ".join(self._raw("M114", 5))
+            except Exception:
+                continue
+            if not pos:
+                continue  # not answering yet
+            zeros = re.search(r"Count X:\s*0\s+Y:\s*0\s+Z:\s*0\b", pos) or re.search(r"X:0\.00 Y:0\.00 Z:0\.00", pos)
+            if zeros:  # the board restarted: no idea where the nozzle is any more
+                self.st.update(reason=f"The printer restarted when the USB came back, so it lost its place at line {i}. "
+                                      f"It can't carry on by itself: it needs you at the printer.")
+                self.save(True)
+                return None
+            self._raw(f"M110 N{n - 1}", 5)  # its line numbers carry on from where we were
+            self.st.update(state="printing", lost=False, reason=None)
+            self.st["resumed_after_drop"] = self.st.get("resumed_after_drop", 0) + 1
+            self.save(True)
+            return n
+        self.st.update(reason="The printer didn't come back within 30 minutes.")
+        self.save(True)
+        return None
+
     def run(self) -> None:
         time.sleep(0.5)
         while self.ser.in_waiting:
@@ -112,12 +155,34 @@ class Stream:
                 return
             if time.time() - last_temp > 5:  # temperatures for Batsy, between lines
                 last_temp = time.time()
-                if not self.send(n, "M105"):
+                try:
+                    ok = self.send(n, "M105")
+                except (OSError, ValueError) as e:
+                    if "stopped answering" in str(e):
+                        raise
+                    back = self._lost(n, i)
+                    if back is None:
+                        self._stay_paused(i)
+                        return
+                    n = back
+                    continue
+                if not ok:
                     n, i = self._back(n, i)
                     continue
                 n += 1
             self.resend = None
-            if not self.send(n, self.lines[i]):
+            try:
+                sent = self.send(n, self.lines[i])
+            except (OSError, ValueError) as e:  # (serial errors are OSErrors): the link, not the print
+                if "stopped answering" in str(e):
+                    raise
+                back = self._lost(n, i)
+                if back is None:
+                    self._stay_paused(i)
+                    return
+                n = back
+                continue
+            if not sent:
                 n, i = self._back(n, i)
                 continue
             self._track(self.lines[i])
@@ -126,6 +191,21 @@ class Stream:
         self.st["state"] = "done"
         self.st["finished"] = time.time()
         self.save(True)
+
+    def _stay_paused(self, i: int) -> None:
+        """It couldn't carry on by itself: kept as paused at line i (not failed), so Batsy can say where and why."""
+        self.st.update(state="paused", lost=True, line=i, stuck=True)
+        self.save(True)
+        while True:  # until Batsy says cancel (resume can't work from here: the printer lost its place)
+            time.sleep(2)
+            if CONTROL.exists():
+                what = CONTROL.read_text().strip()
+                CONTROL.unlink(missing_ok=True)
+                if what == "cancel":
+                    self.st.update(state="cancelled", finished=time.time())
+                    self.save(True)
+                    return
+            self.save()
 
     def _back(self, n: int, i: int) -> tuple[int, int]:
         """The printer asked for line `resend` again: step back by the difference."""
@@ -223,6 +303,26 @@ class Stream:
         self.st["finished"] = time.time()
         self.save(True)
         return True
+
+
+def _stable_name(port: str) -> str:
+    import glob
+
+    for link in glob.glob("/dev/serial/by-id/*"):
+        if os.path.realpath(link) == os.path.realpath(port):
+            return link
+    return port
+
+
+def _open(port: str):
+    """The serial port with DTR/RTS held low as it opens: reopening after a drop must not restart the printer."""
+    import serial
+
+    s = serial.Serial()
+    s.port, s.baudrate, s.timeout = port, 115200, 0.5
+    s.dtr = s.rts = False
+    s.open()
+    return s
 
 
 def main() -> None:

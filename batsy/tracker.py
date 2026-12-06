@@ -88,6 +88,8 @@ def match_mail(row) -> dict | None:
     """The tracked thing this email is about, if any (two of its words, or one rare one, in sender/subject/text)."""
     hay = f"{row['sender']} {row['subject']} {(row['body'] or '')[:3000]}".lower()
     for t in active():
+        if t.get("kind") == "project":  # your own making: no emails about it
+            continue
         if t.get("brand"):  # started from its website: its own name has to be there ("build" + "developer" isn't it)
             if t["brand"] in hay:
                 return t
@@ -99,6 +101,86 @@ def match_mail(row) -> dict | None:
 
 
 # --- starting, and working out its timeline ------------------------------------------------------------------------------
+def start_project(app, name: str, said: str) -> str:
+    """A thing you're making: its steps and parts from what you said (the local AI), kept with a brain note; a
+    wiring diagram from Claude when you asked for one. No emails, no web, no dates."""
+    from batsy import browser
+
+    name = re.sub(r"\s+", " ", name).strip(" .,").capitalize()
+    with _lock:
+        items = _load()
+        same = next((t for t in items if not t.get("stopped") and t["name"].lower() == name.lower()), None)
+    if same:
+        return f"I'm already keeping track of {same['name']}."
+    plan = {}
+    try:
+        plan = json.loads(browser._now(
+            f"Jonathan is making: {name}. What he said: \"{said}\". Reply as JSON: {{\"steps\": [the jobs left to do, in "
+            f"order, each starting with a verb, 3-7 words, like 'Print the 4 lithophane panes', 'Design the box', "
+            f"'Wire the touch light'; a part on its own is never a step], \"parts\": [every part or material he "
+            f"mentioned, short]}}. Only what he said.", 400, json_mode=True))
+    except Exception as e:
+        log.info("project plan: %s", e)
+    parts = [str(x)[:60] for x in (plan.get("parts") or []) if str(x).strip()][:20]
+    plain = {x.lower() for x in parts}
+    steps = [{"what": str(x)[:80], "done": False} for x in (plan.get("steps") or [])
+             if str(x).strip() and str(x).lower() not in plain and len(str(x).split()) >= 2][:10]  # (a part isn't a step)
+    t = {"id": int(time.time()), "name": name, "kind": "project", "keywords": _keywords(name), "started": time.time(),
+         "timeline": [], "repo": None, "summary": said[:600], "sources": [], "updated": time.time(),
+         "steps": steps, "parts": parts}
+    with _lock:
+        items = _load()
+        items.append(t)
+        _save(items)
+    _to_brain(t)
+    wants = DIAGRAM.search(said)
+    if wants:
+        threading.Thread(target=_diagram, args=(app, t["id"], said), daemon=True).start()
+    first = next((x["what"] for x in steps), "")
+    return (f"Keeping track of {name}: {len(steps)} steps" + (f", starting with {first.lower()}" if first else "")
+            + (f", and {len(parts)} parts" if parts else "") + "."
+            + (" Claude is drawing the wiring diagram; it'll be in your brain note." if wants else ""))
+
+
+def _diagram(app, tid: int, said: str) -> None:
+    """The wiring for a project, from Claude, into its brain note (a parts table, the connections, a schematic in
+    text, values worked out, and what to check before powering it)."""
+    from batsy import claude_code
+
+    t = next((x for x in _load() if x["id"] == tid), None)
+    if not t:
+        return
+    md = claude_code.run(
+        f"Jonathan is building {t['name']}. What he said: \"{said}\". Parts he has: {', '.join(t.get('parts', []))}. "
+        "Write the wiring for it in Markdown, for a beginner holding the parts: a parts table (with the likely part "
+        "and any value to check on it), every connection as a numbered list (pin to pin), a schematic drawn in a ```text "
+        "block, resistor values worked out (show the sum), and a short 'check before powering it' list. Say what you "
+        "assumed where a part wasn't specific. Reply with only that Markdown: no preamble, no closing note, and don't "
+        "write or save any files (Batsy saves it).", f"wiring: {t['name'][:30]}", timeout=600, cfg=app.cfg,
+        args=["--allowedTools", "WebSearch,WebFetch"])
+    md = _tidy_wiring(md or "")
+    if not md or claude_code.limited(md):
+        app.announce(f"I couldn't draw the wiring for {t['name']} yet: {md or 'no answer'}")
+        return
+    with _lock:
+        items = _load()
+        for x in items:
+            if x["id"] == tid:
+                x["wiring"] = md
+        _save(items)
+    _to_brain(next(x for x in _load() if x["id"] == tid))
+    app.announce(f"The wiring diagram for {t['name']} is in your brain note, under Projects, Tracking.")
+
+
+def _tidy_wiring(md: str) -> str:
+    """Claude's wiring, ready for the note: no title of its own (the note has one), no sign-off after a rule."""
+    import re as _re
+
+    md = _re.sub(r"\A\s*# [^\n]*\n+", "", md.strip())
+    md = _re.split(r"\n-{3,}\s*\n(?=[^\n]*(?:couldn'?t|saved|memory|let me know|next time))", md)[0]
+    return md.strip()
+
+
 def start(app, name: str, page: dict | None = None) -> str:
     if page:  # from the browser extension: the page itself (its text helps find the dates without Claude)
         name = _page_name(page.get("title") or "", page.get("url") or "") or name
@@ -362,6 +444,17 @@ def _to_brain(t: dict) -> None:
 
         p = vault.path("projects") / "Tracking" / f"{vault.safe(t['name'])}.md"
         p.parent.mkdir(parents=True, exist_ok=True)
+        if t.get("kind") == "project":  # steps (ticked as you go), parts, the wiring Claude drew
+            steps = "\n".join(f"- [{'x' if x.get('done') else ' '}] {x['what']}"
+                              + (f" ({x['progress']})" if x.get("progress") and not x.get("done") else "")
+                              for x in (_with_prints(y) for y in t.get("steps", [])))
+            md = (vault.frontmatter(type="project", started=dt.date.fromtimestamp(t["started"]).isoformat(),
+                                    status="stopped" if t.get("stopped") else "active")
+                  + f"# {t['name']}\n\n> {t.get('summary', '')}\n\n## Steps\n\n{steps or '- none yet'}\n\n## Parts\n\n"
+                  + ("\n".join(f"- {x}" for x in t.get("parts", [])) or "- none yet")
+                  + (f"\n\n## Wiring\n\n{t['wiring']}\n" if t.get("wiring") else "\n"))
+            p.write_text(md)
+            return
         rows = "\n".join(f"| {x['when'][:10]} | {x['when'][11:16] or ''} | {'✓ ' if is_done(t, x) else ''}{x['what']} | {x.get('source', '')} |"
                           for x in t.get("timeline", []))
         repo = t.get("repo") or {}
@@ -481,7 +574,8 @@ def start_watching(app) -> None:
                     check_repos()
                     if n % 6 == 0:  # every 3 hours: the emails again (new ones also refresh straight away)
                         for t in active():
-                            refresh(app, t["id"])
+                            if t.get("kind") != "project":  # (a project has no emails or web pages to read)
+                                refresh(app, t["id"])
             except Exception:
                 log.exception("tracker")
             n += 1
@@ -498,7 +592,8 @@ FIX = re.compile(r"\b(?:it |the (?:submission|deadline|hackathon|event|thing) )?
                  r"(?P<when>(?:today|tonight|tomorrow|on |this |next |\d|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|"
                  r"jun|jul|aug|sep|oct|nov|dec).*)$")
 DID = re.compile(r"\b(?:i|we)(?:'ve| have)? (?:just |already |finally )?(?P<verb>registered|signed up|enrolled|"
-                 r"submitted|formed (?:a |our )?team|made (?:a |our )?team|joined (?:a |the )?team)\b")
+                 r"submitted|formed (?:a |our )?team|made (?:a |our )?team|joined (?:a |the )?team)\b"
+                 r"|\b(?:is |was |got |been |all |now )?(?P<verb2>submitted|registered)\b")  # "scaler hack submitted"
 
 
 def _kind(text: str) -> str:
@@ -529,7 +624,104 @@ def mark_did(t_id: int, kind: str) -> list[dict]:
     return steps
 
 
+def _printing_now() -> tuple[str, float] | None:
+    """(the model printing now, its %), from the print stream."""
+    try:
+        from batsy import printstream
+
+        d = json.loads(printstream.STATUS.read_text())
+        if d.get("state") in ("printing", "paused", "starting"):
+            return (d.get("job") or "").split(" · ")[0], round(100 * d.get("line", 0) / (d.get("total") or 1))
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _printed() -> set[str]:
+    """Every model that finished printing (print history + the stream's last finished print)."""
+    from batsy.config import DATA_DIR
+
+    done = set()
+    try:
+        from batsy import printstream
+
+        d = json.loads(printstream.STATUS.read_text())
+        if d.get("state") == "done":
+            done.add((d.get("job") or "").split(" · ")[0].lower())
+    except (OSError, ValueError):
+        pass
+    try:
+        for x in json.loads((DATA_DIR / "prints" / "finished.json").read_text()):
+            done.add(x.lower())
+    except (OSError, ValueError):
+        pass
+    return done
+
+
+def _named_after(model: str, project: str) -> bool:
+    """A model named for the project: "photo cube 1 turned" is the Photo cube's (every word of the project's name)."""
+    words = [w for w in re.findall(r"[a-z0-9]+", project.lower()) if len(w) > 1]
+    return bool(words) and all(re.search(rf"\b{w}", model.lower()) for w in words)
+
+
+def print_finished(job: str) -> None:
+    """A print finished (printer3d): remembered, so a project's "print these" step can count it."""
+    from batsy.config import DATA_DIR
+
+    f = DATA_DIR / "prints" / "finished.json"
+    try:
+        have = json.loads(f.read_text())
+    except (OSError, ValueError):
+        have = []
+    name = (job or "").split(" · ")[0]
+    if name and name not in have:
+        f.write_text(json.dumps([*have, name][-500:]))
+    with _lock:  # a step whose models are all printed now ticks itself
+        items = _load()
+        matched = False
+        for t in items:
+            for st in t.get("steps", []):
+                if st.get("items") and not st.get("done") and all(i.lower() in _printed() | {name.lower()} for i in st["items"]):
+                    st["done"] = matched = True
+        if not matched:  # "photo cube 1 turned" printed: the photo cube's next print step is done (and its design)
+            for t in items:
+                if t.get("kind") != "project" or not _named_after(name, t["name"]):
+                    continue
+                steps = t.get("steps", [])
+                k = next((i for i, st in enumerate(steps) if not st.get("done") and not st.get("items")
+                          and re.match(r"print\b", st["what"], re.I)), None)
+                if k is not None:
+                    for st in steps[:k + 1]:
+                        if not st.get("done") and not st.get("items") and re.match(r"(design|model|draw|print)\b", st["what"], re.I):
+                            st["done"] = True
+                    steps[k]["items"] = [name]
+                    log.info("print %r finished: %s step %r done", name, t["name"], steps[k]["what"])
+        _save(items)
+    for t in active():
+        if t.get("kind") == "project":
+            _to_brain(t)
+
+
+def _with_prints(step: dict) -> dict:
+    """A step with models to print: how many are printed, and which one is printing now."""
+    if not step.get("items"):
+        return step
+    done = _printed()
+    got = [i for i in step["items"] if i.lower() in done]
+    now = _printing_now()
+    printing = next((i for i in step["items"] if now and i.lower() == now[0].lower()), None)
+    return {**step, "printed": got, "printing": printing, "printing_pct": now[1] if printing else None,
+            "progress": f"{len(got)} of {len(step['items'])} printed" + (f", {printing} printing {now[1]}%" if printing else "")}
+
+
 def status(t: dict) -> dict:
+    if t.get("kind") == "project":
+        steps = [_with_prints(x) for x in t.get("steps", [])]
+        cur = next((x for x in steps if not x.get("done")), None)
+        nxt = (cur["what"] + (f" ({cur['progress']})" if cur.get("progress") else "")) if cur else None
+        return {"name": t["name"], "kind": "project", "steps": steps, "done": sum(1 for x in steps if x.get("done")),
+                "total": len(steps), "next_step": nxt, "parts": t.get("parts", []), "repo": t.get("repo"),
+                "round": None, "end": None, "left_s": None, "next": None, "final": None}
     today = dt.date.today().isoformat()
     future = [x for x in t.get("timeline", []) if x["when"][:10] >= today and not is_done(t, x)]
     nxt = future[0] if future else None
@@ -581,11 +773,58 @@ REPO_MADE = re.compile(r"\b(?:created|made|started|set up|setup|opened) (?:a |th
                        r"(?P<repo>[\w./ -]{3,40}?))?[.!]?$")
 
 
+BUILDING = re.compile(r"\bi(?:'m| am) (?:building|making|designing|creating|working on|putting together) "
+                      r"(?:a |an |my |the |this )?(?P<what>[a-z0-9][\w -]{2,40}?)(?=[.,!?]| so\b| and\b| for\b| with\b|$)")
+DIAGRAM = re.compile(r"\b(?:diagram|schematic|circuit|wiring|connections?|pinout)\b")
+
+
+# an order for the printer or slicer ("reslice the fam litho", "print vinma"): never answered with a project's progress
+COMMAND = re.compile(r"\b(?:re-?slice|slice|slicing|re-?print|print it|print the|print (?:a|an|my|this|that|vin|fam)|"
+                     r"cancel|stop|pause|resume|send|move|delete|scale|rotate|turn|lay|open|show me|load)\b")
+
+
+SHOW = re.compile(r"\b(?:show|open|see|where'?s|where is|get|pull up|bring up)\b.*\b(?:circuit|wiring|schematic|diagram|connections)\b")
+
+
+def show_wiring(app, t: dict) -> str:
+    """The project's note in Obsidian, and its schematic on the laptop's screen."""
+    from batsy import vault
+
+    if not t.get("wiring"):
+        return f"{t['name']} doesn't have a wiring diagram yet. Say draw the wiring for {t['name']}."
+    note = vault.path("projects") / "Tracking" / f"{vault.safe(t['name'])}.md"
+    vault.open_note(note)
+    conns = connections(t["wiring"])
+    try:  # just what goes to what (the drawing and the maths stay in the note)
+        app.show_visual("card", f"{t['name']}: what goes to what | " + ("\n".join(conns) if conns else t["wiring"][:1500]))
+    except Exception:
+        pass
+    return (f"{len(conns)} connections for the {t['name']} are on your screen, and in the note in Obsidian."
+            if conns else f"The {t['name']} wiring is on your screen, and in the note in Obsidian.")
+
+
+def connections(md: str) -> list[str]:
+    """The pin-to-pin list from a wiring note: "Battery + → TTP223 VCC", one line each, no formatting."""
+    sec = re.search(r"##[^\n]*connections?[^\n]*\n(.*?)(?=\n## |\Z)", md, re.S | re.I)
+    lines = re.findall(r"^\s*\d+\.\s+(.+)$", sec.group(1) if sec else "", re.M)
+    return [re.sub(r"\*\*|`", "", x).strip() for x in lines]
+
+
 def handle(app, n: str) -> str | None:
+    if SHOW.search(n):  # "show me the circuit diagram for the photo cube": the note opened there, the schematic on screen
+        proj = [x for x in active() if x.get("kind") == "project"]
+        t = next((x for x in proj if any(re.search(rf"\b{k}\b", n) for k in x["keywords"])), None) or \
+            _heard(proj, n) or (proj[0] if len(proj) == 1 else None)
+        if t:
+            return show_wiring(app, t)
+    b = BUILDING.search(n)
+    if b and re.search(r"\b(?:track|keep (?:an )?eye)\b", n):  # a project of yours: steps and parts, no emails, no dates
+        return start_project(app, b.group("what"), n)
     m = START.search(n)
     if m and not re.match(r"(?:how|what|when|is)\b", n):
         name = (m.group("name") or m.group("name2") or "").strip()
-        if name and not re.match(r"(?:it|this|that|of it|my (?:email|print|printer))$", name):
+        if name and not re.match(r"(?:it|this|that|of it|my (?:email|print|printer))$", name) \
+                and not re.match(r"(?:this|that|it)\b(?! (?:hackathon|event|page|site|course|contest|challenge))", name):
             return start(app, name)
     items = active()
     if not items:
@@ -611,9 +850,46 @@ def handle(app, n: str) -> str | None:
             _schedule(cur, [x])
             _to_brain(cur)
             return f"Got it. {t['name']}: {what.lower()} {_when(when)}. That's what the cockpit counts down to now."
+    if not t and not COMMAND.search(n):  # "out of the four lithophanes…": a project step's models (a remark, not an order)
+        def about(x: dict) -> bool:
+            for st in x.get("steps", []):
+                names = [i.lower() for i in st.get("items", [])]
+                if any(i in n for i in names) or (names and re.search(r"\blith|\bpanes?\b|\bpanels?\b", n)
+                                                   and re.search(r"lith|pane|panel", st["what"].lower())):
+                    return True
+            return False
+
+        t = next((x for x in items if x.get("kind") == "project" and about(x)), None)
+        if t:
+            s = status(t)
+            st = next((x for x in s["steps"] if x.get("items")), None)
+            if st:
+                left = [i for i in st["items"] if i not in st.get("printed", []) and i != st.get("printing")]
+                return (f"{t['name']}: {st['progress']}."
+                        + (f" Still to print: {', '.join(left)}." if left else "")
+                        + (f" Next after that: {next((x['what'].lower() for x in s['steps'] if not x.get('done') and x is not st), '')}." if not left else ""))
+    if t and t.get("kind") == "project" and re.search(r"\b(?:finished|done|completed|printed|designed|wired|built|made|"
+                                                      r"assembled|soldered|ready)\b", n):
+        from rapidfuzz import fuzz
+
+        open_ = [x for x in t.get("steps", []) if not x.get("done")]
+        best = max(open_, key=lambda x: fuzz.token_set_ratio(x["what"].lower(), n), default=None)
+        if best and fuzz.token_set_ratio(best["what"].lower(), n) >= 55:
+            with _lock:
+                all_ = _load()
+                for x in all_:
+                    if x["id"] == t["id"]:
+                        for st in x["steps"]:
+                            if st["what"] == best["what"]:
+                                st["done"] = True
+                        cur = x
+                _save(all_)
+            _to_brain(cur)
+            nxt = next((x["what"] for x in cur["steps"] if not x.get("done")), None)
+            return f"Ticked off: {best['what']}." + (f" Next: {nxt}." if nxt else f" That's every step of {t['name']} done.")
     did = DID.search(n)
     if did:
-        kind = _kind(did.group("verb")) or "team"
+        kind = _kind(did.group("verb") or did.group("verb2")) or "team"
         cands = [t] if t else [x for x in items if any(_kind(y["what"]) == kind and y["when"][:10] >= dt.date.today().isoformat()
                                                         and not is_done(x, y) for y in x.get("timeline", []))]
         if len(cands) == 1:
@@ -654,6 +930,10 @@ def handle(app, n: str) -> str | None:
         return f"Stopped keeping track of {t['name']}."
     if re.search(r"\b(?:how'?s|how is|what'?s left|status|update|when'?s|deadline|due)\b", n):
         s = status(t)  # the same two dates the cockpit shows: this round's deadline, and when it all ends
+        if t.get("kind") == "project":
+            return (f"{t['name']}: {s['done']} of {s['total']} steps done."
+                    + (f" Next: {s['next_step'][:1].lower() + s['next_step'][1:]}." if s["next_step"] else " Every step is done.")
+                    + (" The wiring is in your brain note." if t.get("wiring") else ""))
         bits = [f"{t['name']}:"]
         if s["round"]:
             bits.append(f"{s['round']['what']}, {_when(s['round']['when'])}.")

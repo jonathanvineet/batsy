@@ -334,7 +334,7 @@ class Printer:
         return True
 
     # --- printing straight over USB (batsy/printstream.py, its own process) --------------------------------
-    def print_now(self, gcode: Path, job: str) -> str:
+    def print_now(self, gcode: Path, job: str, start: int = 0) -> str:
         """Print directly: no copying to the card. The file is kept in the print library to print again."""
         import json
         import os
@@ -389,7 +389,7 @@ class Printer:
                 pass
             self.ser = None
         printstream.STATUS.unlink(missing_ok=True)
-        cmd = [sys.executable, "-m", "batsy.printstream", str(keep), job, port]
+        cmd = [sys.executable, "-m", "batsy.printstream", str(keep), job, port, *([str(start)] if start else [])]
         if shutil.which("systemd-inhibit"):  # the laptop mustn't sleep in the middle of a print
             cmd = ["systemd-inhibit", "--what=sleep:idle", "--who=Batsy", f"--why=Printing {job}", "--mode=block"] + cmd
         subprocess.Popen(cmd, cwd=str(SOURCE_DIR.parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -464,6 +464,12 @@ class Printer:
                 log.exception("filament")
         if state == "done":
             self.state.update(progress=100, finished_at=time.time())
+            try:  # a project's "print these" step counts it (tracker.py)
+                from batsy import tracker
+
+                tracker.print_finished(st.get("job") or "")
+            except Exception:
+                log.exception("tracker")
             self._say(f"The print is done: {st.get('job')}. Let the bed cool before taking it off.")
         elif state == "failed":
             self._say(f"The print stopped: {st.get('error') or 'the printer stopped answering'}.")
@@ -564,6 +570,9 @@ class Printer:
             f", the bed at {round(s['bed'] or 0)}" + (f" heading for {round(s['bed_target'])}" if s["bed_target"] else "")
         if s["uploading"]:
             return f"I'm copying {s['job']} to the printer's card, {s['uploading']} percent done. Then it starts."
+        st = self._stream_status() if self._streaming() else {}
+        if st.get("lost") and st.get("reason"):  # the USB dropped: why it's paused, and whether it carries on by itself
+            return f"{st.get('job')} is paused at {100 * st.get('line', 0) / (st.get('total') or 1):.0f} percent. {st['reason']}"
         if s["printing"] or s["paused"]:
             # short: how far, how long, when it's done (temperatures only while it's still heating up)
             secs = self.remaining()
@@ -775,11 +784,34 @@ class Printer:
         return "Paused."
 
     def resume(self) -> str:
+        st = self._stream_status()
         if self._streaming():
+            if st.get("stuck"):
+                return st.get("reason") or "It can't carry on by itself: the printer lost its place."
+            if st.get("lost"):
+                return "It's waiting for the printer's USB to come back; it carries on by itself when it does."
             return self._control("resume", "Carrying on.")
+        if st.get("state") == "failed" and st.get("gcode") and st.get("line") and \
+                re.search(r"disconnected|readiness to read|no data|Errno 5|link", st.get("error") or "", re.I) and \
+                time.time() - (st.get("finished") or 0) < 6 * 3600:
+            return self._resume_dropped(st)
         self.send("M24")
         self.state["paused"] = False
         return "Carrying on."
+
+    def _resume_dropped(self, st: dict) -> str:
+        """A print that stopped because the USB dropped (before streams waited for it): from the same line, if the
+        printer still knows where it is (it kept power). If it restarted, printing on would put it in the air."""
+        try:
+            pos = " ".join(self.send("M114", 5))
+        except Exception as e:
+            return f"I can't ask the printer where it is: {e}"
+        if re.search(r"Count X:\s*0\s+Y:\s*0\s+Z:\s*0\b", pos) or not pos:
+            return (f"The printer restarted since {st.get('job')} stopped at line {st['line']}, so it doesn't know where "
+                    "the nozzle is any more. I can't carry on by myself; that needs you at the printer.")
+        line = max(0, int(st["line"]) - 2)  # a couple of lines back: the last one or two may not have been done
+        said = self.print_now(Path(st["gcode"]), st.get("job") or Path(st["gcode"]).stem, start=line)
+        return f"Carrying on {st.get('job')} from line {line}, where the USB dropped. " + said.split(".")[0] + "."
 
     def sd_files(self) -> list[str]:
         """What's on the printer's SD card (G-code only)."""
@@ -934,13 +966,17 @@ P = r"(?:the |my )?(?:3d )?printer"
 STATUS = re.compile(rf"^(?:how'?s|how is|check(?: on)?|what'?s|what is) (?:the |my )?(?:3d )?(?:printer|print|printing)"
                     rf"(?: doing| status| going| coming along| getting on| looking| progress)?$|"
                     rf"^(?:how far (?:along )?is|how much (?:is )?(?:done|left) (?:on|in)) (?:the |my )?print$|"
-                    rf"^{P} status$|^is the print (?:done|finished|going|ok)$|^how (?:long|much) (?:is )?left on the print$")
+                    rf"^{P} status$|^is the print (?:done|finished|going|ok)$|^how (?:long|much) (?:is )?left on the print$|"
+                    rf"^(?:did|has|is) (?:the |my )?(?:\w+ )?print (?:finish(?:ed)?|done|complete(?:d)?|end(?:ed)?)(?: yet)?$|"
+                    rf"^is (?:the |my )?(?:\w+ )?(?:print|printing) (?:still going|still printing|over)$|"
+                    rf"^when (?:will|does|is) (?:the |my )?(?:\w+ )?print (?:be )?(?:done|finish(?:ed)?|end)$")
 PREHEAT = re.compile(rf"^(?:please )?(?:pre ?heat|warm up|heat up|heat)(?: up)? {P}(?: for (?P<mat>pla|petg|abs|tpu))?$")
 COOL = re.compile(rf"^(?:please )?(?:cool down|turn off the heaters? on|cool) {P}$|^cool down$")
 HOME = re.compile(rf"^(?:please )?home {P}$|^home (?:all )?(?:the )?axes$")
 PRINT = re.compile(r"^(?:please )?(?:print|start printing) (?P<what>it|this|that|the model|.+?)(?: with (?P<proc>[a-z0-9 -]+))?$")
 PAUSE = re.compile(r"^(?:please )?pause (?:the |my )?print(?:ing|er)?$")
-RESUME = re.compile(r"^(?:please )?(?:resume|continue|unpause) (?:the |my )?print(?:ing|er)?$")
+RESUME = re.compile(r"^(?:please |can you |ca |uh )*(?:resume|continue|unpause|carry on(?: with)?|restart) (?:the |my |with the )?"
+                    r"print(?:ing|er| job)?(?: print)?(?: (?:again|now|from (?:where|the point) (?:it|we) (?:left off|stopped|ended)))?$")
 CANCEL = re.compile(r"^(?:please )?(?:stop|cancel|abort|kill) (?:the |my )?print(?:ing)?$")
 MOVE = re.compile(r"^(?:please )?(?:move|raise|lift|lower) (?:the )?(?:nozzle|head|bed|z)(?: (?P<dir>up|down))?(?: by)? "
                   r"(?P<mm>\d+(?:\.\d+)?) ?(?:mm|millimet(?:re|er)s?)$")

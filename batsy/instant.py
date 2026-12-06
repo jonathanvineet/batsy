@@ -1094,6 +1094,9 @@ def _remember(app, m, text):
     what = m.group(1).strip()
     if len(what.split()) < 2 or re.match(r"(?:my voice|what|when|where|who|me)\b", what):
         return None  # "remember my voice", "remember what I said": not a note
+    if re.search(r"\?\s*$|\b(?:do|did|can|could) you remember\b|^(?:hey |so |uh )*remember (?:the|when|how|that time)\b.*"
+                 r"\b(?:why|what|how|when|where|who|which|did|was|were)\b", text.strip(), re.I):
+        return None  # "remember the flute that failed, why did it fail again": a question about the past, not a note
     raw = re.search(r"(?i)\b(?:remember|don'?t forget|keep in mind)(?: that| to| this| of)?:?\s+(.+)", text)
     what = (raw.group(1).strip().rstrip(".") if raw else what)
     from batsy.memory_store import get_store

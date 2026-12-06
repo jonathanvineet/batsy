@@ -71,7 +71,10 @@ async function liveExtras() {
   $('#c-coming').hidden = $('#c-track').hidden = false;
   $('#coming').innerHTML = (o.coming || []).map(c => `<li class="${c.done ? 'done' : ''}"><span>${esc(c.text)}</span><b>${esc(c.when)}</b></li>`).join('')
     || '<li class="dim">Nothing coming up.</li>';
-  $('#track').innerHTML = (o.tracking || []).map(t => `<div class="trk"><div><b>${esc(t.name)}</b>
+  $('#track').innerHTML = (o.tracking || []).map(t => t.kind === 'project' ? `<div class="trk"><div class="grow"><b>${esc(t.name)}</b>
+      <div class="dim small">Next: ${esc(t.next_step || 'all done')}</div>
+      <div class="meter2"><b style="width:${t.total ? 100 * t.done / t.total : 0}%;background:var(--signal)"></b></div></div>
+      <div class="big">${t.done}/${t.total}</div></div>` : `<div class="trk"><div><b>${esc(t.name)}</b>
       <div class="dim small">${t.round ? esc(t.round.what) + ' · ' + esc(t.round.when) : 'No deadline found yet'}${t.end && (!t.round || t.end.when !== t.round.when)
         ? ' · ends ' + esc(t.end.when.slice(0, 10)) : ''}${t.repo ? ' · ' + esc(t.repo.name.split('/').pop()) + ' ' + (t.repo.today || 0) + ' commits today' : ''}</div></div>
       <div class="big">${t.left_s == null ? '' : t.left_s <= 0 ? 'now' : t.left_s < 86400 ? Math.round(t.left_s / 3600) + 'h' : Math.floor(t.left_s / 86400) + 'd'}</div></div>`).join('')
@@ -571,3 +574,23 @@ $('#pc-setup').addEventListener('submit', async e => {
     else if (!$('#printer').hidden) loaders.printer();
   }, 4000);
 })();
+
+// Gmail sign-in from anywhere (Remote tab): Google's page opens here; its localhost address is pasted back
+$('#gm-start')?.addEventListener('click', async () => {
+  const win = window.open('', '_blank');  // opened in the tap itself, or Safari blocks it
+  try {
+    const j = await api('/api/web/admin/gmail', {});
+    if (win) win.location = j.url; else location.href = j.url;
+    $('#gm-msg').textContent = 'Signed in? Paste the address of the page that did not load.';
+  } catch (e) { win?.close(); $('#gm-msg').textContent = e.message; }
+});
+$('#gm-finish')?.addEventListener('click', async () => {
+  const url = $('#gm-url').value.trim();
+  if (!url) return toast('Paste the localhost address first');
+  $('#gm-msg').textContent = 'Connecting…';
+  try {
+    const j = await api('/api/web/admin/gmail', {url}, 60000);
+    $('#gm-msg').textContent = j.say || j.error || 'Done';
+    $('#gm-url').value = '';
+  } catch (e) { $('#gm-msg').textContent = e.message; }
+});

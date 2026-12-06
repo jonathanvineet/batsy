@@ -119,6 +119,13 @@ def handle(app, n: str) -> str | None:
     return f"{light.name.capitalize()} {'on' if want else 'off'}."
 
 
+def clap(app) -> None:
+    """Two claps (batsy/voice/clap.py): flip the light. Silent when it works; says so if the ESP32 doesn't answer."""
+    said = handle(app, "toggle the light")
+    if said and not re.fullmatch(r"\w[\w ]* (?:on|off)\.", said):
+        app.speaker.say(said)
+
+
 def off_when_done_speaking(app) -> None:
     """The good-night talk just ended ("Sleep well."): lights off the moment Batsy finishes saying it."""
     started = time.time()

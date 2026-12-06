@@ -24,6 +24,7 @@ import re
 import sqlite3
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 from batsy.config import CONFIG_DIR, DATA_DIR
@@ -104,6 +105,39 @@ def login() -> str:
     flow = InstalledAppFlow.from_client_secrets_file(str(CLIENT), SCOPES)
     creds = flow.run_local_server(port=0, open_browser=True, prompt="consent select_account",
                                   success_message="Batsy can read this Gmail now. You can close this tab.")
+    return _keep(creds)
+
+
+_remote: dict = {}  # a sign-in started from the website: state -> its flow (with the PKCE verifier)
+
+
+def login_url() -> str:
+    """Sign in from another device (the website): Google's page opens there. Afterwards it lands on a localhost
+    address that won't load on a phone; that address is pasted back into login_finish()."""
+    from google_auth_oauthlib.flow import InstalledAppFlow
+
+    flow = InstalledAppFlow.from_client_secrets_file(str(CLIENT), SCOPES, redirect_uri="http://localhost:8799/")
+    url, state = flow.authorization_url(prompt="consent select_account", access_type="offline")
+    _remote.clear()
+    _remote[state] = flow
+    return url
+
+
+def login_finish(pasted: str) -> str:
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(pasted.strip()).query)
+    flow = _remote.get((q.get("state") or [""])[0])
+    if not q.get("code"):
+        return "That address has no sign-in code in it. Copy the whole address from the page that didn't load."
+    if flow is None:
+        return "That sign-in is too old. Press Reconnect Gmail again."
+    flow.fetch_token(code=q["code"][0])
+    _remote.clear()
+    _told.clear()
+    (DATA_DIR / "mail_signed_out.json").unlink(missing_ok=True)
+    return _keep(flow.credentials)
+
+
+def _keep(creds) -> str:
     TOKENS.mkdir(parents=True, exist_ok=True)
     TOKENS.chmod(0o700)
     pending = TOKENS / f"_pending-{int(time.time())}.json"  # kept first: a refused lookup mustn't lose the sign-in
@@ -196,6 +230,91 @@ def due_items(days: int = 14) -> list[sqlite3.Row]:
     return rows
 
 
+_told: dict[str, float] = {}
+
+
+def _signed_out(app, acct: str) -> None:
+    """A Gmail sign-in expired: said straight away (and on the phone), then once a day until it's fixed. It used to
+    fail quietly every 10 minutes for four days, and a hackathon result never arrived."""
+    told = DATA_DIR / "mail_signed_out.json"  # kept on disk: every restart used to say it again
+    try:
+        _told.update(json.loads(told.read_text()))
+    except (OSError, ValueError):
+        pass
+    if time.time() - _told.get(acct, 0) < 24 * 3600:
+        return
+    _told[acct] = time.time()
+    told.write_text(json.dumps(_told))
+    msg = (f"I can't read your Gmail {acct.split('@')[0]} any more: Google's sign-in expired. Run batsy mail login "
+           f"in a terminal to sign in again.")
+    app.announce(msg)
+    try:
+        from batsy import push
+
+        push.notify("Batsy can't read your email", msg, tag="mail-signin")
+    except Exception:
+        pass
+
+
+THINK = """You are the thinking brain of Batsy, {user}'s personal assistant (like Jarvis). An email just came in \
+that matters to them. Work out what it means for them and do the legwork a sharp personal assistant would, without \
+being asked: if it says to arrange travel, look up how to get there from where they live (trains/buses/flights, \
+times, rough prices); if it's a result, say clearly what happened and what's next; if there's a date, it goes on \
+their to-dos. Use WebSearch/WebFetch for anything you need to look up. Never send, buy or book anything.
+
+What Batsy knows about them right now:
+{context}
+
+The email ({when}), from {sender}, subject "{subject}":
+{body}
+
+Reply with ONLY this JSON:
+{{"say": "what to tell them out loud: 1-3 short spoken sentences, the news first, then the most useful next step",
+  "todos": [{{"day": "YYYY-MM-DD", "text": "short to-do, verb first"}}],
+  "note": "markdown for their notes: the summary, key dates, and what you looked up (options with times/prices, \
+links), or empty"}}"""
+
+
+def think(app, mid: str) -> None:
+    """An email that matters: Claude reads it with everything Batsy knows, says what it means, adds the to-dos and
+    does the obvious legwork (a "look out for travel arrangements" got no summary and no travel options before)."""
+    from batsy import claude_code, context
+    from batsy.config import Config
+    from batsy.local_brain import who
+    from batsy.memory_store import get_store
+
+    with _lock:
+        db = _db()
+        r = db.execute("SELECT * FROM mail WHERE id = ?", (mid,)).fetchone()
+        db.close()
+    if not r:
+        return
+    cfg = claude_code.CFG or Config.load()
+    prompt = THINK.format(user=who(cfg)["user"], context=context.full(app),
+                          when=dt.datetime.fromtimestamp(r["t"]).strftime("%a %d %b %Y %I:%M %p"),
+                          sender=r["sender"], subject=r["subject"], body=(r["body"] or "")[:6000])
+    out = claude_code.run(prompt, "email: " + r["subject"][:40], timeout=600, cfg=cfg,
+                          args=["--allowedTools", "WebSearch,WebFetch,Read,Grep,Glob"])
+    try:
+        d = json.loads(re.search(r"\{.*\}", out, re.S).group(0))
+    except (AttributeError, ValueError):
+        log.warning("email think: no answer (%s)", out[:200])
+        return
+    for x in d.get("todos") or []:
+        try:
+            if dt.date.fromisoformat(x["day"]) >= dt.date.today():
+                get_store().add_agenda(x["day"], x["text"])
+        except (KeyError, ValueError, TypeError):
+            pass
+    if (d.get("note") or "").strip():
+        f = Path.home() / "Batsy" / "Brain" / "Mail" / f"{dt.date.today()} {re.sub(r'[^\w .-]', '', r['subject'])[:60].strip()}.md"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(f"# {r['subject']}\n\nFrom {r['sender']}, {dt.datetime.fromtimestamp(r['t']):%d %b %Y}\n\n"
+                     + d["note"].strip() + "\n")
+    if d.get("say"):
+        app.announce(d["say"])
+
+
 # --- reading new mail ---------------------------------------------------------------------------------------------------
 def check(app) -> int:
     """Every connected account: fetch and understand new mail, act on what matters. How many were new."""
@@ -207,6 +326,8 @@ def check(app) -> int:
             total += _check(app, acct)
         except Exception as e:
             log.warning("mail %s: %s", acct, e)
+            if re.search(r"invalid_grant|expired|revoked|unauthori[sz]ed", str(e), re.I):
+                _signed_out(app, acct)
     if _backlog:  # one summary for the older mail, not an announcement each
         items, _backlog[:] = list(_backlog), []
         app.announce(f"From your recent email, {len(items)} thing{'s' if len(items) != 1 else ''} "
@@ -303,6 +424,8 @@ def _act(app, mid: str) -> None:
         on = f" on {r['account'].split('@')[0]}" if len(accounts()) > 1 and r["account"] else ""
         app.announce(f"New email{on} from {r['sender']}: {r['summary'] or r['subject']}" + (". " + ", ".join(said) + "."
                                                                                        if said else ""))
+    if fresh and actionable:  # (actionable: important and not a newsletter, or about something you're tracking)
+        threading.Thread(target=think, args=(app, mid), daemon=True, name="mail-think").start()
     if r["write"] and fresh and actionable:  # never a draft for a job site's or a newsletter's "update your profile"  # (old mail: say "prepare the report for …" if you still need it)
         threading.Thread(target=draft, args=(app, mid, False), daemon=True, name="mail-draft").start()
     with _lock:

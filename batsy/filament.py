@@ -172,7 +172,44 @@ def _say_left() -> str:
     return " ".join(bits)
 
 
-BOUGHT = re.compile(rf"\b(?:i )?(?:bought|got|ordered|have|added|received)\b.*?\b(?:filament|spools?|rolls?|{MATERIALS})\b")
+ENOUGH = re.compile(r"\benough\b|\bwill (?:it|the \w+(?: spool)?) (?:last|run out)\b|\brun out\b|\bhow many more\b")
+
+
+def _need(app, n: str) -> tuple[float, str]:
+    """Grams a job needs: the slice of what's named ("another lithophane": its kind's newest slice), else the
+    current slice."""
+    names = {"lithophane": "litho", "litho": "litho", "flute": "flute", "stand": "stand", "keychain": "key"}
+    key = next((v for k, v in names.items() if k in n), None)
+    try:
+        rows = app.hub.slices(40)  # the recently sliced list (newest first)
+    except Exception:
+        rows = []
+    for r in rows:
+        if key and key in r["name"].lower() and r.get("grams"):
+            return float(r["grams"]), r["name"]
+    last = (getattr(app, "slice_last", None) or {}).get("result") or {}
+    return float(last.get("grams") or 0), last.get("name") or "the current slice"
+
+
+def _enough(app, n: str) -> str:
+    c = _colour(n)
+    pool = [x for x in spools() if (not c or x["colour"] == c)]
+    if not pool:
+        return f"You don't have any {c or ''} spools on the list.".replace("  ", " ")
+    need, what = _need(app, n)
+    lo = next((x for x in pool if x.get("loaded")), None)
+    have = lo["left_g"] if lo else max(x["left_g"] for x in pool)
+    total = sum(x["left_g"] for x in pool)
+    if not need:
+        return f"You have {round(total)} grams of {c or 'filament'} in all, {round(have)} on the {'loaded' if lo else 'fullest'} spool."
+    return ((f"Yes. {what} takes about {round(need)} grams and the {'loaded ' if lo else ''}{c or ''} spool has "
+             f"{round(have)}, enough for about {int(have // need)} more." if have >= need else
+             f"Not on that spool: {what} takes about {round(need)} grams and it has {round(have)}.")
+            + (f" {round(total)} grams of {c} in all." if c and len(pool) > 1 else "")).replace("  ", " ")
+
+
+BOUGHT = re.compile(rf"\b(?:i |we )?(?:bought|ordered|received|got (?:new|more|another|a|an|\d|two|three)|just got)\b.*?\b"
+                    rf"(?:filament|spools?|rolls?|{MATERIALS})\b")  # ("do I have enough white" isn't buying any)
 SWITCH = re.compile(r"\b(?:switch|change|swap|load|put|use|changed|switched|loaded|swapped|put in)\b.*?\b"
                     r"(?:filament|spool|roll|colou?r|pla|petg)\b|\b(?:print|printing) (?:with|in) (?:the )?\w+ "
                     r"(?:filament|pla)\b")
@@ -220,6 +257,8 @@ def handle(app, n: str) -> str | None:
 
         get_store().add_agenda(dt.date.today().isoformat(), f"Buy {c} {s['material']} filament")
         return f"Marked it empty. That was your last {c} spool, so buying more is under the clock."
+    if ENOUGH.search(n):  # "do I have enough white for another lithophane": the grams, worked out
+        return _enough(app, n)
     if LEFT.search(n):
         return _say_left()
     if BOUGHT.search(n) and not SWITCH.search(n):

@@ -64,6 +64,9 @@ def _crash_reporting() -> None:
     import faulthandler
 
     faulthandler.enable(open(DATA_DIR / "crash.log", "a"))
+    import signal
+
+    faulthandler.register(signal.SIGUSR2, open(DATA_DIR / "threads.log", "a"), all_threads=True)  # kill -USR2: where it's stuck
     log = logging.getLogger("batsy")
     threading.excepthook = lambda a: log.error("thread %s crashed", a.thread.name if a.thread else "?",
                                                exc_info=(a.exc_type, a.exc_value, a.exc_traceback))

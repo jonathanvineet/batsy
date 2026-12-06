@@ -165,6 +165,13 @@ function drawTracking(list) {
   $('#track').hidden = !list.length;
   if (!list.length) return;
   $('#track .body').innerHTML = list.map(t => {
+    if (t.kind === 'project') {  // something you're making: steps done, and what's next
+      const pct = t.total ? Math.round(100 * t.done / t.total) : 0;
+      return `<div class="tr"><div class="tr-name">${esc(t.name)}</div>
+        <div class="tr-left"><b>${t.done}/${t.total}</b><small>steps</small></div>
+        <div class="tr-proj"><i style="width:${pct}%"></i></div>
+        <dl class="tr-dates"><dt>Next · ${esc(t.next_step || 'all done')}</dt><dd></dd></dl></div>`;
+    }
     const r = t.round, e = t.end;
     return `<div class="tr"><div class="tr-name">${esc(t.name)}</div>
       <div class="tr-left ${t.left_s != null && t.left_s < 86400 ? 'soon' : ''}">${r ? `<b>${countdown(t.left_s)}</b><small>left</small>` : ''}</div>

@@ -153,6 +153,19 @@
   <section id="remote" class="tab" hidden>
     <div class="grid">
       <article class="card">
+        <h2>Gmail</h2>
+        <p class="dim">Sign Batsy in to Gmail again, from any device. Once per account.</p>
+        <ol class="dim" style="padding-left:1.2em;margin:.4em 0">
+          <li>Press <b>Reconnect Gmail</b> and sign in on the Google page.</li>
+          <li>It ends on a page that won't load (localhost). Copy that page's whole address.</li>
+          <li>Paste it below and press <b>Finish</b>.</li>
+        </ol>
+        <div class="buttons"><button id="gm-start">Reconnect Gmail</button></div>
+        <input id="gm-url" type="url" placeholder="http://localhost:8799/?state=…&amp;code=…" style="width:100%;margin-top:.6em">
+        <div class="buttons"><button id="gm-finish">Finish</button></div>
+        <p id="gm-msg" class="dim"></p>
+      </article>
+      <article class="card">
         <h2>Batsy</h2>
         <p id="rm-up" class="dim"></p>
         <div class="buttons">

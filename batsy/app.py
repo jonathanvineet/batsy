@@ -68,9 +68,24 @@ def _strip_fillers(n: str) -> str:
     return FILLER_WORDS.sub("", n).strip() or n
 
 
+def _unstutter(n: str) -> str:
+    """"turn turn on the on the light light" -> "turn on the light": the mic doubles words over a pause."""
+    w = n.split()
+    for size in (3, 2, 1):
+        i, out = 0, []
+        while i < len(w):
+            if i >= size and w[i:i + size] == out[-size:] and not (size == 1 and w[i].isdigit()):
+                i += size
+                continue
+            out.append(w[i])
+            i += 1
+        w = out
+    return " ".join(w)
+
+
 def _norm(text: str) -> str:
     t = re.sub(r"(?<=\d)\.(?=\d)", "qdotq", text.lower())  # "0.16 layer height" keeps its decimal point
-    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9' ]", "", t).replace("qdotq", ".")).strip()
+    return _unstutter(re.sub(r"\s+", " ", re.sub(r"[^a-z0-9' ]", "", t).replace("qdotq", ".")).strip())
 
 
 class Batsy:
@@ -647,7 +662,16 @@ class Batsy:
         self.run_turn(prompt, "routine", self._reply, threading.Event(), self._confirm_console)
 
     def _reply(self, text: str) -> None:
-        """Speak and caption a locally generated reply."""
+        """Speak and caption a locally generated reply. The answer to a question is said like a person would
+        (persona.humanise: "should I bring my umbrella?" gets yes or no, not the weather report)."""
+        asked, self._asked = getattr(self, "_asked", None), None
+        if asked:
+            try:
+                from batsy import persona
+
+                text = persona.humanise(self, asked, text)
+            except Exception as e:
+                log.debug("humanise: %s", e)
         self.last_said = text
         if self._said is not None:
             self._said.append(text)
@@ -796,6 +820,12 @@ class Batsy:
             typed = req.get("typed_answer")  # answered on the keyboard / phone while Batsy was listening
             heard = typed if typed is not None else (self.stt.transcribe(audio) if audio is not None else "")
             said = safety.answer(heard)
+            if said is None and heard.strip():  # saying the request again ("turn on the light") is a yes
+                from rapidfuzz import fuzz
+
+                asked = re.sub(r"^just to check,? you want me to |\?$", "", _norm(req["question"]))
+                if fuzz.token_set_ratio(_norm(heard), asked) >= 85:
+                    said = True
             if said is not None or typed is not None or not heard.strip():
                 break  # a clear answer, or silence (no point asking again)
             log.info("not a yes or a no: %r", heard)
@@ -911,9 +941,13 @@ class Batsy:
         self.local_busy += 1
         self._said = []
         self._exchange_saved = False
+        from batsy import persona
+
+        self._asked = text if persona.is_question(text) else None  # its first reply is said like a person (_reply)
         try:
             handled = self._local_command(text)
         finally:
+            self._asked = None
             self.local_busy -= 1
             said, self._said = self._said, None
         if handled:
@@ -1348,6 +1382,14 @@ class Batsy:
                 KillWord(self.ears, self.cfg.get("voice.wake_words"), self.busy, self.kill).start()
             except Exception:
                 log.exception("kill word unavailable")
+        if self.cfg.get("home.clap") and self.cfg.get("home.lights"):  # clap clap: the light flips
+            try:
+                from batsy.voice.clap import Clap
+
+                Clap(self.ears, lambda: self.busy() or getattr(self, "music_on", False), lambda: threading.Thread(
+                    target=home.clap, args=(self,), daemon=True, name="clap-light").start()).start()
+            except Exception:
+                log.exception("clap listener unavailable")
         ControlServer(self).start()
         if self.cfg.get("phone.enabled"):
             self.hub.start()
@@ -1428,7 +1470,12 @@ class Batsy:
                         continue
                     self.overlay.think()  # you've stopped talking: the screen shows it's working straight away
                     self.overlay.send("status", text="Transcribing")
-                    text = self.stt.transcribe(audio, live=self._live)
+                    live = self._live
+                    if getattr(self, "music_on", False):  # music on: only your voice, not the song's vocals
+                        mine = self.voiceprint.only_you(audio)
+                        if mine is not audio and mine.size < audio.size:
+                            audio, live = mine, None
+                    text = self.stt.transcribe(audio, live=live)
                     if was_wake_only:  # "Batsy ... Batsy, open YouTube"
                         text = strip_wake_word(text, self.cfg.get("voice.wake_words"))[1] or text
                     awaiting = self.routines.capturing or self.last_skill or self.tasks.store.pending or \
@@ -1437,7 +1484,14 @@ class Batsy:
                     # unless Batsy just asked you something ("Is it X, or Y?" -> "no" is an answer, not goodbye).
                     asked = was_wake_only or getattr(self, "last_said", "").rstrip().endswith("?")
                     ignore = NOISE_TRANSCRIPTS if awaiting or asked else END_FOLLOWUP | NOISE_TRANSCRIPTS
-                    for_me = text.rstrip().endswith("?") or FOR_BATSY.match(_norm(text)) or \
+                    core = re.sub(r"(?:[\s,.]*\b(?:mm-?hmm+|mhm+|uh+|um+|hmm+|mm+|yeah)\b[.!?]*)+\s*$", "", text, flags=re.I)
+                    said_name = strip_wake_word(text, self.cfg.get("voice.wake_words"))[0]  # "Batsy, can you…": for you
+                    if said_name:
+                        text = strip_wake_word(text, self.cfg.get("voice.wake_words"))[1] or text
+                    # clearly your voice (your voiceprint scores 0.9+) and a real sentence, right after Batsy spoke:
+                    # a reply ("my friends are coming today"), even without a question mark or the name
+                    yours = getattr(self.voiceprint, "last_score", 0.0) >= 0.85 and len(_norm(core).split()) >= 3
+                    for_me = said_name or yours or core.rstrip().endswith("?") or FOR_BATSY.match(_norm(text)) or \
                         (model3d.VIEWER.active() and model3d.parse(_norm(text)) is not None)  # "rotate it", "top view"
                     if _norm(text) in ignore or is_filler(text) or not (awaiting or asked or for_me):
                         log.info("follow-up ignored: %r", text)
@@ -1736,7 +1790,12 @@ class Batsy:
             return None
         self.overlay.think()  # you've stopped talking: the screen shows it's working straight away
         self.overlay.send("status", text="Transcribing")
-        text = self.stt.transcribe(audio, live=self._live)  # it checks the audio matches what it heard
+        live = self._live
+        if getattr(self, "music_on", False):  # music on: only your part of the recording, not the song's vocals
+            mine = self.voiceprint.only_you(audio)
+            if mine is not audio and mine.size < audio.size:
+                audio, live = mine, None  # (the live transcript covered the whole recording)
+        text = self.stt.transcribe(audio, live=live)  # it checks the audio matches what it heard
         found, rest = strip_wake_word(text, self.cfg.get("voice.wake_words"))
         if not found:
             # The quick check above already heard "Batsy", so the full transcript can't veto it ("Bachy, how

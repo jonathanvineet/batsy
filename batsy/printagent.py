@@ -28,8 +28,11 @@ PLANNING = re.compile(
     r"\b(?:copies|of them|of these|of those|on the bed|fill the bed|scale|scaled|size|smaller|bigger|larger|huge|tiny|"
     r"quality|fine|finer|detail|detailed|smooth|smoother|strong|stronger|sturdy|fast|faster|quicker|quick|layer|layers|"
     r"walls?|infill|ironing|supports?|brim|orientation|lay it|flip it|hours?|too long|takes? (?:too )?long|time|grams|"
-    r"filament|cheaper|less plastic|tweak|settings?|preset|profile|dice|dies|die|resolution|mm|millimet)\b")
-PRINTY = re.compile(r"\b(?:print|prints|printed|printing|slice|sliced|slicing|model|models|stl|bed|dice|dies|die|"
+    r"filament|cheaper|less plastic|tweak|settings?|preset|profile|dice|dies|die|resolution|mm|millimet|"
+    # what went wrong and how to fix it ("it's shrinking, increase the retraction, reslice it upright")
+    r"retraction|retract|upright|standing|stand it|on its side|lying|shrink\w*|warp\w*|string\w*|shift\w*|"
+    r"curl\w*|adhesion|z ?hop|speed|acceleration|jerk|cooling|fan|temp\w*|re ?slic\w*|again)\b")
+PRINTY = re.compile(r"\b(?:print|prints|printed|printing|slice|slices|sliced|slicing|re ?slice\w*|model|models|stl|bed|dice|dies|die|"
                     r"plate|copies|filament|layers?|infill|printer)\b")
 NOT_PRINT = re.compile(r"\b(?:what(?:'s| is) the time|what time|volume|music|song|light|alarm|timer|remind)\b")
 CONTROL = re.compile(r"\b(?:pause|resume|cancel|stop the print|preheat|cool|home the printer|bed temp|nozzle temp|"

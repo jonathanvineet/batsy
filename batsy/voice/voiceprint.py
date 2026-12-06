@@ -16,6 +16,7 @@ class VoicePrint:
         self.cfg = cfg
         self.extractor = None
         self.owner: np.ndarray | None = None
+        self.last_score = 0.0
         model = MODELS_DIR / cfg.get("voice.speaker_model")
         if not model.exists():
             log.info("speaker model not at %s; answering any voice", model)
@@ -52,9 +53,29 @@ class VoicePrint:
         if not self.active or audio is None or audio.size < 16000 // 2:
             return True
         score = float(self.embed(audio) @ self.owner)
+        self.last_score = score  # how sure it was (a follow-up that's clearly you is a reply, not talk to others)
         ok = score >= (self.cfg.get("voice.speaker_match_wake") if strict else self.cfg.get("voice.speaker_match"))
         log.info("speaker score %.2f (%s)", score, "you" if ok else "not you; ignoring")
         return ok
+
+    def only_you(self, audio: np.ndarray, win: float = 1.0, hop: float = 0.5) -> np.ndarray:
+        """With music on, the recording runs on into the song's vocals: keep just the stretch where it's your voice
+        (1 s slices, first to last that sound like you). The whole recording when it can't tell."""
+        if not self.active or audio is None or audio.size < 16000 * 2:
+            return audio
+        w, h = int(16000 * win), int(16000 * hop)
+        try:  # a 1 s slice scores less surely than a sentence: a stranger's slices reached 0.75 against 0.5
+            bar = float(self.cfg.get("voice.speaker_match_slice"))
+        except (KeyError, TypeError, ValueError):
+            bar = 0.72
+        yours = [i for i in range(0, max(1, audio.size - w + 1), h)
+                 if float(self.embed(audio[i:i + w]) @ self.owner) >= bar]
+        if not yours:
+            return audio
+        start, end = max(0, yours[0] - h // 2), min(audio.size, yours[-1] + w + h // 2)
+        if end - start < audio.size - 16000 // 4:
+            log.info("kept your voice: %.1f-%.1f s of %.1f s", start / 16000, end / 16000, audio.size / 16000)
+        return audio[start:end]
 
     def enroll(self, clips: list[np.ndarray]) -> None:
         v = np.mean([self.embed(c) for c in clips], axis=0)

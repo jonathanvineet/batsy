@@ -134,9 +134,13 @@ QUICK_SYSTEM = ("You are Batsy, {user}'s friendly voice assistant. {user} is {ab
                 "no lists or markdown. Speak plainly as yourself: no role-play, sound effects, stage directions, "
                 "narration or quotation marks; ignore any theme or character from earlier talk. Input is speech-to-text, so guess sensibly at misheard words. If the answer "
                 "needs the laptop, the internet, recent events, or facts you're not sure of, reply with only: PASS. "
-                "You can't operate anything (the printer, apps, files, music, messages, email, lights, settings): if "
-                "he asks you to operate one of those, reply with only: PASS, and never say you did, sent, started or set "
-                "something. Questions are yours to answer: recipes, how to do or make something, explanations, ideas.")
+                "You can't operate anything (the printer, apps, files, music, messages, email, lights, settings, the browser): "
+                "if he asks you to do or open or turn on anything, reply with only: PASS. Never explain that you can't, and "
+                "never say you did, sent, started or set something. If there's a [What you know right now] block, answer "
+                "from it and read misheard words in its light (\"four decades\" next to four lithophanes means the "
+                "lithophanes); never add numbers or steps it doesn't have. If the words don't sound meant for you (a "
+                "half sentence, talk to someone else), reply with only: PASS. Questions are yours to answer: recipes, "
+                "how to do or make something, explanations, ideas.")
 
 
 def vision_source(text: str) -> str | None:
@@ -183,7 +187,11 @@ BEHAVIOUR = re.compile(r"^(?:uh |um |so |and |also )*(?:when(?:ever)?|every ?tim
 
 def is_complex(text: str) -> bool:
     t = text.lower()
-    return bool(COMPLEX.search(t) or APP_CHANGE.search(t) or BEHAVIOUR.search(t)) or len(text.split()) > 22
+    from batsy import groq
+
+    # (a long sentence used to mean "too much for the 3B model": the fast brain holds a conversation fine)
+    return bool(COMPLEX.search(t) or APP_CHANGE.search(t) or BEHAVIOUR.search(t)) or \
+        len(text.split()) > (60 if groq.ready() else 22)
 
 
 # Asking for code to be written: goes to Claude Code as a coding job, never to the skill learner (which would
@@ -212,6 +220,11 @@ existing project or folder: then work there. Write the real, complete code, run 
 and fix any errors before you finish. In the spoken reply say only the file name and how to run it, never the \
 full path. Then add [[card: <file name> | what it does; how to run it]] and [[open: <absolute path of the main \
 file>]] so it opens in their editor.)"""
+
+
+# the fast brain saying it can't do something Batsy can (its rule is PASS): handed on instead of spoken
+REFUSES = re.compile(r"\bI (?:can'?t|can’t|cannot|can not|don'?t have (?:the ability|access)|am not able|'m not able|"
+                     r"’m not able)\b|\byou'?ll need to (?:adjust|change|do|open|set)|\bI'?ll need you to\b", re.I)
 
 
 class LocalBrain:
@@ -308,6 +321,29 @@ class LocalBrain:
         return llm_hosts.open_chat(self.cfg, body)
 
     def _stream(self, messages: list[dict], chunker: SpeechChunker, abort: threading.Event):
+        from batsy import groq
+
+        if groq.ready():  # the 70B-class brain picks the tools in a second; the HP took 48 s and then gave up
+            try:
+                from batsy import context, persona
+
+                first = next((m["content"] for m in messages if m["role"] == "user"), "")
+                said = (re.findall(r"\[Now [^\]]+\] (.*)", first, re.S) or [first[-300:]])[-1]  # (his words, not the prompt)
+                sys_msg = persona.PERSONA.format(**who(self.cfg)).split("\n\nYou can't operate anything")[0] + (
+                    "\n\nYou have Batsy's tools: use them for live information (this laptop, weather, files, notes, "
+                    "search) and to do what he asks, then say what you found or did in your own voice. Never claim "
+                    "you did something a tool didn't do.\n\n[What you know right now]\n" + context.full(getattr(self, "app", None), talk=False)
+                    + "\n\n" + persona.recall(said))
+                msgs = [{"role": "system", "content": sys_msg}, *persona.history(),
+                        *[m for m in messages if m["role"] != "system"]]
+                content, calls = groq.chat(msgs, self.tools)
+                if abort.is_set():
+                    return None
+                if content and not calls:
+                    chunker.feed(content)
+                return content, calls
+            except Exception:
+                pass  # (the HP below)
         body = {"model": self.model, "stream": True, "keep_alive": self.cfg.get("local.keep_alive"),
                 "messages": messages, "tools": self.tools, "options": self._options()}
         content, calls, stats, fed = "", [], {}, 0
@@ -347,8 +383,18 @@ class LocalBrain:
         """The quick prompt, same-first-changing-last so the model's cache covers all but the new words: the fixed
         system prompt, then the last exchange (unchanged until a new one happens), then what you just said."""
         recent = self._recent_block()
+        facts = self._facts(text)  # what Batsy knows right now that this is about (context.py): after the cached part
         return [{"role": "system", "content": QUICK_SYSTEM.format(**who(self.cfg))},
-                {"role": "user", "content": (f"{recent}\n\n" if recent else "") + text}]
+                {"role": "user", "content": (f"{recent}\n\n" if recent else "") + (f"{facts}\n\n" if facts else "") + text}]
+
+    def _facts(self, text: str) -> str:
+        try:
+            from batsy import context
+
+            return context.now(getattr(self, "app", None), text)
+        except Exception as e:
+            log.debug("context: %s", e)
+            return ""
 
     def _recent_block(self) -> str:
         """Only the last exchange (no matched facts: those change with every request and would spoil the cache)."""
@@ -359,8 +405,12 @@ class LocalBrain:
     def _quick(self, text: str, emit, on_marker, abort: threading.Event, retry: bool = True) -> bool:
         """Fast answer with a tiny prompt and no tools, spoken as it streams. False = the small model passed
         (replied PASS: it needs the full path), and nothing was said."""
-        from batsy import llm_hosts
+        from batsy import groq, llm_hosts
 
+        if groq.ready():
+            said = self._quick_groq(text, emit, on_marker, abort)
+            if said is not None:
+                return said
         self.status("Thinking with the local model")
         body = {"model": self.model, "stream": True, "keep_alive": self.cfg.get("local.keep_alive"),
                 "messages": self._quick_messages(text), "options": {**self._options(), "num_predict": 80}}
@@ -402,6 +452,50 @@ class LocalBrain:
         if not started:
             return False
         chunker.flush()
+        return True
+
+    def _quick_groq(self, text: str, emit, on_marker, abort: threading.Event) -> bool | None:
+        """The quick answer from Groq's 70B with everything Batsy knows (it reads a long prompt in a blink).
+        None = Groq failed before saying anything: the HP answers instead."""
+        from batsy import context, groq
+
+        self.status("Thinking")
+        try:
+            facts = "[What you know right now: answer from this, never guess past it]\n" + context.full(getattr(self, "app", None), talk=False)
+        except Exception as e:
+            log.debug("context: %s", e)
+            facts = ""
+        from batsy import persona
+
+        past = persona.recall(text)  # anything from days ago this is about
+        msgs = [{"role": "system", "content": persona.PERSONA.format(**who(self.cfg))}, *persona.history(),
+                {"role": "user", "content": (f"{facts}\n\n" if facts else "") + (f"{past}\n\n" if past else "") + text}]  # (the talk so far: history)
+        chunker, content, started = SpeechChunker(emit, on_marker), "", False
+        try:
+            for piece in groq.stream(msgs, max_tokens=500):
+                if abort.is_set():
+                    return True
+                content += piece
+                if not started:
+                    if "PASS" in content.upper()[:12] or REFUSES.search(content):
+                        return False  # (it said "I can't change the retraction": the tools and experts can)
+                    if len(content.strip()) < 60 and not re.search(r"[.!?]\s", content):
+                        continue  # the first sentence held back until it's clearly not a refusal
+                    started = True
+                    chunker.feed(content)
+                else:
+                    chunker.feed(piece)
+        except Exception:
+            if not started:
+                return None
+        if not started:
+            if "PASS" in content.upper() or REFUSES.search(content):
+                return False
+            if not content.strip():
+                return None
+            chunker.feed(content)
+        chunker.flush()
+        self.route = "groq"
         return True
 
     @staticmethod
@@ -446,7 +540,8 @@ class LocalBrain:
         context = self.memory.build_context(text, self.cfg, recent=m["recent_exchanges"], related=m["related_exchanges"],
                                             all_facts=False)  # only memories that match: the rest it would ramble about
         stamp = time.strftime("%a %d %b %Y %H:%M")
-        prompt = (f"{context}\n\n" if context else "") + f"[Now {stamp}] {text}"
+        facts = self._facts(text)
+        prompt = (f"{context}\n\n" if context else "") + (f"{facts}\n\n" if facts else "") + f"[Now {stamp}] {text}"
         messages = [{"role": "system", "content": self.system}, {"role": "user", "content": prompt}]
         spoken, actions = [], []
 
@@ -588,7 +683,16 @@ class LocalBrain:
         if not self.loaded():  # it has to load first (several seconds): say so rather than go quiet
             emit("One moment.")
             self.warm_soon()
-        if len(text.split()) <= 25 and not NEEDS_TOOLS.search(text.lower()) and not COMMAND.match(text.lower()):  # (14 sent "how do I make an omelette…" to the slow tool path)
+        from batsy import groq
+
+        # (anything that may need a tool goes to the tool path, which is the same fast brain with the same persona
+        # when Groq is up: "how much battery…" without tools got "I don't have the reading")
+        from batsy import persona
+
+        about_past = groq.ready() and persona.PAST.search(text) and persona.is_question(text)  # "remember the flute…
+        # why did it fail": memory, not the tools ("remember" sent it to the tool path, a whole minute's tokens)
+        if len(text.split()) <= (60 if groq.ready() else 25) and not COMMAND.match(text.lower()) and \
+                (about_past or not NEEDS_TOOLS.search(text.lower())):  # (14 sent "how do I make an omelette…" to the slow tool path)
             self.route = "quick"
             if self._quick(text, emit, on_marker, abort):
                 return self._finish(source, text, spoken, actions, abort)
@@ -774,6 +878,15 @@ class LocalBrain:
         if on_tool:
             on_tool("ask_claude")
         log.info("routing to Claude: %s", request[:120])
+        try:  # everything Batsy knows right now (printer, projects, deadlines, to-dos, mail…): it answers in that light
+            from batsy import context as world
+
+            from batsy import persona
+
+            context = (context + "\n\n" if context else "") + "[What Batsy knows right now]\n" + \
+                world.full(getattr(self, "app", None)) + "\n\n" + persona.recall(request)
+        except Exception as e:
+            log.debug("context: %s", e)
         self.status("Asking Claude" if "(Read the image" not in request else "Asking Claude about what I see")
         speak_stream(lambda on_text: ask_claude(request, context, force=force, on_text=on_text), emit, on_marker)
         actions.append("answered by Claude")

@@ -10,6 +10,7 @@ account, no third-party app. Used for the 3D printer (done, failed, paused by it
 import json
 import logging
 import threading
+import time
 from pathlib import Path
 
 from batsy.config import DATA_DIR
@@ -54,7 +55,12 @@ def subscribe(sub: dict, device: str = "", user: str = "") -> int:
     if not isinstance(sub, dict) or not sub.get("endpoint") or not (sub.get("keys") or {}).get("p256dh"):
         raise ValueError("not a push subscription")
     with _lock:
-        subs = [s for s in _subs() if s["endpoint"] != sub["endpoint"]] + [{**sub, "device": device[:80], "user": user}]
+        # the same device subscribing again (the app reinstalled or re-paired): its old subscription goes. Apple keeps
+        # taking pushes for a dead one (201) but they never arrive, so old ones piled up and only the newest worked.
+        same = device in ("iPhone", "iPad", "Android") or device.startswith("web:")
+        subs = [s for s in _subs() if s["endpoint"] != sub["endpoint"]
+                and not (same and s.get("device") == device and s.get("user", "") == user)]
+        subs.append({**sub, "device": device[:80], "user": user, "t": int(time.time())})
         SUBS.write_text(json.dumps(subs))
         SUBS.chmod(0o600)
     return len(subs)
