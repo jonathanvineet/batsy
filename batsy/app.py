@@ -1005,6 +1005,10 @@ class Batsy:
     def local_command(self, text: str) -> bool:
         """Handle common phrases instantly, without any AI. Returns True if handled (and logs how)."""
         t0, self._route = time.time(), "command"
+        try:  # what you asked, on the screens (spoken, typed or from the phone): the conversation reads in order
+            self.overlay.heard(text)
+        except Exception:
+            pass
         self.speaker.unhush()  # a new request: Batsy may speak again ("stop" itself hushes again at once)
         self.local_busy += 1
         self._said = []
@@ -1134,6 +1138,13 @@ class Batsy:
         except Exception:
             log.exception("company")
             said = None
+        if said:
+            self._route = "instant"
+            self._reply(said)
+            return True
+        from batsy import parcels
+
+        said = parcels.handle(self, n)  # "remove the delivered orders", "clear the orders"
         if said:
             self._route = "instant"
             self._reply(said)
@@ -1558,9 +1569,15 @@ class Batsy:
                     asked = was_wake_only or getattr(self, "last_said", "").rstrip().endswith("?")
                     ignore = NOISE_TRANSCRIPTS if awaiting or asked else END_FOLLOWUP | NOISE_TRANSCRIPTS
                     core = re.sub(r"(?:[\s,.]*\b(?:mm-?hmm+|mhm+|uh+|um+|hmm+|mm+|yeah)\b[.!?]*)+\s*$", "", text, flags=re.I)
-                    said_name = strip_wake_word(text, self.cfg.get("voice.wake_words"))[0]  # "Batsy, can you…": for you
+                    said_name, rest = strip_wake_word(text, self.cfg.get("voice.wake_words"))  # "Batsy, can you…": for you
+                    if said_name and not _norm(rest).strip():
+                        # just "Batsy?" (you paused before the question): listen for it, don't drop it as room talk
+                        self.overlay.listen()
+                        self.speaker.chime()
+                        wake_only = True
+                        continue
                     if said_name:
-                        text = strip_wake_word(text, self.cfg.get("voice.wake_words"))[1] or text
+                        text = rest or text
                     # clearly your voice (your voiceprint scores 0.9+) and a real sentence, right after Batsy spoke:
                     # a reply ("my friends are coming today"), even without a question mark or the name
                     yours = getattr(self.voiceprint, "last_score", 0.0) >= 0.85 and len(_norm(core).split()) >= 3

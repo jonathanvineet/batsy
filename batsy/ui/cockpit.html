@@ -6,6 +6,8 @@
 <link rel="stylesheet" href="cockpit.css">
 </head>
 <body>
+<!-- Calm on purpose: the clock, the conversation, music and the printer only while they're happening, and one card
+     that rotates through everything else (only the ones with something to say). -->
 <main id="cockpit">
   <header class="top">
     <div class="brand"><svg class="mark" viewBox="0 0 600 271" aria-hidden="true"><g transform="translate(0.000000,271.000000) scale(0.100000,-0.100000)"
@@ -25,45 +27,25 @@ fill="currentColor" stroke="none">
 -18 -73 -15 -254 12 -381 59 -710 188 -858 338 -71 73 -102 144 -102 236 1
 104 39 177 146 281 44 42 79 81 79 87 0 13 -20 19 -45 15z"/>
 </g>
-</svg><div><b>BATSY</b><span id="health">Checking everything…</span></div></div>
+</svg><div><b>BATSY</b><span id="state">Idle</span></div></div>
+    <div class="pins" id="pins"></div>
     <div class="clock"><time id="hm">--:--</time><span id="date"></span></div>
-    <div class="claude" id="claude"></div>
   </header>
 
-  <section class="col left">
-    <article class="panel" id="now"><h2>Happening now</h2><ol class="jobs"></ol></article>
-    <article class="panel" id="asks" hidden><h2>Waiting for you</h2><ol></ol></article>
-    <article class="panel" id="shop" hidden><h2>Company</h2><div class="body"></div></article>
-    <article class="panel" id="done"><h2>Just finished</h2><ol></ol></article>
+  <section class="stage idle" id="live">
+    <canvas id="wave"></canvas>
+    <div class="convo" id="convo"></div>
+    <p class="hint" id="hint">Say “Batsy” any time</p>
+    <p class="status" id="status"></p>
   </section>
 
-  <section class="mid">
-    <section class="live" id="live">
-      <canvas id="wave"></canvas>
-      <div class="state"><i></i><span id="state">Idle</span><em id="status"></em></div>
-      <div class="talk">
-        <p class="you" id="you"></p>
-        <p class="said" id="said"></p>
-      </div>
-    </section>
-    <!-- what you asked Batsy to keep track of (tracker.py): the countdown, the dates, the repo -->
-    <article class="panel" id="track" hidden><h2>Tracking</h2><div class="body"></div></article>
-  </section>
+  <section class="ask" id="ask" hidden></section>
 
-  <section class="col right">
-    <article class="panel" id="machines"><h2>Machines</h2><div class="rows"></div></article>
-    <article class="panel" id="devices"><h2>Connected</h2><ul></ul></article>
-    <!-- parcels on their way (parcels.py), hidden when nothing is coming -->
-    <article class="panel" id="orders" hidden><h2>Orders</h2><ul></ul></article>
-  </section>
-
-  <footer class="widgets">
-    <article class="w" id="w-printer"><h3>3D printer</h3><div class="body"></div></article>
-    <article class="w" id="w-today"><h3>Coming up</h3><div class="body"></div></article>
-    <article class="w" id="w-research"><h3>Research</h3><div class="body"></div></article>
-    <article class="w" id="w-music"><h3>Music</h3><div class="body"></div></article>
+  <footer class="cards">
+    <article class="card" id="c-music" hidden><h3>Music</h3><div class="body"></div></article>
+    <article class="card" id="c-printer" hidden><h3>3D printer</h3><div class="body"></div></article>
+    <article class="card rot" id="c-rot"><header><h3></h3><div class="dots"></div></header><div class="body"></div></article>
   </footer>
-  <p class="hint">Move the mouse or press a key to close · Say “Batsy” any time</p>
 </main>
 <script type="module" src="cockpit.js"></script>
 </body>

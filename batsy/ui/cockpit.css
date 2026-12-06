@@ -13,262 +13,117 @@
 html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--body); overflow: hidden;
   cursor: none; user-select: none; }
 ol, ul { list-style: none; }
+[hidden] { display: none !important; }
 
-#cockpit { height: 100vh; padding: 14px 18px 8px; display: grid; gap: 12px;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 1fr);
+/* three bands: a slim top, the conversation (most of the screen), the cards */
+#cockpit { height: 100vh; padding: 16px 24px 18px; display: grid; gap: 14px;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
-  grid-template-areas: "top top top" "left mid right" "widgets widgets widgets" "hint hint hint";
   opacity: 0; transform: scale(.985); transition: opacity .35s ease, transform .5s cubic-bezier(.2, .8, .2, 1); }
 body.on #cockpit { opacity: 1; transform: none; }
 
-/* --- header --- */
-.top { grid-area: top; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+/* --- top --- */
+.top { display: flex; align-items: center; gap: 18px; }
+.brand { display: flex; align-items: center; gap: 12px; flex: none; }
 .brand b { display: block; font: 700 22px/1 var(--display); letter-spacing: .14em; color: var(--signal); }
-.brand span { font-size: 12px; color: var(--muted); }
+.brand span { font: 600 14px/1.3 var(--display); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
 .mark { width: 54px; height: 24px; flex: none; color: var(--signal); fill: var(--signal); filter: drop-shadow(0 0 10px rgba(255, 194, 14, .45)); }
-.clock { text-align: center; flex: none; }
-.clock time { display: block; font: 700 56px/0.95 var(--display); letter-spacing: .02em; }
-.clock span { font: 600 13px/1.2 var(--display); letter-spacing: .18em; text-transform: uppercase; color: var(--signal); }
-.claude { flex: 1; display: flex; justify-content: flex-end; gap: 14px; }
-.ring { display: flex; align-items: center; gap: 7px; font: 600 13px var(--display); letter-spacing: .06em; color: var(--muted); }
-.ring svg { width: 34px; height: 34px; transform: rotate(-90deg); }
-.ring circle { fill: none; stroke-width: 4; }
-.ring .bg { stroke: var(--line); } .ring .fg { stroke: var(--signal); stroke-linecap: round; transition: stroke-dashoffset .6s; }
-.ring b { color: var(--text); font-size: 16px; }
+.pins { flex: 1; display: flex; justify-content: center; gap: 10px; min-width: 0; }
+.pin { display: flex; align-items: center; gap: 8px; max-width: 380px; padding: 6px 12px; border-radius: 999px;
+  background: var(--panel); border: 1px solid var(--line); font-size: 13px; color: var(--muted); white-space: nowrap; }
+.pin b { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.pin i { width: 7px; height: 7px; border-radius: 50%; background: var(--signal); flex: none; animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .3; } }
+.clock { text-align: right; flex: none; }
+.clock time { display: block; font: 700 58px/0.9 var(--display); letter-spacing: .02em; }
+.clock span { font: 600 13px/1.4 var(--display); letter-spacing: .18em; text-transform: uppercase; color: var(--signal); }
 
-/* --- panels --- */
-.col { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
-.left { grid-area: left; } .right { grid-area: right; }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; min-height: 0;
-  overflow: hidden; }
-.panel h2, .w h3 { font: 700 12px/1 var(--display); letter-spacing: .2em; text-transform: uppercase; color: var(--muted);
-  margin-bottom: 9px; }
-#now { flex: 1; min-height: 90px; } #done { flex: 0.8; min-height: 70px; } #asks h2 { color: var(--warn); }
-.jobs li, #done li, #asks li { padding: 7px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
-.jobs li:first-child, #done li:first-child, #asks li:first-child { border-top: 0; padding-top: 2px; }
-.jobs b, #done b { display: block; font: 600 16px/1.15 var(--display); letter-spacing: .02em; white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis; }
-.jobs .step { color: var(--muted); font-size: 12.5px; display: flex; justify-content: space-between; gap: 8px; margin-top: 2px; }
-.jobs .step span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bar { height: 4px; border-radius: 4px; background: var(--line); margin-top: 6px; overflow: hidden; }
-.bar i { display: block; height: 100%; background: var(--signal); border-radius: 4px; transition: width .6s; }
-.bar.spin i { width: 35% !important; animation: slide 1.6s ease-in-out infinite; }
-@keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(290%); } }
-#done li { color: var(--muted); font-size: 12.5px; }
-#done b { color: var(--text); font-size: 14.5px; }
-#done .ok { color: var(--good); } #done .fail { color: var(--bad); }
-.empty { color: var(--dim); font-size: 13px; padding-top: 2px; }
+/* --- the conversation --- */
+.stage { position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-height: 0;
+  padding: 0 6% 8px; overflow: hidden; }
+#wave { position: absolute; inset: 0 0 auto 0; height: 46%; width: 100%; opacity: .9; pointer-events: none; }
+.stage.idle #wave { opacity: .45; }
+.convo { position: relative; display: flex; flex-direction: column; gap: 14px; max-height: 68%; overflow: hidden;
+  mask-image: linear-gradient(to bottom, transparent 0, #000 22%); }
+.turn { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 16px; align-items: baseline;
+  animation: rise .35s cubic-bezier(.2, .8, .2, 1); transition: opacity .6s; }
+.turn .who { font: 700 14px/1.6 var(--display); letter-spacing: .2em; text-transform: uppercase; text-align: right; }
+.turn.you .who { color: var(--listen); }
+.turn.batsy .who { color: var(--signal); }
+.turn p { font-size: 26px; line-height: 1.35; color: var(--text); overflow-wrap: anywhere; }
+.turn.batsy p { font-size: 31px; }
+.turn.live p { color: var(--muted); font-style: italic; }
+.turn.live p::after { content: "▍"; color: var(--listen); animation: pulse 1s steps(2) infinite; font-style: normal; }
+.turn.old { opacity: .38; }
+.turn.old p { font-size: 19px; }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+.hint { position: absolute; left: 0; right: 0; bottom: 30%; text-align: center; font: 600 22px var(--display);
+  letter-spacing: .16em; text-transform: uppercase; color: var(--dim); transition: opacity .6s; }
+.stage.has-talk .hint, .stage.listen .hint, .stage.think .hint, .stage.speak .hint { opacity: 0; transition: none; }
+.status { min-height: 18px; margin-top: 8px; padding-left: 90px; font: 600 14px var(--display); letter-spacing: .12em;
+  text-transform: uppercase; color: var(--signal); }
 
-/* --- Batsy live --- */
-.mid { grid-area: mid; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
-.mid .live { flex: 1 1 0; min-height: 120px; }
-.mid:has(#track:not([hidden])) .live { flex: 0.75 1 0; }   /* tracking something: the wave makes room */
-#track { flex: 1.25 1 0; min-height: 0; overflow-y: auto; }
-.live { position: relative; border-radius: 22px; overflow: hidden; min-height: 0;
-  background: radial-gradient(120% 90% at 50% 45%, #12151c 0%, #090a0e 70%); border: 1px solid var(--line);
-  display: flex; flex-direction: column; justify-content: flex-end; padding: 16px 20px; }
-#wave { position: absolute; inset: 0; width: 100%; height: 100%; }
-.state { position: absolute; top: 14px; left: 18px; display: flex; align-items: center; gap: 8px;
-  font: 700 15px var(--display); letter-spacing: .2em; text-transform: uppercase; }
-.state i { width: 10px; height: 10px; border-radius: 50%; background: var(--dim); box-shadow: 0 0 0 4px rgba(86, 93, 106, .18); }
-.live.listen .state i { background: var(--listen); box-shadow: 0 0 14px var(--listen); }
-.live.think .state i { background: var(--signal); animation: pulse 1s ease-in-out infinite; }
-.live.speak .state i { background: var(--signal); box-shadow: 0 0 16px var(--signal); }
-.state em { font: 500 13px var(--body); letter-spacing: 0; text-transform: none; color: var(--muted); max-width: 26ch;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@keyframes pulse { 50% { opacity: .35; } }
-.talk { position: relative; z-index: 1; }
-.talk p { font-size: 15px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-  overflow: hidden; }
-.talk .you { color: var(--listen); margin-bottom: 4px; }
-.talk .you:not(:empty)::before { content: "You  "; font: 700 11px var(--display); letter-spacing: .2em; color: var(--dim); }
-.talk .said { color: var(--text); font-size: 17px; -webkit-line-clamp: 3; }
-.talk .said:not(:empty)::before { content: "Batsy  "; font: 700 11px var(--display); letter-spacing: .2em; color: var(--signal); }
+/* --- waiting for you --- */
+.ask { display: flex; align-items: center; gap: 14px; padding: 12px 18px; border-radius: 14px;
+  background: rgba(255, 194, 14, .08); border: 1px solid rgba(255, 194, 14, .35); font-size: 18px; }
+.ask b { font: 700 13px var(--display); letter-spacing: .18em; text-transform: uppercase; color: var(--signal); flex: none; }
 
-/* --- machines + devices --- */
-/* Machines first and never squeezed (the Company panel above it cut its stats off); Connected and Company share
-   what's left, Company scrolling if its queue is long */
-#machines { flex: 0 0 auto; } #devices { flex: 1 1 auto; min-height: 70px; }
-/* the company: in the left column, where there's room for the queue and the money */
-#shop { flex: 1.6 1 0; min-height: 150px; overflow-y: auto; }
-.m { padding: 7px 0; border-top: 1px solid var(--line); }
-.m:first-child { border-top: 0; padding-top: 0; }
-.m .name { display: flex; align-items: center; gap: 7px; font: 600 16px/1.1 var(--display); }
-.m .name small { margin-left: auto; font: 500 12px var(--body); color: var(--muted); }
-.gauges { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 5px; }
-.g { font-size: 11px; color: var(--muted); }
-.g b { color: var(--text); font: 600 14px var(--display); margin-left: 3px; }
-.g .bar { margin-top: 3px; height: 3px; }
-.g.hot b { color: var(--bad); } .g.hot .bar i { background: var(--bad); }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
-.dot.on { background: var(--good); box-shadow: 0 0 8px rgba(67, 224, 138, .6); } .dot.off { background: var(--bad); }
-#devices ul { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 12px; }
-#devices li { display: flex; align-items: center; gap: 7px; font-size: 13px; white-space: nowrap; overflow: hidden; }
-#devices li span { overflow: hidden; text-overflow: ellipsis; }
-#devices li.down span { color: var(--dim); }
-#orders { flex: 0 0 auto; }
-#orders ul { display: grid; gap: 7px; }
-#orders li { display: flex; align-items: center; gap: 7px; font-size: 13px; white-space: nowrap; overflow: hidden; }
-#orders li span { overflow: hidden; text-overflow: ellipsis; }
-.ai { margin-top: 5px; font-size: 12px; color: var(--signal); }
+/* --- the cards --- */
+.cards { display: flex; gap: 14px; height: 186px; }
+.card { flex: 0 0 300px; min-width: 0; display: flex; flex-direction: column; padding: 16px 18px; border-radius: 16px;
+  background: var(--panel); border: 1px solid var(--line); overflow: hidden; }
+.card.rot { flex: 1 1 auto; }
+.card h3 { font: 700 13px/1 var(--display); letter-spacing: .2em; text-transform: uppercase; color: var(--muted); margin-bottom: 12px; }
+.card header { display: flex; justify-content: space-between; align-items: center; }
+.card header h3 { margin-bottom: 12px; }
+.dots { display: flex; gap: 6px; margin-bottom: 12px; }
+.dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--line); transition: background .3s; }
+.dots i.on { background: var(--signal); }
+.card .body { flex: 1; min-height: 0; transition: opacity .45s ease; }
+.card.fade .body, .card.fade h3 { opacity: 0; }
+.big { font: 700 30px/1.05 var(--display); letter-spacing: .01em; }
+.line { font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub { font-size: 14px; color: var(--muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty { color: var(--dim); }
 
-/* --- widgets --- */
-.widgets { grid-area: widgets; display: grid; gap: 12px; height: 140px;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, .75fr); }  /* music: the small one */
-.w { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 11px 13px; overflow: hidden;
-  position: relative; }
-.w .big { font: 700 34px/1 var(--display); }
-.w .sub { color: var(--muted); font-size: 12.5px; margin-top: 4px; line-height: 1.3; }
-.w .line { font: 600 16px/1.2 var(--display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#w-printer .bar { margin-top: 9px; height: 6px; }
-#w-music .body { display: flex; gap: 10px; align-items: center; }
-#w-music img { width: 64px; height: 64px; border-radius: 10px; object-fit: cover; flex: none; }
-#w-music .t { min-width: 0; }
-#w-research .line { color: var(--signal); }
-#w-today li, #w-files li { font-size: 13px; padding: 3px 0 3px 15px; position: relative; white-space: nowrap; overflow: hidden;
-  text-overflow: ellipsis; }
-#w-today li::before { content: ""; position: absolute; left: 0; top: .55em; width: 8px; height: 8px; border-radius: 2px;
-  border: 1.5px solid var(--signal); }
-#w-today li.done { color: var(--dim); text-decoration: line-through; }
-#w-today li.done::before { background: var(--signal); }
-#w-files li::before { content: "•"; position: absolute; left: 3px; color: var(--signal); }
-#w-files li small { color: var(--dim); margin-left: 6px; }
-.hint { grid-area: hint; text-align: center; font: 600 11px var(--display); letter-spacing: .22em; text-transform: uppercase;
-  color: var(--dim); }
-#w-music .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* music */
+.mu { display: flex; gap: 14px; align-items: center; height: 100%; }
+.mu img { width: 92px; height: 92px; border-radius: 10px; object-fit: cover; flex: none; }
+.mu .t { min-width: 0; }
 
-/* --- the company panel (cockpit.js drawShop) --- */
-#shop .sh-sum { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 8px; }
-#shop .sh-sum span { font-size: 11px; color: var(--muted); display: flex; flex-direction: column; }
-#shop .sh-sum b { font: 700 20px/1 var(--display); color: var(--text); }
-#shop .sh-sum .hot b { color: var(--signal); }
-#shop .sh-now b { display: block; font: 600 15px/1.2 var(--display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--signal); }
-#shop .sh-now small { color: var(--muted); font-size: 12px; }
-#shop .sh-now .bar { margin: 6px 0 4px; height: 5px; }
-#shop ol { list-style: none; margin: 4px 0 0; padding: 0; }
-#shop li { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 4px 0; border-top: 1px solid var(--line); }
-#shop li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#shop li em { font-style: normal; color: var(--muted); }
-#shop li small { color: var(--muted); white-space: nowrap; }
-#shop li small.ready { color: var(--good, #4fd18b); }
-#shop li small.failed { color: var(--bad, #ff5c4d); }
-#shop li.empty { color: var(--dim); border: 0; }
-#shop .sh-money { margin-top: 6px; font-size: 12px; color: var(--muted); }
-#shop .sh-money .bad { color: var(--bad, #ff5c4d); }
-#shop[hidden] { display: none; }
-/* the Company panel scrolls when its queue is long: a thin dark bar, not the system's white one */
-#shop { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-#shop::-webkit-scrollbar { width: 4px; } #shop::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
-#shop::-webkit-scrollbar-track { background: transparent; }
+/* printer: the print's ring, the loaded spool's ring inside */
+.pr { display: flex; gap: 14px; align-items: center; height: 100%; }
+.pr svg { width: 104px; height: 104px; flex: none; transform: rotate(-90deg); }
+.pr svg circle { fill: none; stroke-linecap: round; transition: stroke-dashoffset .8s; }
+.pr svg .bg { stroke: var(--line); }
+.pr svg text { transform: rotate(90deg); transform-origin: 32px 32px; fill: var(--text); font: 700 15px var(--display); text-anchor: middle; }
+.pr .pi { min-width: 0; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; border: 1px solid #fff3; }
+.low { color: var(--warn); }
 
-/* --- tracking: the next date big, the countdown, the timeline, the repo --- */
-#track .tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; padding-bottom: 10px; }
-#track .tr + .tr { border-top: 1px solid var(--line); padding-top: 10px; }
-#track .tr-name { font: 700 20px/1.1 var(--display); letter-spacing: .02em; }
-#track .tr-sum { grid-column: 1; color: var(--muted); font-size: 12.5px; line-height: 1.3; }
-#track .tr-left { grid-column: 2; grid-row: 1 / span 2; text-align: right; }
-#track .tr-left b { display: block; font: 700 34px/1 var(--display); color: var(--signal); }
-#track .tr-left small { color: var(--muted); font-size: 12px; }
-#track .tr-left.soon b { color: var(--bad); }
-#track ol { grid-column: 1 / -1; list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 3px; }
-#track li { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; padding: 4px 0; border-top: 1px solid var(--line); }
-#track li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#track li em { font-style: normal; color: var(--muted); white-space: nowrap; }
-#track li.past { opacity: .45; } #track li.next { color: var(--signal); }
-#track .repo { grid-column: 1 / -1; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
-#track .repo b { color: var(--text); }
-
-#track .tr-dates { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 14px; margin: 12px 0 0; }
-#track .tr-dates dt { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#track .tr-dates dd { margin: 0; font: 600 17px var(--display); color: var(--signal); text-align: right; white-space: nowrap; }
-#track .tr-dates dt:first-of-type { color: var(--text); font-weight: 600; }
-.mid:has(#track:not([hidden])) .live { flex: 1.4 1 0; }   /* the tracking card is short now: the wave gets more room */
-#track { flex: 0 0 auto; }
-
-#orders li span { min-width: 0; }
-#orders .pl { display: block; margin-top: 2px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#orders .pl b { color: var(--signal); font-weight: 600; }
-
-/* --- machines: concentric rings (CPU outside, temperature, RAM inside), side by side ------------------------------ */
-#machines .rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; }
-#machines h2 .legend { float: right; font-size: 10px; letter-spacing: 0; text-transform: none; color: var(--muted); font-weight: 400; }
-.k { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin: 0 3px 0 6px; vertical-align: 0; }
-.k.cpu { background: var(--signal); } .k.tmp { background: #ff8a5c; } .k.ram { background: #6fb3ff; }
-.mc { display: flex; flex-direction: column; align-items: center; text-align: center; min-width: 0; }
-.mc svg { width: 70px; height: 70px; transform: rotate(-90deg); }
-.mc circle { fill: none; stroke-width: 5.5; stroke-linecap: round; transition: stroke-dashoffset .6s; }
-.mc circle.bg { stroke: var(--line); }
-.mc circle.cpu { stroke: var(--signal); } .mc circle.tmp { stroke: #ff8a5c; } .mc circle.ram { stroke: #6fb3ff; }
-.mc.hot circle.tmp { stroke: var(--bad); }
-.mc text { transform: rotate(90deg); transform-origin: 32px 32px; fill: var(--text); font: 600 11px var(--display); text-anchor: middle; }
-.mc b { font: 600 13px var(--display); margin-top: 3px; white-space: nowrap; }
-.mc b small { color: var(--muted); font-weight: 400; }
-.mc .v { font-size: 11px; color: var(--muted); white-space: nowrap; } .mc .v .k { margin-left: 2px; }
-.mc .ai { font-size: 10px; font-style: normal; color: var(--signal); }
-.mc.off { opacity: .45; }
-
-/* --- orders: a card each, expected day on the right, a progress track, the latest scan ------------------------- */
-#orders ul { gap: 10px; }
-#orders li { display: block; white-space: normal; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,.03); border: 1px solid var(--line); }
-#orders .o-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
-#orders .o-top b { font: 600 13px var(--display); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#orders .o-eta { color: var(--signal); font: 600 13px var(--display); white-space: nowrap; }
-#orders .o-eta small { color: var(--muted); font-weight: 400; }
-#orders .o-track { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; margin: 6px 0 4px; }
-#orders .o-track i { height: 4px; border-radius: 2px; background: var(--line); }
-#orders .o-track i.on { background: var(--signal); }
-#orders .o-scan { display: block; color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#orders li.done { opacity: .6; }
-
-/* --- printer: a ring and three lines, much smaller ------------------------------------------------------------- */
-#w-printer .pr { display: grid; grid-template-columns: 74px 1fr; gap: 10px; align-items: center; height: 100%; }
-#w-printer .pr svg { width: 74px; height: 74px; transform: rotate(-90deg); }
-#w-printer .pr circle { fill: none; stroke-width: 6; stroke-linecap: round; }
-#w-printer .pr circle.bg { stroke: var(--line); } #w-printer .pr circle.fg { stroke: var(--signal); transition: stroke-dashoffset .6s; }
-#w-printer .pr text { transform: rotate(90deg); transform-origin: 32px 32px; fill: var(--text); font: 700 15px var(--display); text-anchor: middle; }
-#w-printer .pr .line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-/* --- coming up: short line, its day and time on the right ------------------------------------------------------ */
-#w-today li { display: flex; justify-content: space-between; gap: 10px; }
-#w-today li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#w-today li time { flex: none; color: var(--signal); font: 600 12px var(--display); }
-#w-today li.done time { color: var(--dim); }
-#w-today .rem { margin-top: 4px; }
-.widgets { grid-template-columns: .85fr 1.75fr 1fr .7fr !important; height: 124px !important; }
-#w-today li { padding-top: 1px; padding-bottom: 1px; line-height: 1.35; }
-#w-today li::before { top: .45em; }
-
-/* --- printer: the spools (inner ring in the loaded filament's colour; the rest as small rings) ------------------- */
-#w-printer .pr circle { fill: none; stroke-linecap: round; transition: stroke-dashoffset .6s; }
-#w-printer .pr circle.bg { stroke: var(--line); }
-#w-printer .sw { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; border: 1px solid rgba(255,255,255,.35); vertical-align: -1px; }
-#w-printer .spl.low { color: var(--bad); }
-#w-printer .spools { display: flex; gap: 5px; margin-top: 4px; }
-#w-printer .sp svg { width: 20px; height: 20px; transform: rotate(-90deg); }
-#w-printer .sp.low svg { filter: drop-shadow(0 0 2px var(--bad)); }
-
-#w-printer .pr { grid-template-columns: 66px 1fr; gap: 9px; }
-#w-printer .pr svg { width: 66px; height: 66px; }
-#w-printer .pi { min-width: 0; }
-#w-printer .pi .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#w-printer .spl { display: flex; align-items: center; gap: 0; margin-top: 3px; }
-#w-printer .spools { display: inline-flex; gap: 3px; margin: 0 0 0 7px; }
-#w-printer .sp svg { width: 16px; height: 16px; }
-
-/* --- the spools: a meter each (colour fill = what's left), grams under it, the loaded one outlined -------------- */
-#w-printer .pr { grid-template-columns: 62px 1fr auto; }
-#w-printer .pr svg { width: 62px; height: 62px; }
-#w-printer .meters { display: flex; gap: 6px; align-items: flex-end; height: 74px; }
-#w-printer .mt { display: flex; flex-direction: column; align-items: center; gap: 3px; }
-#w-printer .mt i { position: relative; display: block; width: 13px; height: 54px; border-radius: 4px; background: var(--line);
-  overflow: hidden; border: 1px solid transparent; }
-#w-printer .mt i b { position: absolute; left: 0; right: 0; bottom: 0; border-radius: 3px; transition: height .6s; }
-#w-printer .mt.on i { border-color: var(--signal); box-shadow: 0 0 6px rgba(245,197,24,.35); }
-#w-printer .mt small { font: 600 10px var(--display); color: var(--muted); }
-#w-printer .mt.low small { color: var(--bad); }
-#w-printer .mt.low i { border-color: var(--bad); }
-.widgets { grid-template-columns: 1.15fr 1.6fr .95fr .6fr !important; }
-
-#track .tr-proj { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 8px; }
-#track .tr-proj i { display: block; height: 100%; background: var(--signal); }
+/* rotating cards */
+.items { display: flex; flex-direction: column; gap: 9px; }
+.item { display: flex; justify-content: space-between; gap: 16px; align-items: baseline; font-size: 17px; min-width: 0; }
+.item span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item time, .item em { flex: none; font: 600 15px var(--display); letter-spacing: .06em; color: var(--signal); font-style: normal; }
+.item.done span { color: var(--dim); text-decoration: line-through; }
+.trk { display: flex; gap: 22px; align-items: center; }
+.trk .cd { font: 700 52px/0.9 var(--display); color: var(--signal); flex: none; }
+.trk .cd small { display: block; font-size: 13px; letter-spacing: .2em; color: var(--muted); text-transform: uppercase; }
+.bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 10px; }
+.bar i { display: block; height: 100%; background: var(--signal); border-radius: 3px; }
+.steps { display: flex; gap: 4px; margin-top: 8px; }
+.steps i { flex: 1; height: 5px; border-radius: 3px; background: var(--line); }
+.steps i.on { background: var(--signal); }
+.machines { display: flex; gap: 28px; }
+.mc { display: flex; gap: 12px; align-items: center; }
+.mc svg { width: 70px; height: 70px; transform: rotate(-90deg); flex: none; }
+.mc circle { fill: none; stroke-width: 5; stroke-linecap: round; }
+.mc .bg { stroke: var(--line); } .mc .cpu { stroke: var(--signal); } .mc .tmp { stroke: var(--warn); } .mc .ram { stroke: var(--listen); }
+.mc.hot .tmp { stroke: var(--bad); } .mc.off { opacity: .45; }
+.mc text { transform: rotate(90deg); transform-origin: 32px 32px; fill: var(--text); font: 700 13px var(--display); text-anchor: middle; }
+.rings { display: flex; gap: 34px; }
+.rg { display: flex; gap: 12px; align-items: center; }
+.rg svg { width: 76px; height: 76px; transform: rotate(-90deg); }
+.rg circle { fill: none; stroke-width: 6; stroke-linecap: round; }
+.rg .bg { stroke: var(--line); } .rg .fg { stroke: var(--signal); }
+.ok { color: var(--good); } .fail { color: var(--bad); }

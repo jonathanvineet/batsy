@@ -110,7 +110,8 @@ def refresh() -> None:
             parcels[p["awb"]] = {**p, **{k: v for k, v in got.items() if v}, "status": got.get("status") or "Shipped",
                                  "delivered": done}
         with _lock:
-            FILE.write_text(json.dumps({"checked": time.time(), "parcels": parcels}, indent=1))
+            FILE.write_text(json.dumps({"checked": time.time(), "parcels": parcels,
+                                        "hidden": [a for a in _load().get("hidden", []) if a in parcels]}, indent=1))
     finally:
         _busy.clear()
 
@@ -142,9 +143,36 @@ def cockpit() -> list[dict]:
     if time.time() - d.get("checked", 0) > EVERY:
         threading.Thread(target=refresh, daemon=True, name="parcels").start()
     out = []
+    hidden = set(d.get("hidden", []))
     for p in sorted(d.get("parcels", {}).values(), key=lambda p: -p["t"]):
+        if p.get("delivered") or p["awb"] in hidden:  # delivered: it's here, nothing left to watch (it lingered 2 days)
+            continue
         st = p.get("status") or ""
         step = next((i for i, x in enumerate(STEPS) if x.lower() == st.lower()), 0 if "waiting" in st.lower() else 2)
         out.append({**p, "expected": "Delivered" if p.get("delivered") else _estimate(p), "step": step,
                     "steps": len(STEPS) - 1})
     return out
+
+
+CLEAR = re.compile(r"^(?:please )?(?:remove|clear|hide|delete|take (?:off|away)|get rid of|drop)(?: all)?(?: the| my)?"
+                   r"(?: (deliver(?:e?d)|arrived|old))?(?: products?| items?)?(?: (?:orders?|parcels?|deliveries|packages?))"
+                   r"(?: that (?:are|were|have been) deliver(?:e?d)| (?:from|off) (?:the )?(?:orders?|cockpit|screen|list))?$"
+                   r"|^(?:remove|clear|hide|delete|take off) (?:the )?deliver(?:e?d)(?: ones| products?| items?)?"
+                   r"(?: (?:from|off) (?:the )?(?:orders?|cockpit|screen|list))?$")
+
+
+def handle(app, n: str) -> str | None:
+    """"remove the delivered orders" (delivered ones) / "clear the orders" (all of them, until a new one ships)."""
+    m = CLEAR.match(n)
+    if not m:
+        return None
+    with _lock:
+        d = _load()
+        ps = d.get("parcels", {})
+        only_done = bool(m.group(1)) or "deliver" in n or "arrived" in n
+        gone = [a for a, p in ps.items() if p.get("delivered") or not only_done]
+        d["hidden"] = sorted(set(d.get("hidden", [])) | set(gone))
+        FILE.write_text(json.dumps(d, indent=1))
+    if not gone:
+        return "There aren't any delivered orders to remove." if only_done else "There are no orders showing."
+    return f"Removed {len(gone)} order{'s' if len(gone) != 1 else ''} from the screen."

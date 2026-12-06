@@ -1,5 +1,7 @@
-// The cockpit: everything at a glance. Data comes from batsy/cockpit.py ({cmd: "data"} every ~2 s while it's open);
-// Batsy live comes as it happens (listen / think / say / heard / level / speakwave).
+// The cockpit: calm by design. The clock; the conversation, big, as it happens; music and the printer only while
+// they're happening; one card that rotates through everything else that has something to say. Data comes from
+// batsy/cockpit.py ({cmd: "data"} every ~2 s while it's open); Batsy live comes as it happens (listen / partial /
+// heard / think / say / speakwave / done).
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 const body = document.body;
@@ -13,175 +15,172 @@ function tick() {
 tick(); setInterval(tick, 5000);
 
 const ago = s => s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
-const dur = s => s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` :
-  `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
-
-// --- the picture ----------------------------------------------------------------------------------------------------
-function render(d) {
-  // happening now
-  const jobs = d.jobs || [];
-  $('#now ol').innerHTML = jobs.length ? jobs.map(j => {
-    const pct = j.pct == null ? null : Math.max(2, Math.min(100, j.pct));
-    return `<li><b>${esc(j.label)}</b><div class="step"><span>${esc(j.step || 'Working…')}</span><span>${dur(j.secs || 0)}</span></div>
-      <div class="bar ${pct == null ? 'spin' : ''}"><i style="width:${pct ?? 0}%"></i></div></li>`;
-  }).join('') : '<li class="empty">Nothing running. Batsy is ready.</li>';
-  // waiting for you
-  const asks = d.asks || [];
-  $('#asks').hidden = !asks.length;
-  $('#asks ol').innerHTML = asks.map(a => `<li>${esc(a.question)}</li>`).join('');
-  // just finished
-  const done = d.done || [];
-  $('#done ol').innerHTML = done.length ? done.map(x => `<li><b>${esc(x.label)}</b><span class="${x.ok === false ? 'fail' : 'ok'}">
-    ${x.ok === false ? '✕' : '✓'}</span> ${esc((x.result || '').slice(0, 90))} · ${ago(x.ago || 0)}</li>`).join('')
-    : '<li class="empty">Nothing in the last half hour.</li>';
-
-  // machines
-  const ms = d.machines || [];
-  // each machine: three rings, CPU outside, temperature in the middle, RAM inside; the numbers under it
-  $('#machines .rows').innerHTML = ms.map(m => {
-    if (!m.online) return `<div class="mc off"><svg viewBox="0 0 64 64">${[28, 21, 14].map(r => `<circle class="bg" cx="32" cy="32" r="${r}"/>`).join('')}</svg>
-      <b>${esc(m.name)}</b><small>${m.online === false ? 'off' : 'checking'}</small></div>`;
-    const temp = m.temp ?? 0, hot = temp >= 90, ram = m.ram ?? (m.ram_used_gb && m.ram_total_gb ? m.ram_used_gb / m.ram_total_gb * 100 : 0);
-    const arc = (r, pct, cls) => { const c = 2 * Math.PI * r, v = Math.max(0, Math.min(100, pct || 0));
-      return `<circle class="bg" cx="32" cy="32" r="${r}"/><circle class="${cls}" cx="32" cy="32" r="${r}" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - v / 100)}"/>`; };
-    const ai = m.ai && m.ai.serving ? `<em class="ai">🧠 ${esc((m.ai.model || 'AI').split(':')[0])}</em>` : '';
-    return `<div class="mc${hot ? ' hot' : ''}"><svg viewBox="0 0 64 64">${arc(28, m.cpu, 'cpu')}${arc(21, temp, 'tmp')}${arc(14, ram, 'ram')}
-      <text x="32" y="36">${Math.round(temp)}°</text></svg>
-      <b>${esc(m.name)}${m.battery != null ? ` <small>${m.battery}%${m.charging ? '⚡' : ''}</small>` : ''}</b>
-      <small class="v"><i class="k cpu"></i>${Math.round(m.cpu || 0)}% <i class="k ram"></i>${m.ram_used_gb != null ? m.ram_used_gb + '/' + m.ram_total_gb + 'G' : Math.round(ram) + '%'}</small>${ai}</div>`;
-  }).join('') || '<p class="empty">No machines yet.</p>';
-  $('#machines h2').innerHTML = 'Machines <span class="legend"><i class="k cpu"></i>CPU <i class="k tmp"></i>temp <i class="k ram"></i>RAM</span>';
-
-  // connected devices (+ the printer)
-  const dev = [...(d.devices || [])];
-  if (d.printer) dev.unshift({name: '3D printer', online: !!d.printer.connected});
-  const up = dev.filter(x => x.online).length;
-  $('#devices ul').innerHTML = dev.map(x => `<li class="${x.online ? '' : 'down'}"><i class="dot ${x.online ? 'on' : 'off'}"></i>
-    <span>${esc(x.name)}${x.via ? ` <small>· ${esc(x.via)}</small>` : ''}</span></li>`).join('');
-  // parcels on their way (parcels.py): their own panel, the shop's order and the courier's latest status
-  const parcels = d.parcels || [];
-  $('#orders').hidden = !parcels.length;
-  // what it is, then the courier's latest scan: what happened, where, when, and the expected day if it has one
-  $('#orders ul').innerHTML = parcels.map(p => {
-    const what = p.item ? p.item.replace(/\s+for$/, '').replace(/^\d+-Channel\s+\S+\s+/, '').split(/[|(]/)[0].slice(0, 30) : `${p.shop} #${p.order}`;
-    const scan = [p.status, p.where, p.when ? parcelWhen(p.when) : ''].filter(Boolean).join(' · ');
-    const done = p.delivered, est = (p.expected || '').startsWith('est.');
-    return `<li class="${done ? 'done' : ''}"><div class="o-top"><b>${esc(what)}</b>
-        <span class="o-eta${est ? ' est' : ''}">${done ? 'Delivered ✓' : esc((p.expected || '').replace('est. ', ''))}${est && !done ? '<small> est.</small>' : ''}</span></div>
-      <div class="o-track">${Array.from({length: (p.steps || 6) + 1}, (_, i) => `<i class="${i <= (p.step || 0) ? 'on' : ''}"></i>`).join('')}</div>
-      <small class="o-scan">${esc(scan)}${p.shop ? ` · ${esc(p.shop)}` : ''}</small></li>`;
-  }).join('');
-  const off = ms.filter(m => m.online === false).map(m => m.name);
-  $('#health').textContent = `${up} of ${dev.length} devices online` + (off.length ? ` · ${off.join(', ')} off` : '');
-
-  // claude
-  const c = d.claude;
-  $('#claude').innerHTML = c ? ['session', 'week'].map(k => ring(k === 'session' ? '5-hour' : 'Week', (c[k] || {}).pct)).join('') : '';
-
-  renderWidgets(d);
-}
-
-function parcelWhen(iso) {  // "today 4:01 PM", "yesterday 9:10 AM", "Thu 2:30 PM"
-  const d = new Date(iso), now = new Date(), day = 86400000;
-  const t = d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
-  const diff = Math.floor((new Date(now.toDateString()) - new Date(d.toDateString())) / day);
-  return (diff === 0 ? 'today ' : diff === 1 ? 'yesterday ' : d.toLocaleDateString([], {weekday: 'short'}) + ' ') + t;
-}
-
-function gauge(label, value, pct, hot = false) {
-  return `<div class="g ${hot ? 'hot' : ''}">${label}<b>${esc(value)}</b><div class="bar"><i style="width:${Math.min(100, pct || 0)}%"></i></div></div>`;
-}
-function ring(label, pct) {
-  const p = Math.max(0, Math.min(100, pct || 0)), c = 2 * Math.PI * 14;
-  return `<div class="ring"><svg viewBox="0 0 34 34"><circle class="bg" cx="17" cy="17" r="14"/><circle class="fg" cx="17" cy="17" r="14"
-    stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - p / 100)}" ${p >= 90 ? 'style="stroke:var(--bad)"' : ''}/></svg>
-    <span>${label}<br><b>${Math.round(p)}%</b></span></div>`;
-}
-
-function renderWidgets(d) {
-  // printer
-  // printer: outer ring = the print, inner ring = the loaded spool (its own colour); the other spools underneath
-  const p = d.printer, fil = d.filament || {spools: []}, lo = fil.loaded ? fil.spools.find(x => x.id === fil.loaded.id) : null;
-  // a dark filament (black) on a dark card: draw it a little lighter so the ring shows
-  const vis = hex => { const n = parseInt((hex || '#999').slice(1), 16), l = ((n >> 16) + (n >> 8 & 255) + (n & 255)) / 3; return l < 70 ? '#6d6d72' : hex; };
-  const ring = (r, pct, colour, w) => { colour = colour.startsWith('#') ? vis(colour) : colour; const c = 2 * Math.PI * r, v = Math.max(0, Math.min(100, pct || 0));
-    return `<circle class="bg" cx="32" cy="32" r="${r}" style="stroke-width:${w}"/><circle cx="32" cy="32" r="${r}"
-      style="stroke:${colour};stroke-width:${w}" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - v / 100)}"/>`; };
-  const printing = p && p.connected && (p.printing || p.paused), pct = printing ? (p.progress || 0) : 0;
-  const centre = printing ? `${Math.round(pct)}%` : lo ? `${Math.round(lo.left_g)}g` : '–';
-  const spoolLine = lo ? `<span class="sw" style="background:${lo.hex}"></span>${esc(lo.colour)} ${esc(lo.material)} · ${Math.round(lo.left_g)} g`
-    : (fil.spools.length ? 'No spool loaded' : '');
-  let info;
-  if (!p || !p.connected) info = `<div class="line">Not connected</div>`;
-  else if (printing) {
-    const left = p.remaining_s;
-    info = `<div class="line">${esc((p.job || '').split(' · ')[0])}</div><div class="sub" title="${Math.round(p.hotend || 0)}° / ${Math.round(p.bed || 0)}°">${
-      p.paused ? 'Paused' : left ? `${dur(Math.round(left))} · ${new Date(Date.now() + left * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}` : 'Printing'}</div>`;
-  } else info = `<div class="line">Idle</div><div class="sub">${Math.round(p.hotend || 0)}° · bed ${Math.round(p.bed || 0)}°</div>`;
-  // a meter per spool: its colour filling up to how much is left, the grams under it; the loaded one outlined
-  const meters = fil.spools.map(x => { const v = Math.max(0, Math.min(100, 100 * x.left_g / (x.total_g || 1)));
-    return `<div class="mt${x.loaded ? ' on' : ''}${x.left_g <= fil.low_g ? ' low' : ''}" title="${esc(x.colour)} ${esc(x.material)}${x.loaded ? ' · loaded' : ''}">
-      <i><b style="height:${v}%;background:${vis(x.hex)}"></b></i><small>${x.left_g >= 1000 ? (x.left_g / 1000).toFixed(1) + 'k' : Math.round(x.left_g)}</small></div>`; }).join('');
-  const others = '';
-  const html = `<div class="pr"><svg viewBox="0 0 64 64">${printing ? ring(28, pct, 'var(--signal)', 5) : ''}${lo ? ring(printing ? 20 : 26, lo.pct,
-      lo.hex, printing ? 5 : 7) : ''}<text x="32" y="36">${centre}</text></svg>
-    <div class="pi">${info}<div class="sub spl${lo && lo.left_g <= fil.low_g ? ' low' : ''}">${spoolLine}</div></div>
-    ${meters ? `<div class="meters">${meters}</div>` : ''}</div>`;
-  $('#w-printer .body').innerHTML = html;
-  drawShop(d.shop);
-  // music
-  const m = d.music;
-  $('#w-music .body').innerHTML = m && m.title ? `${m.art ? `<img src="${esc(m.art)}" alt="">` : ''}<div class="t">
-    <div class="line">${esc(m.title)}</div><div class="sub">${esc(m.artist || '')}</div>
-    <div class="sub">${m.playing ? '▶ playing' : '❚❚ paused'}${m.device ? ' · ' + esc(m.device) : ''}</div></div>` : '<p class="sub">Nothing playing</p>';
-  // research
-  const r = d.research || {};
-  $('#w-research .body').innerHTML = r.active ? `<div class="line">${esc(r.active.name)}</div>
-    <div class="sub">${r.active.notes} notes · ${r.active.sources} sources · on now</div>` + (r.all || []).filter(x => x.name !== r.active.name)
-    .slice(0, 2).map(x => `<div class="sub">${esc(x.name)}</div>`).join('')
-    : (r.all || []).length ? (r.all || []).slice(0, 3).map(x => `<div class="sub">${esc(x.name)} · ${x.sources} sources</div>`).join('')
-    : '<p class="sub">No research yet</p>';
-  // today (the to-dos under the clock) + the next reminder
-  const b = d.batsy || {}, today = (b.today || []).map(t => typeof t === 'string' ? {text: t} : t);
-  const rem = b.next_reminder;
-  const coming = b.coming || today.map(t => ({...t, when: 'today'}));
-  $('#w-today .body').innerHTML = (coming.length ? '<ul>' + coming.slice(0, 4).map(t => `<li class="${t.done ? 'done' : ''}"
-      title="${esc(t.full || t.text)}"><span>${esc(t.text)}</span><time>${esc(t.when || '')}</time></li>`).join('') + '</ul>'
-      : '<p class="sub">Nothing coming up</p>') +
-    (rem && coming.length < 4 ? `<div class="sub rem">⏰ ${esc(rem.what)} · ${new Date(rem.at * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}</div>` : '');
-  drawTracking(d.tracking || []);
-}
-
-// --- tracking (tracker.py): "keep track, I'm doing the hackathon": the next date, a countdown, the dates, the repo ----
+const dur = s => s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
 const countdown = s => s == null ? '' : s <= 0 ? 'now' : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 * 2
   ? `${Math.floor(s / 3600)}h ${Math.round(s % 3600 / 60)}m` : `${Math.floor(s / 86400)}d ${Math.round(s % 86400 / 3600)}h`;
 const dayOf = w => {
   const d = new Date(w.length > 10 ? w.replace(' ', 'T') : w + 'T00:00');
   return d.toLocaleDateString([], {weekday: 'short', day: 'numeric', month: 'short'}) +
-    (w.length > 10 ? ' · ' + d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : '');
+    (w.length > 10 ? ' · ' + d.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : '');
 };
-function drawTracking(list) {
-  // just what matters at a glance: when this round ends, when it all ends (everything else is in the brain note)
-  $('#track').hidden = !list.length;
-  if (!list.length) return;
-  $('#track .body').innerHTML = list.map(t => {
-    if (t.kind === 'project') {  // something you're making: steps done, and what's next
-      const pct = t.total ? Math.round(100 * t.done / t.total) : 0;
-      return `<div class="tr"><div class="tr-name">${esc(t.name)}</div>
-        <div class="tr-left"><b>${t.done}/${t.total}</b><small>steps</small></div>
-        <div class="tr-proj"><i style="width:${pct}%"></i></div>
-        <dl class="tr-dates"><dt>Next · ${esc(t.next_step || 'all done')}</dt><dd></dd></dl></div>`;
-    }
-    const r = t.round, e = t.end;
-    return `<div class="tr"><div class="tr-name">${esc(t.name)}</div>
-      <div class="tr-left ${t.left_s != null && t.left_s < 86400 ? 'soon' : ''}">${r ? `<b>${countdown(t.left_s)}</b><small>left</small>` : ''}</div>
-      <dl class="tr-dates">
-        ${r ? `<dt>${esc(r.what)}</dt><dd>${dayOf(r.when)}</dd>` : '<dt>No deadline found yet</dt><dd></dd>'}
-        ${e && (!r || e.when !== r.when) ? `<dt>Ends · ${esc(e.what)}</dt><dd>${dayOf(e.when)}</dd>` : ''}
-      </dl>
-      ${t.repo ? `<div class="repo">${esc(t.repo.name.split('/').pop())} · ${t.repo.today || 0} commits today</div>` : ''}</div>`;
-  }).join('');
+const clamp = v => Math.max(0, Math.min(100, v || 0));
+// a dark filament (black) on a dark card: drawn a little lighter so its ring shows
+const vis = hex => { const n = parseInt((hex || '#999').slice(1), 16), l = ((n >> 16) + (n >> 8 & 255) + (n & 255)) / 3; return l < 70 ? '#6d6d72' : hex; };
+const arc = (r, pct, style, w = 6) => { const c = 2 * Math.PI * r;
+  return `<circle class="bg" cx="32" cy="32" r="${r}" style="stroke-width:${w}"/><circle cx="32" cy="32" r="${r}" style="${style};stroke-width:${w}"
+    stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - clamp(pct) / 100)}"/>`; };
+
+// --- the conversation: what you say and what Batsy says, as it happens --------------------------------------------
+const talk = {turns: [], last: 0};
+const QUIET_AFTER = 180;  // seconds of quiet before the screen lets the conversation go
+function turn(who) {  // the turn being spoken now, or a new one
+  const t = talk.turns[talk.turns.length - 1];
+  if (t && t.who === who && t.open) return t;
+  if (t) t.open = false;
+  const n = {who, text: '', open: true, live: who === 'you'};
+  talk.turns.push(n);
+  talk.turns = talk.turns.slice(-6);
+  return n;
 }
+function drawTalk() {
+  talk.last = Date.now();
+  const show = talk.turns.filter(t => t.text || t.live).slice(-4);
+  $('#convo').innerHTML = show.map((t, i) => `<div class="turn ${t.who}${t.live && t.open ? ' live' : ''}${i < show.length - 2 ? ' old' : ''}">
+    <span class="who">${t.who === 'you' ? 'You' : 'Batsy'}</span><p>${esc(t.text || (t.who === 'you' ? 'Listening…' : ''))}</p></div>`).join('');
+  $('#live').classList.toggle('has-talk', show.length > 0);
+}
+setInterval(() => {  // after a few quiet minutes the screen goes back to calm
+  if (talk.turns.length && live.state === 'idle' && Date.now() - talk.last > QUIET_AFTER * 1000) {
+    talk.turns = []; drawTalk(); talk.last = 0;
+  }
+}, 5000);
+
+// --- the cards ------------------------------------------------------------------------------------------------------
+let data = {};
+function render(d) {
+  data = d;
+  // top: what's running right now (agents), as small chips
+  const jobs = (d.jobs || []).slice(0, 2);
+  $('#pins').innerHTML = jobs.map(j => `<div class="pin"><i></i><b>${esc(j.label)}</b>${j.step ? ` · ${esc(j.step).slice(0, 40)}` : ''}
+    <span>${dur(j.secs || 0)}</span></div>`).join('');
+  // a question Batsy is waiting on: pinned until it's answered
+  const asks = d.asks || [];
+  $('#ask').hidden = !asks.length;
+  $('#ask').innerHTML = asks.length ? `<b>Waiting for you</b><span>${esc(asks[0].question)}</span>` : '';
+  drawMusic(d.music);
+  drawPrinter(d.printer, d.filament || {spools: []});
+  drawRot(false);
+}
+
+function drawMusic(m) {
+  const on = !!(m && m.title && m.playing);
+  $('#c-music').hidden = !on;
+  if (!on) return;
+  $('#c-music .body').innerHTML = `<div class="mu">${m.art ? `<img src="${esc(m.art)}" alt="">` : ''}<div class="t">
+    <div class="line">${esc(m.title)}</div><div class="sub">${esc(m.artist || '')}</div>
+    <div class="sub">▶ ${esc(m.device || 'playing')}</div></div></div>`;
+}
+
+function drawPrinter(p, fil) {
+  const busy = p && p.connected && (p.printing || p.paused || (p.hotend_target || 0) > 0 || (p.bed_target || 0) > 0);
+  $('#c-printer').hidden = !busy;
+  if (!busy) return;
+  const lo = fil.loaded ? (fil.spools || []).find(x => x.id === fil.loaded.id) : null;
+  const printing = p.printing || p.paused, pct = printing ? p.progress || 0 : 0, left = p.remaining_s;
+  const what = printing ? esc((p.job || '').split(' · ')[0]) : 'Heating';
+  const when = p.paused ? 'Paused' : printing && left ? `${dur(Math.round(left))} left</div><div class="sub">done at ${new Date(Date.now() + left * 1000)
+    .toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}` : printing ? 'Printing' : `${Math.round(p.hotend || 0)}° · bed ${Math.round(p.bed || 0)}°`;
+  $('#c-printer .body').innerHTML = `<div class="pr"><svg viewBox="0 0 64 64">${arc(28, pct, 'stroke:var(--signal)', 5)}${lo
+      ? arc(20, lo.pct, `stroke:${vis(lo.hex)}`, 5) : ''}<text x="32" y="37">${printing ? Math.round(pct) + '%' : Math.round(p.hotend || 0) + '°'}</text></svg>
+    <div class="pi"><div class="line">${what}</div><div class="sub">${when}</div>
+    ${lo ? `<div class="sub${lo.left_g <= fil.low_g ? ' low' : ''}"><span class="sw" style="background:${vis(lo.hex)}"></span>${esc(lo.colour)} · ${Math.round(lo.left_g)} g</div>` : ''}</div></div>`;
+}
+
+// everything else takes turns in one card: only the ones with something to say
+function pool(d) {
+  const out = [], b = d.batsy || {};
+  const coming = b.coming || (b.today || []).map(t => ({...(typeof t === 'string' ? {text: t} : t), when: 'today'}));
+  if (coming.length || b.next_reminder) {
+    const rem = b.next_reminder;
+    out.push({key: 'coming', title: 'Coming up', html: `<div class="items">${coming.slice(0, 3).map(t => `<div class="item${t.done ? ' done' : ''}">
+      <span>${esc(t.text)}</span><time>${esc(t.when || '')}</time></div>`).join('')}${rem && coming.length < 3 ? `<div class="item"><span>⏰ ${esc(rem.what)}</span>
+      <time>${new Date(rem.at * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}</time></div>` : ''}</div>`});
+  }
+  for (const t of d.tracking || []) {
+    if (t.kind === 'project') {
+      const pct = t.total ? Math.round(100 * t.done / t.total) : 0;
+      out.push({key: 'trk-' + t.name, title: 'Project', html: `<div class="trk"><div class="cd">${t.done}/${t.total}<small>steps</small></div>
+        <div style="min-width:0;flex:1"><div class="big">${esc(t.name)}</div><div class="sub">Next · ${esc(t.next_step || 'all done')}</div>
+        <div class="bar"><i style="width:${pct}%"></i></div></div></div>`});
+    } else if (t.round || t.end) {
+      const r = t.round || t.end;
+      out.push({key: 'trk-' + t.name, title: 'Tracking', html: `<div class="trk">${t.left_s != null ? `<div class="cd">${countdown(t.left_s)}<small>left</small></div>` : ''}
+        <div style="min-width:0"><div class="big">${esc(t.name)}</div><div class="sub">${esc(r.what)} · ${dayOf(r.when)}</div>
+        ${t.end && t.round && t.end.when !== t.round.when ? `<div class="sub">Ends · ${dayOf(t.end.when)}</div>` : ''}</div></div>`});
+    }
+  }
+  const parcels = (d.parcels || []).filter(p => !p.delivered);
+  if (parcels.length) out.push({key: 'orders', title: 'On the way', html: `<div class="items">${parcels.slice(0, 2).map(p => {
+    const what = p.item ? p.item.split(/[|(]/)[0].slice(0, 40) : `${p.shop} #${p.order}`;
+    return `<div><div class="item"><span>${esc(what)}</span><em>${esc((p.expected || '').replace('est. ', ''))}</em></div>
+      <div class="steps">${Array.from({length: (p.steps || 6) + 1}, (_, i) => `<i class="${i <= (p.step || 0) ? 'on' : ''}"></i>`).join('')}</div></div>`;
+  }).join('')}</div>`});
+  const r = d.research || {};
+  if (r.active) out.push({key: 'research', title: 'Research', html: `<div class="big">${esc(r.active.name)}</div>
+    <div class="sub">${r.active.notes} notes · ${r.active.sources} sources</div>`});
+  const s = d.shop;
+  if (s && ((s.counts || {}).confirmed || (s.counts || {}).printing || (s.counts || {}).ready || (s.next || []).length)) {
+    const c = s.counts || {};
+    out.push({key: 'shop', title: 'Company', html: `<div class="items">
+      <div class="item"><span>In work</span><em>${(c.confirmed || 0) + (c.printing || 0)}</em></div>
+      <div class="item"><span>Ready to deliver</span><em>${c.ready || 0}</em></div>
+      ${(s.next || [])[0] ? `<div class="item"><span>Next · ${esc(s.next[0].part)}</span><em>×${s.next[0].left}</em></div>` : ''}</div>`});
+  }
+  const done = (d.done || []).slice(0, 3);
+  if (done.length) out.push({key: 'done', title: 'Just finished', html: `<div class="items">${done.map(x => `<div class="item">
+    <span><b class="${x.ok === false ? 'fail' : 'ok'}">${x.ok === false ? '✕' : '✓'}</b> ${esc(x.label)}</span><time>${ago(x.ago || 0)}</time></div>`).join('')}</div>`});
+  const files = (d.files || []).slice(0, 3);
+  if (files.length) out.push({key: 'files', title: 'Recent files', html: `<div class="items">${files.map(f => `<div class="item">
+    <span>${esc(f.name)}</span><time>${esc(f.who)}</time></div>`).join('')}</div>`});
+  const ms = d.machines || [];
+  if (ms.length) out.push({key: 'machines', title: 'Machines', html: `<div class="machines">${ms.slice(0, 3).map(m => {
+    if (!m.online) return `<div class="mc off"><div><div class="line">${esc(m.name)}</div><div class="sub">off</div></div></div>`;
+    const temp = m.temp ?? 0, ram = m.ram ?? (m.ram_used_gb && m.ram_total_gb ? m.ram_used_gb / m.ram_total_gb * 100 : 0);
+    const ring = (rr, pct, cls) => { const c = 2 * Math.PI * rr;
+      return `<circle class="bg" cx="32" cy="32" r="${rr}"/><circle class="${cls}" cx="32" cy="32" r="${rr}" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - clamp(pct) / 100)}"/>`; };
+    return `<div class="mc${temp >= 90 ? ' hot' : ''}"><svg viewBox="0 0 64 64">${ring(28, m.cpu, 'cpu')}${ring(21, temp, 'tmp')}${ring(14, ram, 'ram')}
+      <text x="32" y="36">${Math.round(temp)}°</text></svg><div><div class="line">${esc(m.name)}</div><div class="sub">CPU ${Math.round(m.cpu || 0)}%</div></div></div>`;
+  }).join('')}</div>`});
+  const c = d.claude;
+  if (c) out.push({key: 'claude', title: 'Claude usage', html: `<div class="rings">${[['session', '5 hours'], ['week', 'This week']].map(([k, label]) => {
+    const p = clamp((c[k] || {}).pct), cc = 2 * Math.PI * 26;
+    return `<div class="rg"><svg viewBox="0 0 64 64"><circle class="bg" cx="32" cy="32" r="26"/><circle class="fg" cx="32" cy="32" r="26"
+      stroke-dasharray="${cc}" stroke-dashoffset="${cc * (1 - p / 100)}" ${p >= 90 ? 'style="stroke:var(--bad)"' : ''}/></svg>
+      <div><div class="big">${Math.round(p)}%</div><div class="sub">${label}</div></div></div>`;
+  }).join('')}</div>`});
+  return out;
+}
+
+const rot = {i: 0, key: null, at: 0};
+const EVERY = 9000;  // ms per card
+function drawRot(advance) {
+  const cards = pool(data), el = $('#c-rot');
+  if (!cards.length) { el.hidden = true; return; }
+  el.hidden = false;
+  let i = cards.findIndex(c => c.key === rot.key);
+  if (i < 0) i = rot.i % cards.length;
+  if (advance) i = (i + 1) % cards.length;
+  const c = cards[i], changed = c.key !== rot.key;
+  rot.i = i; rot.key = c.key;
+  const paint = () => {
+    el.querySelector('h3').textContent = c.title;
+    el.querySelector('.body').innerHTML = c.html;
+    el.querySelector('.dots').innerHTML = cards.length > 1 ? cards.map((_, k) => `<i class="${k === i ? 'on' : ''}"></i>`).join('') : '';
+  };
+  if (changed && advance) { el.classList.add('fade'); setTimeout(() => { paint(); el.classList.remove('fade'); }, 450); }
+  else paint();  // (fresh data for the card already showing: no fade, no restart of its time)
+}
+setInterval(() => { if (body.classList.contains('on')) drawRot(true); }, EVERY);
 
 // --- Batsy live: the wave -------------------------------------------------------------------------------------------
 const live = {state: 'idle', level: 0, target: 0, env: null, envT0: 0, envDt: 0.04, t0: performance.now()};
@@ -191,7 +190,7 @@ addEventListener('resize', size); size();
 
 function setState(s) {
   live.state = s;
-  $('#live').className = 'live ' + s;
+  $('#live').className = 'stage ' + s + (talk.turns.length ? ' has-talk' : '');
   $('#state').textContent = {idle: 'Idle', listen: 'Listening', think: 'Thinking', speak: 'Speaking'}[s] || s;
 }
 
@@ -204,8 +203,8 @@ function draw(now) {
   const W = canvas.width, H = canvas.height, t = (now - live.t0) / 1000;
   // how loud right now: your mic while listening, Batsy's own sentence while speaking
   if (live.state === 'speak' && live.env) {
-    const i = Math.max(0, Math.floor(((now - live.envT0) / 1000) / live.envDt));  // (a frame can be stamped a hair
-    live.target = i < live.env.length ? live.env[i] : 0.05;                           //  before the sentence arrived)
+    const i = Math.max(0, Math.floor(((now - live.envT0) / 1000) / live.envDt));
+    live.target = i < live.env.length ? live.env[i] : 0.05;
   } else if (live.state === 'think') live.target = 0.18 + 0.08 * Math.sin(t * 2.2);
   else if (live.state !== 'listen') live.target = 0.06;
   if (!Number.isFinite(live.target)) live.target = 0.06;
@@ -213,7 +212,7 @@ function draw(now) {
   if (!Number.isFinite(live.level)) live.level = 0.06;  // one bad value must never freeze the wave
   ctx.clearRect(0, 0, W, H);
   const colour = live.state === 'listen' ? [56, 225, 255] : live.state === 'idle' ? [141, 149, 165] : [255, 194, 14];
-  const mid = H * 0.46, amp = H * 0.34 * Math.max(0.04, live.level);
+  const mid = H * 0.5, amp = H * 0.4 * Math.max(0.04, live.level);
   for (let k = 0; k < 4; k++) {  // a few layered waves: the front one bright, the ones behind softer
     const freq = 1.3 + k * 0.55, speed = (live.state === 'think' ? 0.9 : 1.6) + k * 0.4, phase = k * 1.7;
     ctx.beginPath();
@@ -235,40 +234,36 @@ requestAnimationFrame(draw);
 
 // --- commands from Batsy ------------------------------------------------------------------------------------------
 const handlers = {
-  appear() { body.classList.add('on'); size(); },
+  appear() { body.classList.add('on'); size(); drawRot(false); },
   away() { body.classList.remove('on'); },
   data(m) { render(m); },
-  state(m) { setState(m.state || 'idle'); if (m.you) $('#you').textContent = m.you; if (m.said) $('#said').textContent = m.said; },
-  listen(m) { if (m.fresh) { $('#you').textContent = ''; $('#said').textContent = ''; } setState('listen'); },
+  state(m) {  // the window opening mid-conversation: what was just said
+    setState(m.state || 'idle');
+    if (m.you && !talk.turns.length) { const t = turn('you'); t.text = m.you; t.live = false; t.open = false; }
+    if (m.said && !talk.turns.some(t => t.who === 'batsy')) { const t = turn('batsy'); t.text = m.said; t.open = false; }
+    drawTalk();
+  },
+  listen() { const t = turn('you'); t.live = true; setState('listen'); drawTalk(); },
   level(m) { if (live.state === 'listen') live.target = Math.max(0, Math.min(1, +m.v || 0)); },
-  partial(m) { $('#you').textContent = m.text || ''; },
-  heard(m) { $('#you').textContent = m.text || ''; },
-  think() { setState('think'); },
+  partial(m) { const t = turn('you'); t.text = m.text || ''; t.live = true; drawTalk(); },
+  heard(m) { const t = turn('you'); t.text = m.text || t.text; t.live = false; t.open = false; drawTalk(); },
+  think() {
+    const t = talk.turns[talk.turns.length - 1];
+    if (t && t.who === 'you') { t.live = false; t.open = false; if (!t.text) talk.turns.pop(); }
+    setState('think'); drawTalk();
+  },
   say(m) {
-    const s = $('#said');
-    s.textContent = (live.state === 'speak' ? s.textContent + ' ' : '') + (m.text || '');
-    setState('speak');
+    const t = turn('batsy');
+    t.text = (t.text ? t.text + ' ' : '') + (m.text || '');
+    setState('speak'); drawTalk();
   },
   speakwave(m) { live.env = m.env || null; live.envDt = +m.dt || 0.04; live.envT0 = performance.now(); if (live.state !== 'speak') setState('speak'); },
   status(m) { $('#status').textContent = m.text || ''; },
   quiet() { setState('idle'); },
-  done() { setState('idle'); $('#status').textContent = ''; },
+  done() {
+    const t = talk.turns[talk.turns.length - 1];
+    if (t) { t.open = false; t.live = false; if (!t.text) talk.turns.pop(); }
+    setState('idle'); $('#status').textContent = ''; drawTalk();
+  },
 };
 window.batsy = {cmd(m) { try { (handlers[m.cmd] || (() => {}))(m); } catch (e) { console.error('cockpit ' + m.cmd + ': ' + e); } }};
-
-// --- the company (batsy/shop/): what's printing, next up, the month ------------------------------------------------
-function drawShop(s) {
-  $('#shop').hidden = !s;
-  if (!s) return;
-  const inr = n => (n < 0 ? '−' : '') + '₹' + Math.abs(Math.round(n || 0)).toLocaleString('en-IN');
-  const h = x => x < 1 ? `${Math.round(x * 60)}m` : `${Math.floor(x)}h ${String(Math.round(x % 1 * 60)).padStart(2, '0')}m`;
-  const c = s.counts || {}, m = s.month || {};
-  $('#shop .body').innerHTML = `<div class="sh-sum"><span><b>${c.quote || 0}</b>quotes</span><span><b>${(c.confirmed || 0) + (c.printing || 0)}</b>in work</span>
-      <span class="${c.ready ? 'hot' : ''}"><b>${c.ready || 0}</b>to deliver</span><span><b>${h(s.queue_hours || 0)}</b>queued</span></div>
-    ${s.printing ? `<div class="sh-now"><b>${esc(s.printing.part)}</b><small>${esc(s.printing.code)}${s.printing.customer ? ' · ' + esc(s.printing.customer) : ''}
-      · ${Math.round(s.printing.progress || 0)}%</small><div class="bar"><i style="width:${s.printing.progress || 0}%"></i></div></div>` : ''}
-    <ol>${(s.next || []).map(j => `<li><span>${esc(j.part)} <em>×${j.left}</em></span><small class="${j.status}">${j.status === 'failed' ? 'reprint' : j.status} · ${h(j.hours)}${j.due ? ' · due ' + esc(j.due) : ''}</small></li>`).join('')
-      || '<li class="empty">Nothing queued</li>'}</ol>
-    <div class="sh-money">30 days: <b>${inr(m.revenue)}</b> in · <b class="${(m.profit || 0) < 0 ? 'bad' : ''}">${inr(m.profit)}</b> profit${m.failure_loss ? ` · <b class="bad">${inr(m.failure_loss)}</b> lost (${m.failed_runs}/${m.runs})` : ''}${m.owed ? ` · ${inr(m.owed)} owed` : ''}</div>`;
-}
-
