@@ -51,11 +51,17 @@ def _printer(app) -> list[str]:
     try:
         from batsy.config import DATA_DIR
 
+        # one printer, one print at a time: every print before the latest is over, and the latest is as the status
+        # says ("Ratchet Bridge started ten hours ago, so it's likely finished", when the clamps after it had finished)
+        st = json.loads((DATA_DIR / "print_status.json").read_text()) if (DATA_DIR / "print_status.json").exists() else {}
+        if st.get("state") in ("done", "failed", "cancelled") and not (s.get("printing") or s.get("paused")):
+            word = {"done": "finished", "failed": "failed", "cancelled": "was stopped"}[st["state"]]
+            out.append(f"Last print: {(st.get('job') or '').split(' · ')[0]} {word} "
+                       f"{_ago(st.get('finished') or st.get('t') or time.time())}.")
         h = json.loads((DATA_DIR / "prints" / "history.json").read_text())[-3:]
-        done = json.loads((DATA_DIR / "prints" / "finished.json").read_text()) if (DATA_DIR / "prints" / "finished.json").exists() else []
-        out.append("Recent prints: " + "; ".join(f"{x['job'].split(' · ')[0]} started {_ago(x['t'])}"
-                                                + (" (finished)" if x['job'].split(' · ')[0] in done else "")
-                                                for x in reversed(h)) + ".")
+        older = [x for x in reversed(h) if x["job"].split(" · ")[0] != (st.get("job") or "").split(" · ")[0]]
+        if older:
+            out.append("Before that (all over): " + "; ".join(f"{x['job'].split(' · ')[0]} {_ago(x['t'])}" for x in older) + ".")
     except (OSError, ValueError, KeyError):
         pass
     last = getattr(app, "slice_last", None) or {}
@@ -107,7 +113,11 @@ def _deadlines() -> list[str]:
             continue
         s = tracker.status(t)
         if s.get("round"):
-            out.append(f"{t['name']}: {s['round']['what']} {s['round']['when']}"
+            from batsy import mail
+
+            days = (s.get("left_s") or 0) // 86400
+            when = f"{mail._when(s['round']['when'])}, " + (f"in {days} days" if days >= 2 else "less than two days away")
+            out.append(f"{t['name']}: {s['round']['what']} {when}"
                        + (f"; ends {s['end']['when'][:10]}" if s.get("end") and s["end"] != s["round"] else "")
                        + (f"; done: {', '.join(t['did'])}" if t.get("did") else "") + ".")
     return out

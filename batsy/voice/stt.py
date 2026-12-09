@@ -139,6 +139,10 @@ class Transcriber:
             rec = KaldiRecognizer(self.vosk_model, 16000)
             rec.AcceptWaveform(audio.tobytes())
             text = json.loads(rec.FinalResult()).get("text", "")
+        if not text and self.engine == "parakeet" and _has_speech(audio):
+            text = self._vosk(audio)  # Parakeet sometimes gives nothing over music ("I'm leaving for gym", a sleepy
+            if text:                  # "nope"): the small recogniser still catches it
+                log.info("parakeet heard nothing; vosk: %r", text)
         if not quiet:  # (wake-word checks stay raw)
             text = self._by_topic(audio, text)
             from batsy import context_words
@@ -147,6 +151,19 @@ class Transcriber:
             log.info("heard: %s%s", text, f"  ->  {fixed}" if fixed != text else "")
             text = fixed
         return text
+
+    def _vosk(self, audio: np.ndarray) -> str:
+        from vosk import KaldiRecognizer, Model
+
+        if getattr(self, "_vosk_backup", None) is None:
+            from batsy.config import MODELS_DIR
+
+            self._vosk_backup = Model(str(MODELS_DIR / "vosk-model-small-en-us-0.15"))
+        rec = KaldiRecognizer(self._vosk_backup, 16000)
+        rec.AcceptWaveform(audio.tobytes())
+        text = json.loads(rec.FinalResult()).get("text", "").strip()
+        text = re.sub(r"^(?:the |a |uh |um )+", "", text)  # (it pads with "the" at the start)
+        return "" if text in ("the", "a", "uh", "um", "i") else text
 
     def _by_topic(self, audio: np.ndarray, text: str) -> str:
         """Music or a command (voice/topics.py): decode again, biased to that topic's words that sound closest to
@@ -185,6 +202,16 @@ class Transcriber:
         if text != first:
             log.info("heard (%s): %s  ->  %s", kind, first, text)
         return text
+
+
+def _has_speech(audio: np.ndarray) -> bool:
+    """Something loud enough to be you talking (not just the room): a few tenths of a second well above it."""
+    a = audio.astype(np.float32)
+    n = len(a) // 1600
+    if n < 3:
+        return False
+    rms = np.sqrt((a[:n * 1600].reshape(n, 1600) ** 2).mean(1))
+    return int((rms > 2000).sum()) >= 3  # (the room and music across it stay under ~1,400)
 
 
 class LiveTranscript:

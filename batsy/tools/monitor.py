@@ -56,7 +56,7 @@ def _loop(ctx) -> None:
                 message = item["message"]
                 if late > 300 and item.get("what"):  # the laptop was asleep or off when it was due
                     message += time.strftime(" It was due at %-I:%M %p.", time.localtime(item["next_run"]))
-                ctx.announce(message)
+                ctx.announce(message, kind="reminder", force=True)  # (he asked for it: it rings even if he's out of the camera's view)
                 try:
                     from batsy import vault_capture
 
@@ -80,7 +80,8 @@ def _loop(ctx) -> None:
             except subprocess.TimeoutExpired:
                 continue
             if fired:
-                ctx.announce(f"{item['message']} {out[:200]}".strip() if item.get("speak_output") else item["message"])
+                ctx.announce(f"{item['message']} {out[:200]}".strip() if item.get("speak_output") else item["message"],
+                             kind="reminder", force=True)
                 if not item.get("repeat"):
                     with _lock:
                         _items.pop(mid, None)
@@ -102,7 +103,7 @@ class _Health:
             self.active.add(key)
             if time.time() - self.said_at.get(key, 0) > self.REPEAT_S:
                 self.said_at[key] = time.time()
-                self.ctx.announce(message)
+                self.ctx.announce(message, kind="alert")
         elif (not condition) if cleared is None else cleared:
             self.active.discard(key)
 

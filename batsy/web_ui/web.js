@@ -241,41 +241,99 @@ $('#printer').addEventListener('click', async e => {
   } catch (x) { toast(x.message); }
 });
 
-// --- company (yours): this month, the queue, quotes, losses, the orders ---------------------------------------------
+// --- company (yours): the money in one look, the orders by where they are, one order as a clean sheet ----------------
 const inr = n => (n < 0 ? '−₹' : '₹') + Math.abs(Math.round(n || 0)).toLocaleString('en-IN');
-let orderOpen = null;
+let orderOpen = null, showCancelled = false;
+const STAGES = [['To price', ['quote']], ['Confirmed', ['confirmed']], ['Printing', ['printing']], ['Ready to hand over', ['ready']],
+  ['Delivered', ['delivered']]];
+const priceOf = x => x.price_override ?? x.charge ?? x.price;
 loaders.company = async () => {
   await ensureToken().catch(() => {});
-  const o = await api('/api/shop/overview').catch(e => (toast(e.message), null));
+  const [o, r] = await Promise.all([api('/api/shop/overview').catch(e => (toast(e.message), null)),
+    api('/api/shop/orders?limit=100').catch(() => ({orders: []}))]);
   if (!o) return;
   const m = o.month || {};
-  $('#co-stats').innerHTML = [['Revenue', inr(m.revenue)], ['Profit', inr(m.profit), m.profit < 0 ? 'bad' : 'good'], ['Lost to failures', inr(m.failure_loss), m.failure_loss ? 'bad' : ''],
-    ['Owed to you', inr(m.owed)], ['Delivered', m.orders_delivered || 0], ['Print hours', (m.print_hours || 0).toFixed?.(1) ?? m.print_hours],
-    ['Filament used', Math.round(m.grams_used || 0) + ' g'], ['Failure rate', Math.round((m.failure_rate || 0) * 100) + '%']]
-    .map(([k, v, c]) => `<div class="stat ${c || ''}"><span>${k}</span><b>${v}</b></div>`).join('') + '<p class="dim small" style="grid-column:1/-1;margin:0">Last 30 days</p>';
-  $('#co-queue').innerHTML = (o.queue || []).map(q => `<li><span>${esc(q.title || q.code || 'Job')}</span><b>${esc(q.status || '')}</b></li>`).join('') || '<li class="dim">Nothing queued.</li>';
-  $('#co-quotes').innerHTML = (o.quotes || []).map(q => `<li><span>${esc(q.title)} <span class="dim small">${esc(q.code)}</span></span><b>${q.override ? inr(q.override) : inr(q.price) + ' <em class="dim">suggested</em>'}</b></li>`).join('') || '<li class="dim">No quotes waiting.</li>';
-  $('#co-losses').innerHTML = (o.losses || []).map(l => `<li><span>${esc(l.title)} <span class="dim small">${l.outcome === 'cancelled' ? 'stopped' : 'failed'} · ${Math.round(l.grams || 0)} g</span></span><b class="bad">−${inr(l.loss)}</b></li>`).join('') || '<li class="dim">No losses.</li>';
-  const r = await api('/api/shop/orders?limit=100').catch(() => ({orders: []}));
-  $('#co-orders').innerHTML = (r.orders || []).map(x => `<li data-order="${x.id}" class="${x.id === orderOpen ? 'on' : ''}"><div class="grow">
-      <div class="title">${esc(x.title || x.code)}</div><div class="dim small">${esc(x.code || '')}${x.customer_name ? ' · ' + esc(x.customer_name) : ''}${x.due ? ' · due ' + esc(x.due) : ''}</div></div>
-      <span class="tag">${esc(x.status || '')}</span></li>`).join('') || '<li class="dim">No orders yet.</li>';
+  $('#co-profit').textContent = inr(m.profit); $('#co-profit').className = m.profit < 0 ? 'bad' : 'good';
+  $('#co-sub').innerHTML = [['Revenue', inr(m.revenue)], ['Owed to you', inr(m.owed)],
+    ...(m.failure_loss ? [['Lost to failures', inr(-m.failure_loss), 'bad']] : [])]
+    .map(([k, v, c]) => `<div><span>${k}</span><b class="${c || ''}">${v}</b></div>`).join('');
+  $('#co-line').textContent = [`${(+m.print_hours || 0).toFixed(1)} h printing`, `${Math.round(m.grams_used || 0)} g filament`,
+    `${m.orders_delivered || 0} delivered`, m.failed_runs ? `${m.failed_runs} failed or stopped print${m.failed_runs > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ');
+  const all = r.orders || [], cancelled = all.filter(x => x.status === 'cancelled');
+  const card = x => `<li data-order="${x.id}" class="${x.id === orderOpen ? 'on' : ''}">
+      <div class="t">${esc(x.title || x.code)}</div>
+      <div class="row between"><span class="dim small">${esc(x.customer?.name || '')}${x.customer?.name ? ' · ' : ''}${esc(x.code)}</span>
+      <b class="${x.price_override == null && x.status === 'quote' ? 'dim' : ''}">${priceOf(x) ? inr(priceOf(x)) : '—'}</b></div></li>`;
+  const cols = STAGES.map(([name, st]) => [name, all.filter(x => st.includes(x.status))]).filter(([n, xs]) => xs.length || n === 'To price');
+  $('#co-board').innerHTML = cols.map(([name, xs]) => `<section class="co-col"><h3>${name} <span class="dim">${xs.length || ''}</span></h3>
+    <ul>${xs.map(card).join('') || '<li class="empty dim small">Nothing here.</li>'}</ul></section>`).join('')
+    + (showCancelled && cancelled.length ? `<section class="co-col muted"><h3>Cancelled <span class="dim">${cancelled.length}</span></h3><ul>${cancelled.map(card).join('')}</ul></section>` : '');
+  $('#co-cancelled').hidden = !cancelled.length;
+  $('#co-cancelled').textContent = showCancelled ? 'Hide cancelled' : `Show ${cancelled.length} cancelled`;
   if (orderOpen) openOrder(orderOpen);
 };
-$('#co-orders').addEventListener('click', e => { const li = e.target.closest('[data-order]'); if (li) { orderOpen = +li.dataset.order; loaders.company(); } });
+$('#co-cancelled').addEventListener('click', () => { showCancelled = !showCancelled; loaders.company(); });
+$('#co-board').addEventListener('click', e => { const li = e.target.closest('[data-order]'); if (li) { orderOpen = +li.dataset.order; openOrder(orderOpen); } });
+const closeOrder = () => { orderOpen = null; $('#co-sheet').hidden = true; document.querySelectorAll('#co-board li.on').forEach(l => l.classList.remove('on')); };
+$('#co-sheet').addEventListener('click', async e => {
+  if (e.target.id === 'co-sheet' || e.target.closest('.x')) return closeOrder();
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const id = orderOpen, act = b.dataset.act;
+  try {
+    if (act === 'price') {
+      const v = prompt('Price for this order (₹)'); if (!v) return;
+      await api('/api/shop/order', {id, action: 'edit', price_override: +v.replace(/[^\d.]/g, '')});
+    } else if (act === 'rename') {
+      const v = prompt('Name this order', $('#co-order h1').textContent); if (!v) return;
+      await api('/api/shop/order', {id, action: 'edit', title: v});
+    } else if (act === 'pay') {
+      const v = prompt('How much did they pay (₹)?', b.dataset.left || ''); if (!v) return;
+      await api('/api/shop/order', {id, action: 'pay', amount: +v.replace(/[^\d.]/g, '')});
+    } else if (act === 'ready') {
+      await api('/api/shop/order', {id, action: 'edit', status: 'ready'});
+    } else if (act === 'cancel' && !confirm('Cancel this order?')) return;
+    else await api('/api/shop/order', {id, action: act});
+    toast('Saved.'); loaders.company();
+  } catch (x) { toast(x.message); }
+});
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#co-sheet').hidden) closeOrder(); });
 async function openOrder(id) {
   const o = await api('/api/shop/order?id=' + id).catch(() => null);
   const el = $('#co-order');
-  if (!o || o.error) { el.innerHTML = '<p class="empty dim">Not found.</p>'; return; }
-  const skip = new Set(['id', 'parts', 'runs', 'events', 'customer', 'lines']);
-  const fields = Object.entries(o).filter(([k, v]) => !skip.has(k) && v != null && v !== '' && typeof v !== 'object');
-  const list = (name, rows, fmt) => rows && rows.length ? `<h2 style="margin-top:16px">${name}</h2><ul class="lines">${rows.map(fmt).join('')}</ul>` : '';
-  el.innerHTML = `<div class="card"><div class="r-head"><h1>${esc(o.title || o.code)}</h1><span class="tag">${esc(o.status || '')}</span></div>
-    <dl class="kv">${fields.map(([k, v]) => `<dt>${esc(k.replace(/_/g, ' '))}</dt><dd>${esc(/price|cost|loss|paid|override|discount/.test(k) && typeof v === 'number' ? inr(v)
-      : /(^t$|_at$|^created|^updated)/.test(k) && typeof v === 'number' && v > 1e9 ? new Date(v * 1000).toLocaleString() : v)}</dd>`).join('')}</dl>
-    ${list('Parts', o.parts, x => `<li><span>${esc(x.name || x.file || 'part')}</span><b>${x.grams ? Math.round(x.grams) + ' g' : ''} ${x.hours ? x.hours.toFixed(1) + ' h' : ''}</b></li>`)}
-    ${list('Print runs', o.runs, x => `<li><span>${esc(x.outcome)} · ${Math.round(x.progress || 0)}%</span><b>${x.loss ? '−' + inr(x.loss) : inr(x.cost)}</b></li>`)}
-    ${list('History', o.events, x => `<li><span>${esc(x.text || x.what || '')}</span><b>${x.t ? ago(x.t) : ''}</b></li>`)}</div>`;
+  $('#co-sheet').hidden = false;
+  document.querySelectorAll('#co-board li').forEach(l => l.classList.toggle('on', +l.dataset.order === id));
+  if (!o || o.error) { el.innerHTML = '<p class="dim">Not found.</p>'; return; }
+  const q = o.quote || {}, price = priceOf(o), suggested = o.price_override == null;
+  const printed = ['ready', 'delivered'].includes(o.status), spent = printed ? (o.spent || 0) - (o.lost || 0) : 0,
+    cost = spent || q.manufacturing || 0, left = Math.max(0, (price || 0) - (o.paid || 0));
+  const lines = q.lines || o.parts.map(p => ({name: p.name, qty: p.qty}));
+  const sizes = Object.fromEntries(o.parts.map(p => [p.name, p.estimate?.size_mm]));
+  const runs = (o.runs || []).length ? o.runs : [];
+  const when = t => t ? new Date(t * 1000).toLocaleDateString([], {day: 'numeric', month: 'short'}) : '';
+  const STATUS = {quote: 'To price', confirmed: 'Confirmed', printing: 'Printing', ready: 'Ready', delivered: 'Delivered', cancelled: 'Cancelled'};
+  el.innerHTML = `<header><div><h1>${esc(o.title || o.code)}</h1>
+      <p class="dim small">${esc(o.customer?.name || 'No customer')} · ${esc(o.code)} · ${when(o.created)}</p></div>
+      <button class="x" aria-label="Close">×</button></header>
+    <span class="tag st-${o.status}">${STATUS[o.status] || esc(o.status)}</span>
+    <div class="co-money">
+      <div><span>${suggested ? 'Suggested price' : 'Price'}</span><b>${price ? inr(price) : '—'}</b></div>
+      <div><span>${spent ? 'Print cost' : 'Est. cost'}</span><b>${inr(cost)}</b></div>
+      <div><span>Profit</span><b class="${(price || 0) - cost < 0 ? 'bad' : 'good'}">${price ? inr(price - cost) : '—'}</b></div>
+      ${o.paid ? `<div><span>Paid</span><b>${inr(o.paid)}</b></div>` : ''}
+    </div>
+    <h2>Parts</h2><ul class="co-parts">${lines.map(l => `<li><b>${l.qty || 1}×</b><span>${esc(l.name)}</span>
+      <em class="dim small">${sizes[l.name] ? sizes[l.name].map(v => +v.toFixed(1)).join(' × ') + ' mm' : ''}</em>
+      <em class="dim small">${l.grams ? Math.round(l.grams) + ' g · ' + l.hours.toFixed(1) + ' h' : ''}</em></li>`).join('')}</ul>
+    ${o.lost ? `<p class="bad small">Lost ${inr(o.lost)} to failed prints.</p>` : ''}
+    <div class="co-acts">
+      ${['quote', 'confirmed'].includes(o.status) || suggested ? `<button class="primary" data-act="price">${suggested ? 'Set price' : 'Change price'}</button>` : ''}
+      ${['quote', 'confirmed', 'printing'].includes(o.status) ? '<button data-act="ready">Printed</button>' : ''}
+      ${o.status === 'ready' ? '<button class="primary" data-act="deliver">Delivered</button>' : ''}
+      ${left && ['ready', 'delivered'].includes(o.status) ? `<button data-act="pay" data-left="${left}">Got paid</button>` : ''}
+      <button data-act="rename">Rename</button>
+      ${o.status !== 'cancelled' && o.status !== 'delivered' ? '<button class="danger" data-act="cancel">Cancel</button>' : ''}
+    </div>
+    ${o.notes && !/^Plate:/.test(o.notes) ? `<p class="dim small co-notes">${esc(o.notes)}</p>` : ''}`;
 }
 
 // --- orders (yours): parcels on their way ----------------------------------------------------------------------------
@@ -475,8 +533,10 @@ async function enablePush() {
 }
 
 // --- files ----------------------------------------------------------------------------------------------------
-loaders.files = async () => {
+loaders.files = async (arg) => {
   const r = await api('/api/web/files').catch(() => ({files: []}));
+  const only = (arg || '').split(',').filter(Boolean);  // "#files/12,13,14": the files Batsy just opened for you
+  if (only.length) r.files = r.files.filter(f => only.includes(String(f.id)));
   $('#files-note').textContent = me?.owner ? 'Everything people have sent you. Click one to preview it.' : 'Files you’ve sent to Batsy.';
   const ICON = {model: '🧊', pdf: '📄', text: '📝', image: '🖼', other: '📦'};
   $('#file-list').innerHTML = r.files.map(f => `<li data-file="${f.id}" data-show="${f.show}" data-name="${esc(f.name)}" class="${f.missing ? '' : 'previewable'}">
@@ -487,6 +547,8 @@ loaders.files = async () => {
     <div class="dim small">${ago(f.t)} · ${bytes(f.size)}${me?.owner && f.sender ? ' · from ' + esc(f.sender) : ''}${f.missing ? ' · moved' : ''}</div></div>
     ${f.missing ? '' : `<a class="btn" href="/api/web/files/raw?id=${f.id}" download>Download</a>`}</li>`).join('')
     || '<li class="dim">No files yet.</li>';
+  if (only.length) $('#file-list').insertAdjacentHTML('beforeend', '<li class="dim"><a href="#files">Show all files</a></li>');
+  if (only.length === 1) $('#file-list li.previewable')?.click();
 };
 // click a file: a big preview (a photo, a PDF, the 3D model to spin around, or the text)
 $('#file-list').addEventListener('click', e => {

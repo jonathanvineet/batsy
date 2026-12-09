@@ -47,6 +47,14 @@ fill="currentColor" stroke="none">
     <article class="card rot" id="c-rot"><header><h3></h3><div class="dots"></div></header><div class="body"></div></article>
   </footer>
 </main>
+<!-- night mode (good night): only the time, big, and the printer if it's running -->
+<section class="nightview" id="nightview"><time id="n-hm">--:--</time>
+  <div class="nbar" id="n-print" hidden><i></i><span></span></div></section>
+<!-- after a phone call: what happened, big, and the conversation (tap to close) -->
+<section class="callview" id="callview" hidden><header><h2></h2><span>tap to close</span></header>
+  <p class="cv-sum"></p><ol class="cv-talk"></ol></section>
+<!-- "open what Rehaan sent": his files, big, on the cockpit (tap to close) -->
+<section class="filesview" id="filesview" hidden><header><h2></h2><span>tap to close</span></header><div class="fv-grid"></div></section>
 <script type="module" src="cockpit.js"></script>
 </body>
 </html>

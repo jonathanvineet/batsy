@@ -68,6 +68,7 @@ class Speaker:
         self._lock = threading.Lock()  # stop() and starting the next sentence never interleave
         self.hushed_until = 0.0  # the kill switch: nothing is spoken until then (or until you ask something new)
         self.muted_until = 0.0   # "mute yourself": no voice at all until then (inf = until "unmute yourself")
+        self.gate = None         # text -> may it be said now (set by the app: not while he's away and didn't ask)
         self.volume = 1.0        # "speak quieter": Batsy's own voice, not the laptop's volume
         self.on_idle = None  # called when the last queued sentence has finished playing (or speech was stopped)
         self.on_play = None  # called with (loudness every 40 ms, 0.04) as each sentence starts: the cockpit's wave
@@ -100,9 +101,12 @@ class Speaker:
         log.info("TTS engine: %s", self.engine)
 
     # --- public API -------------------------------------------------------
-    def say(self, text: str) -> None:
+    def say(self, text: str, force: bool = False) -> None:
         if time.time() < self.hushed_until:  # killed: whatever is still finishing up stays silent
             log.info("hushed: %s", text)
+            return
+        if not force and self.gate is not None and not self.gate(text):  # away: not unless it sees him (app._may_speak)
+            log.info("away, kept quiet: %s", text[:100])
             return
         if time.time() < self.muted_until:  # muted: the answer is still shown on screen and the phone
             log.info("muted: %s", text)

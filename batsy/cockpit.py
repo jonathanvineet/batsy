@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 log = logging.getLogger("batsy.cockpit")
 
@@ -58,8 +59,32 @@ class Cockpit:
             except (BrokenPipeError, OSError):
                 self.proc = None
 
-    def open(self) -> None:
-        if self.visible or not self._allowed():
+    def good_night(self) -> None:
+        """Good night: the cockpit goes to night mode (black, a dim clock) and stays up over the desktop. Closing it
+        showed the windows behind with the overlay floating on top. It ends when you touch the laptop, when the camera
+        sees you come back after being away, or at 7 in the morning (end_night)."""
+        import datetime as dt
+
+        now = dt.datetime.now()
+        morning = now.replace(hour=7, minute=0, second=0, microsecond=0)
+        if morning <= now:
+            morning += dt.timedelta(days=1)
+        self.night = True
+        self.asleep_until = morning.timestamp()
+        if not self.visible:
+            self.open(force=True)
+        self.send("night", on=True)
+        log.info("cockpit: night mode until %s", morning.strftime("%a %H:%M"))
+
+    def end_night(self, why: str) -> None:
+        if not getattr(self, "night", False):
+            return
+        self.night, self.asleep_until = False, 0
+        self.send("night", on=False)
+        log.info("cockpit: night mode over (%s)", why)
+
+    def open(self, force: bool = False) -> None:
+        if self.visible or not (force or self._allowed()):
             return
         try:  # you've stepped away: whatever the overlay was showing makes way for the cockpit
             self.app.overlay.hide()
@@ -68,10 +93,41 @@ class Cockpit:
         self.send("data", **payload(self.app))  # the picture first, then the window: no blank frame
         live = dict(getattr(self.app.overlay, "live", {}) or {})
         self.send("state", state=live.get("state", "idle"), you=live.get("you", ""), said=live.get("said", ""))
+        self.send("night", on=bool(getattr(self, "night", False)))
         self.send("show")
         self.visible = True
         self.wake.set()
         log.info("cockpit open")
+
+    def show_files(self, paths: list, title: str = "") -> None:
+        """Files you asked to open, as big previews on the cockpit (not the overlay): a picture of each (3D models
+        rendered), its name and, for a model, its size in mm. Tap to close."""
+        import base64
+
+        from batsy import file_preview
+
+        items = []
+        for p in paths:
+            p = Path(p)
+            item = {"name": p.stem.replace("_", " "), "kind": file_preview.kind(p)}
+            try:
+                t = file_preview.thumb(p)
+                if t:
+                    item["thumb"] = "data:image/png;base64," + base64.b64encode(t.read_bytes()).decode()
+                if item["kind"] == "model" and p.suffix.lower() == ".stl":
+                    import trimesh
+
+                    item["size"] = " × ".join(f"{x:g}" for x in trimesh.load(p, force="mesh").extents.round(1)) + " mm"
+            except Exception as e:
+                log.warning("cockpit preview of %s: %s", p.name, e)
+            items.append(item)
+        self.open(force=True)
+        self.send("files", title=title, items=items)
+
+    def show_call(self, title: str, summary: str, said: list) -> None:
+        """After a phone call: what happened, big, with the conversation under it. Tap to close."""
+        self.open(force=True)
+        self.send("call", title=title, summary=summary, said=[list(x) for x in said])
 
     def close(self) -> None:
         if not self.visible:
@@ -115,11 +171,14 @@ class Cockpit:
 
         while True:
             ms = idle.idle_ms()
+            if getattr(self, "night", False) and time.time() >= self.asleep_until:
+                self.end_night("morning")  # 7 am: the normal cockpit (the camera's welcome doubles as good morning)
             if ms is not None:
-                if ms >= self.after_ms:
-                    self.open()
-                elif ms < 1000:
+                if ms < 1000:
+                    self.end_night("you touched the laptop")
                     self.close()
+                elif ms >= self.after_ms or getattr(self, "night", False):
+                    self.open(force=getattr(self, "night", False))
             time.sleep(0.25 if self.visible else 1.0)
 
     # --- what: the whole picture, refreshed while it's open ----------------------------------------------------------
@@ -200,6 +259,12 @@ def payload(app) -> dict:
            "filament": base.get("filament"),  # the spools on the printer card (filament.py)
            "jobs": [a for a in snap["agents"] if a.get("kind") != "monitor"], "asks": snap.get("asks", []),
            "done": snap.get("done", [])[:4], "devices": app.cockpit.devices() if getattr(app, "cockpit", None) else []}
+    try:
+        from batsy import presence
+
+        out["private"] = presence.private()
+    except Exception:
+        pass
     try:
         from batsy import research
 

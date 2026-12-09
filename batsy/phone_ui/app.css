@@ -39,12 +39,15 @@ input { font: inherit; color: inherit; }
 .i.f { fill: currentColor; stroke: none; }
 
 /* --- views: swipe sideways ----------------------------------------------------------------------------- */
-#views { position: fixed; inset: 0; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory;
+/* the whole screen, under the home bar too: iOS (standalone, after rotating) left "inset: 0" a strip short, a black
+   band at the bottom; the large viewport height is the real screen */
+html { height: 100vh; height: 100lvh; }
+#views { position: fixed; top: 0; left: 0; right: 0; height: 100vh; height: 100lvh; display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory;
   scrollbar-width: none; }
 #views::-webkit-scrollbar, .stack::-webkit-scrollbar { display: none; }
 .view { flex: 0 0 100%; height: 100%; scroll-snap-align: start; scroll-snap-stop: always; position: relative; overflow: hidden;
   padding: max(var(--gap), env(safe-area-inset-top)) max(var(--gap), env(safe-area-inset-right))
-           max(var(--gap), env(safe-area-inset-bottom)) max(var(--gap), env(safe-area-inset-left)); }
+           max(var(--gap), calc(env(safe-area-inset-bottom) * .5)) max(var(--gap), env(safe-area-inset-left)); }
 #dots { position: fixed; left: 50%; bottom: 4px; transform: translateX(-50%); display: flex; gap: 6px; z-index: 4; }
 #dots i { width: 5px; height: 5px; border-radius: 50%; background: #3a3f49; transition: background 200ms; }
 #dots i.on { background: var(--muted); }

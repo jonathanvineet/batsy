@@ -127,3 +127,49 @@ body.on #cockpit { opacity: 1; transform: none; }
 .rg circle { fill: none; stroke-width: 6; stroke-linecap: round; }
 .rg .bg { stroke: var(--line); } .rg .fg { stroke: var(--signal); }
 .ok { color: var(--good); } .fail { color: var(--bad); }
+
+/* --- night mode (good night): the whole screen is the clock, and the printer if it's running --- */
+.nightview { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center;
+  background: #000; gap: 22px; }
+.nightview time { font: 700 34vh/1 var(--display); letter-spacing: .02em; color: #3a3a3a; }
+/* the print, as one thin glowing line under the clock */
+.nbar { position: relative; width: 44vw; height: 4px; border-radius: 2px; background: #141414; overflow: visible; }
+.nbar i { position: absolute; inset: 0 auto 0 0; border-radius: 2px; background: linear-gradient(90deg, #4a3600, #b38600);
+  box-shadow: 0 0 14px rgba(255, 194, 14, .35); transition: width 2s ease; }
+.nbar i::after { content: ""; position: absolute; right: -3px; top: -3px; width: 10px; height: 10px; border-radius: 50%;
+  background: #d9a200; box-shadow: 0 0 12px 2px rgba(255, 194, 14, .5); animation: pulse 2.4s ease-in-out infinite; }
+.nbar span { position: absolute; left: calc(100% + 18px); top: 50%; transform: translateY(-50%); font: 600 2.4vh var(--display);
+  letter-spacing: .1em; color: #5a4a10; white-space: nowrap; }
+.nbar.paused i { background: #3a3a3a; box-shadow: none; } .nbar.paused i::after { animation: none; background: #555; }
+body.night.on .nightview { display: flex; }
+body.night #cockpit { opacity: 0 !important; }
+
+/* files you asked to open: a calm grid of big previews over the cockpit */
+.filesview { position: fixed; inset: 0; z-index: 20; background: rgba(6, 7, 10, .96); display: flex; flex-direction: column;
+  padding: 5vh 5vw; gap: 3vh; animation: fadein .3s ease; }
+.filesview[hidden] { display: none; }
+.filesview header { display: flex; align-items: baseline; justify-content: space-between; }
+.filesview h2 { margin: 0; font: 700 4.4vh var(--display); letter-spacing: .03em; color: #eee; }
+.filesview header span { font-size: 1.8vh; color: #666; letter-spacing: .08em; text-transform: uppercase; }
+.fv-grid { flex: 1; display: grid; gap: 2.4vw; grid-template-columns: repeat(auto-fit, minmax(22vw, 1fr)); align-content: center; }
+.fv-grid figure { margin: 0; display: flex; flex-direction: column; gap: 1.6vh; align-items: center; }
+.fv-grid .pic { width: 100%; aspect-ratio: 1; border-radius: 18px; background: #101218; display: grid; place-items: center;
+  overflow: hidden; border: 1px solid #1d2028; }
+.fv-grid .pic img { width: 100%; height: 100%; object-fit: contain; }
+.fv-grid .pic span { font-size: 12vh; opacity: .5; }
+.fv-grid figcaption { font: 600 2.6vh var(--display); color: #ddd; text-align: center; }
+.fv-grid figcaption small { display: block; font: 400 1.7vh system-ui, sans-serif; color: #777; margin-top: .4vh; }
+@keyframes fadein { from { opacity: 0; } }
+
+/* after a phone call: the summary big, the conversation under it */
+.callview { position: fixed; inset: 0; z-index: 21; background: rgba(6, 7, 10, .97); display: flex; flex-direction: column;
+  padding: 6vh 8vw; gap: 3vh; animation: fadein .3s ease; overflow: hidden; }
+.callview[hidden] { display: none; }
+.callview header { display: flex; align-items: baseline; justify-content: space-between; }
+.callview h2 { margin: 0; font: 700 4.4vh var(--display); letter-spacing: .03em; color: #ffc20e; }
+.callview header span { font-size: 1.8vh; color: #666; letter-spacing: .08em; text-transform: uppercase; }
+.cv-sum { margin: 0; font: 600 4vh/1.35 var(--display); color: #eee; max-width: 60ch; }
+.cv-talk { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1.2vh; overflow: hidden;
+  font: 400 2.2vh/1.4 system-ui, sans-serif; color: #9aa0ab; }
+.cv-talk li b { color: #ccc; font-weight: 600; margin-right: .6em; }
+.cv-talk li.batsy b { color: #ffc20e; }

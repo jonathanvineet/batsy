@@ -280,6 +280,11 @@ class Spotify:
         return ""
 
     def resume(self) -> str:
+        dev = self.device()
+        if not dev.get("is_active"):  # the music is on another device (the MacBook): moved here and started in one go
+            self._req("PUT", "/me/player", body={"device_ids": [dev["id"]], "play": True})  # (a plain play was refused)
+            self._devs = (0.0, [])
+            return ""
         try:
             self._req("PUT", "/me/player/play", self._dev_params())
         except SpotifyError as e:
@@ -291,6 +296,16 @@ class Spotify:
                 artists = ", ".join(a["name"] for a in item.get("artists", [])[:2])
                 return f"It's already playing{': ' + item['name'] if item.get('name') else ''}" + \
                     (f" by {artists}." if artists else ".")
+            last = ((self._req("GET", "/me/player/recently-played", {"limit": 1}) or {}).get("items") or [{}])[0]
+            ctx, track = (last.get("context") or {}).get("uri"), (last.get("track") or {}).get("uri")
+            if ctx or track:  # nothing loaded here: what you last listened to, carried on
+                body = {"context_uri": ctx, "offset": {"uri": track}} if ctx and track else \
+                    ({"context_uri": ctx} if ctx else {"uris": [track]})
+                try:
+                    self._req("PUT", "/me/player/play", self._dev_params(), body=body)
+                except SpotifyError:  # (a playlist that won't take the offset: just the track)
+                    self._req("PUT", "/me/player/play", self._dev_params(), body={"uris": [track]} if track else body)
+                return ""
             raise SpotifyError("Spotify won't resume that. Pick something to play, like: play Anirudh.")
         return ""
 

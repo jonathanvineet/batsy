@@ -112,11 +112,83 @@ def _dictionary() -> set[str]:
     return _words
 
 
+EXTRA = Path.home() / ".local/share/batsy/lexicon_extra.json"
+SEED = ["Raghav", "Rehaan", "Karan", "Adlin", "Centrale Nantes", "Deepak", "Krippe"]  # (names he typed or said that no source has)
+
+
+def _company_names() -> list[str]:
+    """Customers and what's in the orders ("Adlin", "Clamp Body", "Deepak probe"), even the cancelled."""
+    from batsy.shop import db
+
+    out = [c["name"] for c in db.q("SELECT name FROM customers") if c["name"]]
+    for o in db.q("SELECT title FROM orders"):
+        t = re.sub(r"^[A-Za-z]+'s set: ", "", o["title"]).replace(" turned", "")
+        out += [re.sub(r"^\d+× ", "", p).strip() for p in t.split(",")]
+    return [x for x in out if x and len(x) >= 3]
+
+
+def _call_names() -> list[str]:
+    import json
+
+    out = []
+    for f in sorted((Path.home() / ".local/share/batsy/calls").glob("*.json"), key=lambda p: -p.stat().st_mtime)[:30]:
+        try:
+            nm = json.loads(f.read_text()).get("name")
+        except (OSError, ValueError):
+            continue
+        if nm and nm not in out:
+            out.append(nm)
+    return out
+
+
+def _contacts() -> list[str]:
+    """The phone's saved names (cached a day by phonecall.contact_names): first names and full names."""
+    from batsy import phonecall
+
+    out = []
+    for n in phonecall.contact_names():
+        toks = n.split()
+        if all(len(w) >= 3 for w in toks) and 2 <= len(toks) <= 3:
+            out.append(n)  # ("Vineet M" is not a phrase to swap a spoken "Vineet" for)
+        if len(toks[0]) >= 4 and toks[0] not in out:
+            out.append(toks[0])
+    return out[:400]
+
+
+def _learned() -> list[str]:
+    import json
+
+    try:
+        return json.loads(EXTRA.read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def learn(text: str) -> None:
+    """Names he TYPES are right by definition (the phone app, the keyboard): kept, so speech is corrected toward
+    them ("raghav's company" typed once, and "Rahab's" is Raghav from then on)."""
+    import json
+
+    plain = _dictionary()
+    have = {n.lower() for n in names()} | {n.lower() for n in _learned()}
+    new = []
+    for m in re.finditer(r"(?<![.!?]\s)(?<!^)\b([A-Z][a-z]{3,})(?:'s)?\b", text):
+        w = m.group(1)
+        if w.lower() not in plain and w.lower() not in have and w not in PLAIN:
+            new.append(w)
+    if new:
+        keep = (_learned() + new)[-200:]
+        EXTRA.write_text(json.dumps(keep))
+        _cache["t"] = 0.0
+        log.info("lexicon: learned %s", ", ".join(new))
+
+
 def names() -> list[str]:
     if time.time() - _cache["t"] < 60:
         return _cache["names"]
     out: list[str] = []
-    for part in (_tracking_names, _todo_names, _people, _models, _sites):
+    out += SEED
+    for part in (_tracking_names, _todo_names, _people, _models, _sites, _company_names, _call_names, _contacts, _learned):
         try:
             out += part()
         except Exception as e:
@@ -145,6 +217,9 @@ def correct(text: str) -> str:
 
     if not text:
         return text
+    first = {n.split()[0].lower() for n in (_company_names() + _call_names() + SEED) if n and n[0].isupper() and len(n.split()[0]) >= 4}
+    if first:  # "Claude Rehaan and tell him..." is "call Rehaan" (Claude is never a verb)
+        text = re.sub(rf"(?i)\b(?:claude|cloud|clawed|cold|cool) (?=(?:{'|'.join(map(re.escape, first))})\b)", "call ", text)
     cands = [(n, sound_key(n).replace(" ", "")) for n in names()]
     cands = [(n, k) for n, k in cands if len(k) >= 4]
     if not cands:

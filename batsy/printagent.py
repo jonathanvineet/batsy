@@ -227,7 +227,8 @@ def recall() -> dict | None:
         for k in ("gcode", "preview", "paths"):  # folder, missed them, and re-sliced on plain settings
             if r.get(k):
                 r[k] = absolute(r[k])
-        return {"model": d.get("model"), "process": d.get("process"), "overrides": d.get("overrides"),
+        return {"model": d.get("model"), "others": [absolute(x) for x in d.get("others") or []],  # (a plate of parts)
+                "process": d.get("process"), "overrides": d.get("overrides"),
                 "copies": d.get("copies"), "each_mm": d.get("each_mm"), "hours": d.get("hours"),
                 "time": r.get("time"), "grams": r.get("grams"), "gcode": r.get("gcode"), "t": d.get("t"), "result": r}
     except (OSError, ValueError):
@@ -279,3 +280,55 @@ def cli(argv: list[str]) -> None:
     except ValueError as e:
         print(json.dumps({"error": str(e)}))
         sys.exit(1)
+
+
+YOURSELF = re.compile(r"\b(?:you slice it|slice it yourself|you do it|without claude|leave claude|not claude|no claude)\b"
+                      r"|^(?:just |simply |only |um |uh |so )*(?:re)?slice (?:what|the files?|the models?|the things?|those|"
+                      r"them|everything|all(?: of)?(?: the)?(?: files| models)?|that|the one|it)? ?(?:what |that |which )?"
+                      r"(?:[a-z]+) (?:just )?"
+                      r"(?:sent|said|send|shared|gave|uploaded)(?: (?:me|you|us))?\b")
+
+
+def slice_without_claude(app, text: str, why: str = "Claude isn't available right now") -> str | None:
+    """Claude is out (its usage ran out last night and "slice the file I sent, highest quality" got silence three
+    times): Batsy's own slicer does it. The newest file you were sent, the preset your words ask for; orientation,
+    supports and brim are its usual own choices. None when there's nothing to slice."""
+    import threading
+
+    from batsy import printplan, slicer
+
+    files = printplan._received_models()
+    if not files:
+        return None
+    # whose files: a sender named in the request ("slice what Rehaan sent"), and everything they sent together
+    # (Rehaan's clamp came as 3 parts at once: all on one plate), else the newest batch
+    t = text.lower()
+    who = next((f.parent.name for f in files if re.search(rf"\b{re.escape(f.parent.name.lower())}\b", t)), None)
+    if who is None and re.search(r"\b(?:i|me) (?:just )?(?:sent|send|shared|uploaded)\b|\bmy (?:file|model)", t):
+        from batsy.local_brain import who as owner  # "the file I sent": your own folder
+
+        me = (owner(app.cfg).get("user") or "").lower()
+        who = next((f.parent.name for f in files if f.parent.name.lower() == me), None)
+    mine = [f for f in files if who is None or f.parent.name == who] or files
+    newest = mine[0].stat().st_mtime
+    batch = [f for f in mine if newest - f.stat().st_mtime < 600][:6]
+    model, others = batch[0], batch[1:]
+    presets = slicer.processes()
+    want = ("fineeee" if re.search(r"\b(?:highest|best|finest|fine|high quality|detail|smooth|perfect)\b", t) else
+            "fast" if re.search(r"\b(?:fast|quick|quickly|draft|rough)\b", t) else None)
+    process = want if want in presets else slicer.settings().get("default")
+    what = (f"{model.parent.name}'s {len(batch)} parts" if others else model.stem).replace("_", " ")
+
+    def go():
+        try:
+            r = slicer.slice_model(model, process=process, others=others)
+        except Exception as e:
+            app.announce(f"I couldn't slice {what}: {e}")
+            return
+        app.slice_last = {"model": str(model), "process": process, "overrides": {}, "result": r,
+                          **({"others": [str(o) for o in others]} if others else {})}
+        app.announce(f"{what} {'are' if others else 'is'} sliced with {process}: {r.get('time', '')}, {round(r.get('grams') or 0)} grams. "
+                     f"Say print it when you want it.")
+
+    threading.Thread(target=go, daemon=True, name="slice-no-claude").start()
+    return f"{why}: I'm slicing {what} myself with {process}{' together on one plate' if others else ''}. I'll tell you when it's done."

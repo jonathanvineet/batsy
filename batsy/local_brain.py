@@ -229,7 +229,8 @@ REFUSES = re.compile(r"\bI (?:can'?t|can’t|cannot|can not|don'?t have (?:the a
 
 # the chat brain (no tools) saying it DID something: it can't have ("keep it at 55" -> "Speaker at 55 percent." while
 # the speaker stayed at 63, copied from Batsy's real replies earlier in the talk). Handed on instead of spoken.
-CLAIMS = re.compile(r"^\W*(?:done|all set|got it[,.!]? (?:i(?:'?ve| have)|it'?s|speaker|volume|set)|ok(?:ay)?[,.!]? (?:i(?:'?ve| have)|it'?s|setting|"
+CLAIMS = re.compile(r"^\W*(?:(?:(?:got it|sure|okay|ok|alright|on it)[,.!—-]* )?i['’]?ll (?:add|put|rename|set|mark|move|slice|"
+                    r"reslice|print|log|save|send|delete|update|change|queue)\b|(?:logged|recorded|noted|delivered|logged the)\b|(?:renamed|updated|changed|marked|created|added|saved|deleted|moved|ticked|scheduled)\b|done|all set|got it[,.!]? (?:i(?:'?ve| have)|it'?s|speaker|volume|set)|ok(?:ay)?[,.!]? (?:i(?:'?ve| have)|it'?s|setting|"
                     r"turning|done)|i(?:'?ve| have) (?:set|turned|switched|started|stopped|paused|played|opened|closed|sent|added|"
                     r"changed|moved|lowered|raised)|(?:speaker|volume|music volume) (?:is )?(?:at|now|set)|set (?:to|it)|"
                     r"turn(?:ed|ing) (?:it |the )?(?:on|off|up|down)|switch(?:ed|ing)|light(?:s)? (?:on|off)|playing|paused|"
@@ -604,6 +605,23 @@ class LocalBrain:
             self.status("Didn't catch a request")
             return self._finish(source, text, spoken, ["ignored: room talk"], abort)
 
+        # The cortex (cortex.py): one mind that understands in context and acts through tools, honest about what it did;
+        # Claude only when IT judges the task new or hard. The old chain below answers only when Groq isn't there.
+        try:
+            use_cortex = self.cfg.get("brain.cortex") is not False
+        except (KeyError, TypeError, AttributeError):
+            use_cortex = True
+        if use_cortex and getattr(self, "app", None) is not None:
+            from batsy import cortex
+
+            out = cortex.think(self.app, text, source, abort, self.status)
+            if out is not None:
+                self.route = "cortex"
+                actions += out["tools"]
+                if out["text"]:
+                    emit(out["text"])
+                return self._finish(source, text, spoken, actions, abort)
+
         if self.claude_ok and re.search(r"\bscreen ?saver\b", text.lower()):
             emit("Let me redesign that.")
             from batsy import claude_code
@@ -629,6 +647,13 @@ class LocalBrain:
         from batsy import printagent
 
         may = getattr(getattr(self, "app", None), "_may", lambda *t: True)  # the topic router: about something else?
+        if not self.claude_ok and may("print") and printagent.wants(norm(text), getattr(self, "app", None)) \
+                and re.search(r"\bslic", text.lower()):  # Claude's budget is used up: Batsy slices it itself
+            said = printagent.slice_without_claude(getattr(self, "app", None), text)
+            if said:
+                self.route = "print"
+                emit(said)
+                return self._finish(source, text, spoken, actions, abort)
         if self.claude_ok and may("print") and printagent.wants(norm(text), getattr(self, "app", None)):  # planning a print: the print expert
             self.route = "print"
             if getattr(self, "app", None) is not None:
@@ -637,7 +662,8 @@ class LocalBrain:
             self.status("Planning the print with Claude")
             # only its final answer is spoken: while it works it narrates its own steps ("each setting needs its
             # own --set"), which isn't for you
-            said = printagent.ask(text, context, cfg=self.cfg) or "I couldn't work that out."
+            said = printagent.ask(text, context, cfg=self.cfg) or \
+                printagent.slice_without_claude(getattr(self, "app", None), text) or "I couldn't work that out."
             speak_stream(lambda on_text: (on_text(said), said)[1], emit, on_marker)
             actions.append("print planned by Claude")
             if getattr(self, "app", None) is not None:  # it asked something: your reply goes back to it

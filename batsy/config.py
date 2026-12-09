@@ -144,6 +144,7 @@ DEFAULTS = {
     "weather": {
         "city": "Chennai",            # "what's the weather" with no place named
     },
+    "slicehost": {"host": "jonathan@10.10.10.4"},  # OrcaSlicer runs on the HP (slicer._on_hp); empty = this laptop
     "printhost": {  # the printer on the HP: it streams the prints (batsy/printhost.py); empty host = on this laptop
         "host": "jonathan@10.10.10.4",
         "bridge": "socket://10.10.10.4:8771",
@@ -173,12 +174,14 @@ DEFAULTS = {
         "output": "alsa_output.pci-0000_00_1f.3.analog-stereo",  # Batsy speaks here (the laptop), music goes to Bluetooth
         "speaker_model": "wespeaker_en_voxceleb_resnet34_LM.onnx",  # after "learn my voice", only you trigger Batsy
         "speaker_match": 0.5,
+        "mute_when_away": True,       # the camera can't see him: no voice on Batsy's own initiative until it does
+        "mute_after_unseen": 120,     # s not seen before that
         "speaker_match_wake": 0.5,  # (0.75 refused Jonathan 8 times in 14 on the USB mic: the wake word spotter already
                                      # picks out "Batsy"; this only has to stop voices that are clearly someone else)  # stricter when waking up: videos / TV scored 0.55-0.74, you 0.79+        # 0..1; raise if others still trigger it, lower if it ignores you
         "whisper_model": "base.en",  # fast on CPU; small.en is more accurate but slower
         "end_silence": 0.7,          # seconds of quiet that mean you've finished talking
         "tts_engine": "auto",  # auto | piper | espeak
-        "piper_voice": "en_GB-alan-medium",
+        "piper_voice": "en_GB-jenny_dioco-medium",
         "follow_up_seconds": 6,
         "barge_in": True,
         "kill_word": True,  # "Batsy, stop" works at any moment, even mid-action (batsy/voice/killword.py)

@@ -16,7 +16,9 @@ Voice: "slice it", "slice it with fast", "slice the iphone stand with litho", "h
 """
 import json
 import logging
+import math
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -264,6 +266,8 @@ def resize(model: Path, num: float, unit: str, axis: str | None) -> tuple[Path, 
     size you said, or N percent. Returns (the copy, what was done to say)."""
     import trimesh
 
+    if model.suffix.lower() == ".3mf":  # (resized as the STL of what it prints, not every mesh in the project)
+        model = usable([model])[0]
     m = trimesh.load(str(model), force="mesh")
     ext = [float(v) for v in m.extents]
     if unit.startswith(("percent", "%")):
@@ -468,6 +472,132 @@ def _process_file(name: str | None) -> tuple[str, Path]:
     return pick, PRINTER / "process" / f"{pick}.json"
 
 
+def _walk(lines: list[str]):
+    """Each line with the nozzle's state before it: (line, x, y, z, layer, retracted mm). Extrusion is relative:
+    a negative E retracts (a plain "G1 E-3.5" or a wipe move), a plain positive "G1 E5" un-retracts."""
+    x = y = z = 0.0
+    layer, r = None, 0.0
+    for ln in lines:
+        yield ln, x, y, z, layer, r
+        if ln.startswith(";Z:"):
+            layer = ln[3:].strip()
+        elif ln.startswith(("G1 ", "G0 ")):
+            v = dict(re.findall(r"([XYZEF])(-?[\d.]+)", ln.split(";")[0]))
+            x, y, z = float(v.get("X", x)), float(v.get("Y", y)), float(v.get("Z", z))
+            if "E" in v:
+                e = float(v["E"])
+                if e < 0:
+                    r -= e
+                elif "X" not in v and "Y" not in v:
+                    r = max(0.0, r - e)
+
+
+def _iron_blocks(lines: list[str]) -> list[dict]:
+    """The ironing passes: where each starts and ends in the file, and the nozzle's state at its start and end."""
+    out, cur = [], None
+    for k, (ln, x, y, z, layer, r) in enumerate(_walk(lines)):
+        if cur and ln.startswith((";TYPE:", ";LAYER_CHANGE")):
+            cur.update(end=k, ex=x, ey=y, ez=z, er=r)
+            out.append(cur)
+            cur = None
+        if ln.startswith(";TYPE:Ironing"):
+            cur = {"start": k, "layer": layer, "x": x, "y": y, "z": z, "r": r}
+    return out
+
+
+def _iron_area(lines: list[str], blk: dict) -> tuple[float, float]:
+    """(ironed mm², the share of its bounding box it fills): a ring round an edge fills almost none of its box."""
+    seg, px, py, xs, ys = 0.0, blk["x"], blk["y"], [], []
+    for ln in lines[blk["start"]:blk["end"]]:
+        v = dict(re.findall(r"([XYE])(-?[\d.]+)", ln.split(";")[0])) if ln.startswith("G1") else {}
+        if "X" in v or "Y" in v:
+            nx, ny = float(v.get("X", px)), float(v.get("Y", py))
+            if float(v.get("E", 0)) > 0:
+                seg += math.hypot(nx - px, ny - py)
+                xs += [px, nx]
+                ys += [py, ny]
+            px, py = nx, ny
+    area = seg * 0.1  # (ironing lines are 0.1 mm apart)
+    box = (max(xs) - min(xs)) * (max(ys) - min(ys)) if xs else 0.0
+    return area, (area / box if box else 0.0)
+
+
+def _worth_ironing(lines: list[str], blk: dict) -> bool:
+    area, fill = _iron_area(lines, blk)
+    return area >= 20 and fill >= 0.2  # a real flat area, not a sliver or a ring round an edge
+
+
+def _hop(frm: tuple, to: tuple, hop: float = 0.4) -> list[str]:
+    """From nozzle state frm to state to ((x, y, z, retracted mm)): retracted and lifted for the hop."""
+    out, r = [], frm[3]
+    if r < 0.8:
+        out.append(f"G1 E-{0.8 - r:.3f} F2400")
+        r = 0.8
+    out += [f"G1 Z{max(frm[2], to[2]) + hop:.3f} F8400", f"G1 X{to[0]:.3f} Y{to[1]:.3f} F9000", f"G1 Z{to[2]:.3f}"]
+    if r > to[3]:
+        out.append(f"G1 E{r - to[3]:.3f} F2400")
+    elif r < to[3]:
+        out.append(f"G1 E-{to[3] - r:.3f} F2400")
+    return out
+
+
+def cross_iron(a: Path, b: Path) -> int:
+    """G-code a, ironed properly: its passes on slivers and rings dropped, and after each layer's last real pass, b's
+    passes there (the same plate sliced with the iron along the top lines: the light finishing pass). Every hop is
+    lifted and retracted, and the nozzle is put back exactly as a left it (place, height, retraction), so the rest
+    of a runs as sliced. Returns how many finishing passes were added (0 when the two don't match layer for layer;
+    a is still cleaned of slivers then)."""
+    la, lb = a.read_text(errors="replace").splitlines(), b.read_text(errors="replace").splitlines()
+    if not any(ln.startswith("; use_relative_e_distances = 1") for ln in la[-4000:]):
+        return 0
+    ba = _iron_blocks(la)
+    bb = [x for x in _iron_blocks(lb) if _worth_ironing(lb, x)]
+    keep = [x for x in ba if _worth_ironing(la, x)]
+    drop = {x["start"]: x for x in ba if x not in keep}
+    match = {x["layer"] for x in ba} == {x["layer"] for x in _iron_blocks(lb)}
+    last = {}
+    for blk in keep:
+        last[blk["layer"]] = blk
+    insert = {blk["end"]: blk for blk in last.values()} if match else {}
+    out, added, secs, k = [], 0, 0.0, 0
+    while k < len(la):
+        if k in drop:  # a sliver: skipped, the nozzle taken straight to where its pass would have left it
+            blk = drop[k]
+            out += _hop((blk["x"], blk["y"], blk["z"], blk["r"]), (blk["ex"], blk["ey"], blk["ez"], blk["er"]))
+            k = blk["end"]
+            continue
+        if k in insert:
+            st = insert[k]
+            here = (st["ex"], st["ey"], st["ez"], st["er"])
+            for blk in (x for x in bb if x["layer"] == st["layer"]):
+                out += [";TYPE:Ironing", "; finishing ironing pass, along the top lines"]
+                out += _hop(here, (blk["x"], blk["y"], blk["z"], blk["r"]))
+                f, px, py = 1200.0, blk["x"], blk["y"]
+                for b2 in lb[blk["start"] + 1:blk["end"]]:
+                    out.append(b2)
+                    v = dict(re.findall(r"([XYF])(-?[\d.]+)", b2.split(";")[0])) if b2.startswith("G1") else {}
+                    f = float(v.get("F", f))
+                    if "X" in v or "Y" in v:
+                        nx, ny = float(v.get("X", px)), float(v.get("Y", py))
+                        secs += math.hypot(nx - px, ny - py) / (f / 60)
+                        px, py = nx, ny
+                here = (blk["ex"], blk["ey"], blk["ez"], blk["er"])
+                secs += 4
+                added += 1
+            out += _hop(here, (st["ex"], st["ey"], st["ez"], st["er"]))
+        out.append(la[k])
+        k += 1
+    text = "\n".join(out) + "\n"
+    m = re.search(r"(; estimated printing time \(normal mode\) = )([^\n]+)", text)
+    if m and secs:  # its time in the estimate, so "it prints in" stays true
+        total = int(hours(m.group(2)) * 3600 + secs)
+        new = (f"{total // 86400}d " if total >= 86400 else "") + f"{total % 86400 // 3600}h {total % 3600 // 60}m {total % 60}s"
+        text = text[:m.start(2)] + new + text[m.end(2):]
+    a.write_text(text)
+    log.info("ironing: %d sliver pass(es) dropped, %d finishing pass(es) added (+%d min)", len(drop), added, secs // 60)
+    return added
+
+
 def _estimates(gcode: Path) -> dict:
     head = gcode.read_text(errors="replace")[-60000:] + "\n" + gcode.read_text(errors="replace")[:20000]
     out = {}
@@ -511,12 +641,25 @@ def keep_settings(model: Path, overrides: dict | None) -> None:
     MODEL_SETTINGS.write_text(json.dumps(all_, indent=1))
 
 
+def usable(models: list[Path]) -> list[Path]:
+    """3MFs as STLs of their printable objects, as the project places them (threemf.py: the logo cut-outs, modifiers
+    and support blockers never print; a generic loader put the whole mesh file in once per component); anything else as it is."""
+    from batsy import threemf
+
+    out = []
+    for m in models:
+        out += threemf.convert(Path(m)) if Path(m).suffix.lower() == ".3mf" else [Path(m)]
+    return out
+
+
 def slice_model(model: Path, process: str | None = None, overrides: dict | None = None, label: str = "",
                 filament_overrides: dict | None = None, others: list[Path] | None = None) -> dict:
     """Slice model (and `others` with it, all arranged on one plate) with your printer and the process (default
     "nicee"), plus any tweaks on top. Returns {"gcode", "time", "grams", ...}."""
     from batsy import activity
 
+    ms = usable([model, *(others or [])])  # a 3MF is sliced as the STLs of what it prints (threemf.py)
+    model, others = ms[0], (ms[1:] or others)
     sticky = model_settings(model)
     if sticky:  # fixes made for this model before (slower travel after a layer shift, a wider brim): kept
         overrides = {**sticky, **(overrides or {})}
@@ -598,20 +741,89 @@ def _close_cockpit() -> None:
 
 
 def _room_for(model: Path) -> None:
-    """A heavy mesh waits (up to 3 minutes) for enough free memory; then it's refused, never forced."""
-    if triangles(model) < 300_000:
+    """A heavy mesh waits (up to 3 minutes) for enough free memory; then it's refused, never forced. (Not when the HP
+    slices it: its memory isn't this laptop's.)"""
+    host = hp_host()
+    if host:
+        from batsy.printhost import SSH
+
+        try:
+            if subprocess.run([*SSH, host, "true"], capture_output=True, timeout=6).returncode == 0:
+                return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    tris = triangles(model)
+    if tris < 300_000:
         return
-    if free_gb() < NEED_FREE_GB:  # the cockpit's web view holds about 1 GB and reopens by itself: make room first
+    # what this mesh needs: ~1 GB plus its size (the 1.8 M-triangle lithophanes that froze the laptop: the full
+    # 2.5 GB; a 363 k one was refused at 1.4 GB free asking for 2.5 too)
+    need = min(NEED_FREE_GB, 1.0 + tris / 1_200_000)
+    if free_gb() < need:  # the cockpit's web view holds about 1 GB and reopens by itself: make room first
         _close_cockpit()
     end = time.time() + 180
-    while free_gb() < NEED_FREE_GB and time.time() < end:
+    while free_gb() < need and time.time() < end:
         time.sleep(5)
-    if free_gb() < NEED_FREE_GB:
+    if free_gb() < need:
         raise ValueError(f"there isn't enough free memory to slice {model.stem} safely "
-                         f"({free_gb():.1f} GB free, it needs {NEED_FREE_GB} GB). Close Brave or something big and ask again.")
+                         f"({free_gb():.1f} GB free, it needs {need:.1f} GB). Close Brave or something big and ask again.")
 
 
 _busy = threading.Lock()  # a slice running (from handle): another request waits its turn instead of piling on
+
+
+def hp_host() -> str | None:
+    """The HP slices (config [slicehost] host): this laptop ran out of memory and heat; the HP has 7 GB and nothing
+    else to do. None = slice here."""
+    try:
+        from batsy.config import Config
+
+        return Config.load().get("slicehost.host") or None
+    except (KeyError, TypeError):
+        return None
+
+
+def _on_hp(orca_args: list[str], work: Path, models: list[Path]):
+    """OrcaSlicer on the HP with the same settings files: the model and work/*.json go over, the G-code comes back
+    into `work`. None if the HP isn't answering (then it's sliced here, as before)."""
+    host = hp_host()
+    if not host:
+        return None
+    from batsy.printhost import SSH
+
+    remote = "batsy-slice/work"
+
+    def ssh(cmd: str, timeout: float = 30):
+        return subprocess.run([*SSH, host, cmd], capture_output=True, text=True, timeout=timeout, errors="replace")
+
+    try:
+        if ssh(f"rm -rf {remote} && mkdir -p {remote}/models ~/batsy-slice/orca-data/system ~/batsy-slice/orca-data/user",
+               timeout=8).returncode:
+            return None
+        names = {}
+        for m in models:
+            names[str(m)] = f"{remote}/models/{m.name}"
+        up = subprocess.run(["scp", "-q", *SSH[1:], *[str(f) for f in work.glob("*.json")], f"{host}:{remote}/"],
+                            capture_output=True, timeout=120)
+        up2 = subprocess.run(["scp", "-q", *SSH[1:], *[str(m) for m in models], f"{host}:{remote}/models/"],
+                             capture_output=True, timeout=600)
+        if up.returncode or up2.returncode:
+            log.warning("slicing on the HP: copying failed; slicing here")
+            return None
+        args = []
+        for a in orca_args:
+            a = names.get(a, a)
+            args.append(a.replace(str(work), f"$HOME/{remote}"))
+        q = " ".join(f'"{x}"' if x.startswith("$HOME") else shlex.quote(x) for x in args)
+        log.info("slicing on the HP")
+        p = ssh(f"nice -n 10 flatpak run com.orcaslicer.OrcaSlicer --datadir $HOME/batsy-slice/orca-data {q}", timeout=1800)
+        back = subprocess.run(["scp", "-q", *SSH[1:], f"{host}:{remote}/*.gcode", str(work) + "/"], capture_output=True,
+                              timeout=300)
+        if back.returncode and not list(work.glob("*.gcode")):
+            log.warning("slicing on the HP: no G-code came back (%s)", (p.stderr or p.stdout).strip()[-200:])
+        return p
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.warning("slicing on the HP failed (%s); slicing here", e)
+        return None
 
 
 def plate_name(models: list[Path]) -> str:
@@ -665,13 +877,23 @@ def smart(models: list[Path]) -> tuple[dict, list[str]]:
             except Exception as e:  # no ray support: count it all (supports on, as the preset had)
                 log.debug("support rays: %s", e)
             support += float(a[down][drop > 3].sum())
-    out = {"brim_type": ["outer_only"] if brim else ["no_brim"]}
-    why.append("a brim, outside only (it stands on little)" if brim else "no brim (it stands well on the bed)")
+    # standing well: no full brim, but "mouse ears" (a little brim disc only at corners sharper than 125°) hold the
+    # corners down, where a box lifts first. Round parts get none; they snap off.
+    out = {"brim_type": ["outer_only"] if brim else ["brim_ears"]}
+    if not brim:
+        out.update({"brim_width": ["4"], "brim_ears_max_angle": ["125"], "brim_object_gap": ["0.05"]})
+    why.append("a brim, outside only (it stands on little)" if brim else "brim ears on the corners (against lifting)")
     # the top: always ironed, with settings that leave it smooth, whichever preset ("fast" had ironing off, "nicee"
     # ironed a spiral top at 15 mm/s and the finish came out patchy). Monotonic top lines iron flat; only flat tops
     # can be ironed at all (a curved top keeps its layer lines). "no ironing" in what you ask still turns it off.
-    out.update({"ironing_type": ["top"], "ironing_flow": ["12%"], "ironing_speed": ["30"], "ironing_spacing": ["0.1"],
-                "ironing_inset": ["0.2"], "top_surface_pattern": ["monotonicline"]})
+    # The iron is a hot nozzle re-melting the top: at 190° with the fan at 100% a small top cooled before it smoothed
+    # (the clamp bodies came out patchy, big tops fine): 30% fan and 20 mm/s while ironing.
+    # Ironed properly: the first pass crosses the top layer's lines (90°: it fills the grooves between them; along
+    # them it only dragged in them) at 10%, then a light finishing pass along them at 5% (cross_iron): 15% in all, as
+    # one good pass has (two 12% passes left ridges). Slivers and rings are left alone (refine_ironing).
+    out.update({"ironing_type": ["top"], "ironing_flow": ["10%"], "ironing_speed": ["20"], "ironing_spacing": ["0.1"],
+                "ironing_inset": ["0.2"], "ironing_fan_speed": ["30"], "ironing_angle": ["90"], "ironing_angle_fixed": ["0"],
+                "top_surface_pattern": ["monotonicline"]})
     why.append("the top ironed")
     if support < 30:
         out["enable_support"] = ["0"]
@@ -684,7 +906,7 @@ def smart(models: list[Path]) -> tuple[dict, list[str]]:
 
 
 def _slice_model(model: Path, process: str | None = None, overrides: dict | None = None, label: str = "",
-                 filament_overrides: dict | None = None, others: list[Path] | None = None) -> dict:
+                 filament_overrides: dict | None = None, others: list[Path] | None = None, cross: bool = True) -> dict:
     cmd = command()
     if not cmd:
         raise ValueError("OrcaSlicer isn't installed.")
@@ -711,7 +933,10 @@ def _slice_model(model: Path, process: str | None = None, overrides: dict | None
         cfg.pop("compatible_printers_condition", None)
     temp = settings().get("nozzle_temp")  # your tested temperature (the temperature tower), over the preset's
     tested = {"nozzle_temperature": [str(temp)], "nozzle_temperature_initial_layer": [str(temp + 5)]} if temp else {}
-    fil = {**_filament(printer), **tested, **(filament_overrides or {})}
+    # corners lifted: the fan was at 100% from layer 2, chilling the bottom while it still shrinks. Off for 3 layers,
+    # full from layer 6.
+    gentle = {"close_fan_the_first_x_layers": ["3"], "full_fan_speed_layer": ["6"]}
+    fil = {**_filament(printer), **gentle, **tested, **(filament_overrides or {})}
     for k in ("compatible_printers", "compatible_printers_condition", "compatible_prints", "compatible_prints_condition"):
         fil.pop(k, None)
     with _lock:
@@ -730,10 +955,12 @@ def _slice_model(model: Path, process: str | None = None, overrides: dict | None
         args += ["--arrange", "1", "--orient", "0", "--slice", "0", "--outputdir", str(work), str(model),
                  *[str(o) for o in others or []]]  # several models: arranged together on the one plate
         t0 = time.time()
-        if shutil.which("systemd-run"):  # low priority, and a memory ceiling: a runaway slice is stopped, not the laptop
-            args = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={ORCA_MAX}", "-p", "MemorySwapMax=0",
-                    "nice", "-n", "10", *args]
-        p = subprocess.run(args, capture_output=True, text=True, timeout=1800, errors="replace")
+        p = _on_hp(args[len(cmd):], work, [model, *(others or [])])  # the HP slices when it's there (7 GB, cool)
+        if p is None:
+            if shutil.which("systemd-run"):  # low priority, and a memory ceiling: a runaway slice is stopped, not the laptop
+                args = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={ORCA_MAX}", "-p", "MemorySwapMax=0",
+                        "nice", "-n", "10", *args]
+            p = subprocess.run(args, capture_output=True, text=True, timeout=1800, errors="replace")
         if p.returncode in (137, -9) and not list(work.glob("*.gcode")):
             raise ValueError(f"it needed more than {ORCA_MAX}B of memory, so I stopped it before it froze the laptop")
         gcodes = sorted(work.glob("*.gcode"))
@@ -745,8 +972,26 @@ def _slice_model(model: Path, process: str | None = None, overrides: dict | None
         out_dir.mkdir(exist_ok=True)
         dest = out_dir / f"{plate_name([model, *(others or [])]) if others else model.stem} - {pname}{(' ' + label) if label else ''}.gcode"
         shutil.move(str(gcodes[0]), dest)
+    if not cross:  # (only the crossing ironing pass, for the plate being sliced)
+        return {"gcode": str(dest)}
+    first_secs = time.time() - t0
+    # (a heavy model: the finishing pass would slice it all again; designer krippe took minutes, twice)
+    if (proc.get("ironing_type") or [""])[0] not in ("", "no ironing") and first_secs < 40:
+        try:  # ironed both ways: a second pass across the first
+            from batsy import activity
+
+            activity.step("Adding the second ironing pass")
+            b = _slice_model(model, process, {**(overrides or {}), "ironing_angle": ["0"], "ironing_angle_fixed": ["0"],
+                                              "ironing_flow": ["5%"]}, "xpass", filament_overrides, others, cross=False)
+            added = cross_iron(dest, Path(b["gcode"]))
+            Path(b["gcode"]).unlink(missing_ok=True)
+            if added:
+                decided.append("ironed properly: across the top lines, then a light pass along them")
+        except Exception as e:
+            log.warning("slicer: no second ironing pass (%s)", e)
     result = {"gcode": str(dest), "process": pname + (f" ({label})" if label else ""), "secs": round(time.time() - t0, 1),
-              "decided": [d for d, k in zip(decided, ("brim_type", "ironing_type", "enable_support")) if k not in (overrides or {})],
+              "decided": [d for d, k in zip(decided, ("brim_type", "ironing_type", "enable_support")) if k not in (overrides or {})]
+                          + [d for d in decided if d.startswith("ironed properly")],
               "warn": next((d[5:] for d in decided if d.startswith("WARN ")), ""),
               **_estimates(dest)}
     try:  # a picture of the sliced paths, so you can see the slicing
@@ -847,12 +1092,14 @@ def handle(app, n: str, model_override: Path | None = None, keep_last: bool = Fa
                f"is the default, with {settings().get('filament', 'PLA')}."
     last = getattr(app, "slice_last", None)
     m = RESIZE.match(n)
-    if m and (m["what"] or "").strip() in ("", "it", "this", "that", "the model", "the last one") or m and _named_model(m["what"]):
+    generic = ("", "it", "this", "that", "the model", "the last one", "the file", "this file", "that file", "the stl",
+               "the 3mf", "the part", "the piece", "the design", "the print", "the object")  # ("the file" went to a PDF)
+    if m and (m["what"] or "").strip() in generic or m and _named_model(m["what"]):
         what = (m["what"] or "").strip()
-        model = (_named_model(what) if what not in ("", "it", "this", "that", "the model", "the last one") else None) \
+        model = (_named_model(what) if what not in generic else None) \
             or _target(app, None)  # the newest model you sent (mask small, which didn't fit), or the copy made last time
-        if model is None or model.suffix.lower() not in (".stl", ".obj"):
-            return "Which model? Send me an STL first." if model is None else "I can only resize STL or OBJ files."
+        if model is None or model.suffix.lower() not in (".stl", ".obj", ".3mf"):
+            return "Which model? Send me an STL first." if model is None else "I can only resize STL, OBJ or 3MF files."
         try:
             out, said = resize(model, float(m["num"]), m["unit"], m["axis"])
         except Exception as e:
@@ -860,7 +1107,10 @@ def handle(app, n: str, model_override: Path | None = None, keep_last: bool = Fa
         app.last_file = out
         if re.search(r"\b(?:slice|print)\b", m["rest"] or "") or not re.search(r"\bdon'?t slice|no slicing|just\b", n):
             app._reply(said + ".")
-            return handle(app, "slice it", out)  # the resized copy, sliced with your default preset
+            from batsy import printagent
+
+            keep = ((printagent.recall() or {}).get("process") or "").strip()  # the preset of the slice before it
+            return handle(app, f"slice it with {keep}" if keep and keep != settings().get("default") else "slice it", out)
         return said + "."
     m = SAVE.match(n)
     if m and last and last.get("overrides"):
@@ -872,6 +1122,7 @@ def handle(app, n: str, model_override: Path | None = None, keep_last: bool = Fa
         return None
     if n.startswith("make") and not re.match(r"(?:please )?make (?:it|this|that|the (?:model|print|part|last one))\b", n):
         return None  # "make my discovery playlist", "make a note": not a print tweak (those are "make it …")
+    copies, n = _copies(n)  # "slice 2 clamp body in one bed": two of them on one plate (the 2 used to be dropped)
     named = resolve_model(n)  # "the iphone stand", "what Karan sent", "the flute Karan sent"
     # "slice it ...", "print this", "make it stronger", or just "slice": the last model. Anything else names a model.
     generic = re.fullmatch(r"(?:please )?(?:re ?slice|slice|print|make)(?: (?:it|this|that|the model|the last one|"
@@ -907,6 +1158,12 @@ def handle(app, n: str, model_override: Path | None = None, keep_last: bool = Fa
         names = " and ".join(g.stem.replace("_", " ") for g in group)
         return f"{names[:1].upper() + names[1:]} are waiting. Both on one plate, or one of them? Say slice both, or " \
                f"slice the {group[0].stem.replace('_', ' ')}."
+    if any(Path(m).suffix.lower() == ".3mf" for m in models):  # before it asks how it sits: the real pieces, not the project
+        try:
+            models = usable(models)
+            model = models[0]
+        except ValueError as e:
+            return str(e)
     try:
         base_name, pfile = _process_file(base_name)
     except ValueError as e:
@@ -923,6 +1180,9 @@ def handle(app, n: str, model_override: Path | None = None, keep_last: bool = Fa
     label = "custom" if overrides or use_claude else ""
 
     def go(ms: list[Path]) -> str:  # sliced once you've said how each sits (or asked for none of that)
+        plate.ASK.clear()  # a new slice: an older "how should it sit?" isn't waiting for an answer any more
+        if copies > 1 and len(ms) == 1:
+            ms = ms * copies  # "slice 2 clamp body": the same (turned) model twice on one plate
         if _busy.locked():  # already slicing (a double tap, a repeated request): one at a time
             return "I'm already slicing; one moment."
         app._reply(f"Slicing {plate_name(ms).replace('_', ' ')}" + (" on one plate" if len(ms) > 1 else "") + ".")
@@ -1274,6 +1534,27 @@ def close_3d() -> None:
 
 SHOW = re.compile(r"^(?:please )?(?:show|open|let me see)(?: me)? (?:the |my )?(?:slic(?:ing|e)|slice preview|preview|"
                   r"toolpaths?|g ?code preview)(?: in 3d)?$|^show (?:me )?(?:it|the print) in 3d$")
+
+
+_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+          "to": 2, "too": 2, "for": 4}
+_NUM = r"(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)"
+def _copies(n: str) -> tuple[int, str]:
+    """"slice 2 clamp body in one bed" -> (2, "slice clamp body"); "print three of the wedge", "slice it x4",
+    "slice 3 copies of it" too. (1, n) when no count is asked for."""
+    verb = r"((?:please )?(?:re ?slice|slice|print|make)(?: me)?)"
+    copies = 1
+    m = re.match(rf"^{verb} {_NUM}(?: ?x| copies| pieces)?(?: of)?(?: (?:the|them|it|those|these)\b)?\s*(.*)$", n)
+    if m:
+        copies, n = _WORDS.get(m[2]) or int(m[2]), f"{m[1]} {m[3] or 'it'}".strip()
+    else:
+        m = re.search(rf"\s*(?:\bx ?|\btimes |,? )?{_NUM}(?: copies| times)?$", n) if re.search(
+            rf"(?:\bx ?{_NUM}|{_NUM} (?:copies|times))$", n) else None
+        if m:
+            copies, n = _WORDS.get(m[1]) or int(m[1]), n[:m.start()].strip()
+    n = re.sub(r"\s*\b(?:in|on) (?:one|the same|a single|1) (?:bed|plate)\b", "", n).strip()
+    n = re.sub(r"\bbodies\b", "body", n).replace("wedges", "wedge")
+    return max(1, min(12, copies)), n
 
 
 ARRANGE = re.compile(r"\b(?:re-?arrange|arrange|cent(?:er|re)|middle|spread|pack|lay out)\b.*\b(?:objects?|parts?|pieces?|"

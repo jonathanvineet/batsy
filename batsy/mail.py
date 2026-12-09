@@ -423,7 +423,7 @@ def _act(app, mid: str) -> None:
         _last.update(id=mid, t=time.time())
         on = f" on {r['account'].split('@')[0]}" if len(accounts()) > 1 and r["account"] else ""
         app.announce(f"New email{on} from {r['sender']}: {r['summary'] or r['subject']}" + (". " + ", ".join(said) + "."
-                                                                                       if said else ""))
+                                                                                       if said else ""), kind="mail")
     if fresh and actionable:  # (actionable: important and not a newsletter, or about something you're tracking)
         threading.Thread(target=think, args=(app, mid), daemon=True, name="mail-think").start()
     if r["write"] and fresh and actionable:  # never a draft for a job site's or a newsletter's "update your profile"  # (old mail: say "prepare the report for …" if you still need it)
@@ -506,7 +506,8 @@ def calendar() -> str:
 def _when(due: str) -> str:
     d = dt.date.fromisoformat(due[:10])
     n = (d - dt.date.today()).days
-    day = "today" if n == 0 else "tomorrow" if n == 1 else d.strftime("%A") if n < 7 else d.strftime("%A, %B %-d")
+    # (a weekday alone for the days after tomorrow was "Tuesday": which one? the date goes with it)
+    day = "today" if n == 0 else "tomorrow" if n == 1 else d.strftime("%A, %B %-d")
     return day + (f" at {dt.datetime.strptime(due[11:16], '%H:%M').strftime('%-I:%M %p')}" if len(due) >= 16 else "")
 
 

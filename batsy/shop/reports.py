@@ -18,7 +18,10 @@ def _range(days: int | None = None, start: float | None = None, end: float | Non
 
 def pnl(days: int | None = 30, start: float | None = None, end: float | None = None) -> dict:
     a, b = _range(days, start, end)
-    orders = db.q("SELECT * FROM orders WHERE status = 'delivered' AND delivered BETWEEN ? AND ?", (a, b))
+    # earned once it's printed (ready) or handed over (delivered): counting only delivered ones showed a printed,
+    # quoted ₹350 job as a ₹44 loss (its print cost was counted, its price wasn't)
+    orders = db.q("SELECT * FROM orders WHERE status IN ('ready', 'delivered') AND COALESCE(delivered, updated) "
+                  "BETWEEN ? AND ?", (a, b))
     revenue = sum((o["price_override"] if o["price_override"] is not None else o["price"]) or 0 for o in orders)
     runs = db.q("SELECT * FROM runs WHERE started BETWEEN ? AND ? AND outcome != 'printing'", (a, b))
     good = [r for r in runs if r["outcome"] == "done"]
@@ -28,13 +31,13 @@ def pnl(days: int | None = 30, start: float | None = None, end: float | None = N
     exp = db.q("SELECT * FROM expenses WHERE t BETWEEN ? AND ?", (a, b))
     expenses = sum(e["amount"] or 0 for e in exp)
     hours = sum(r["hours"] or 0 for r in runs)
-    owed = db.q("SELECT code, price, price_override, paid FROM orders WHERE status = 'delivered'")
+    owed = db.q("SELECT code, price, price_override, paid FROM orders WHERE status IN ('ready', 'delivered')")
     owed_total = sum(max(0, ((o["price_override"] if o["price_override"] is not None else o["price"]) or 0)
                          - (o["paid"] or 0)) for o in owed)
     by_cat: dict = {}
     for e in exp:
         by_cat[e["category"] or "other"] = by_cat.get(e["category"] or "other", 0) + (e["amount"] or 0)
-    return {"from": a, "to": b, "orders_delivered": len(orders), "revenue": round(revenue, 2),
+    return {"from": a, "to": b, "orders_delivered": sum(o["status"] == "delivered" for o in orders), "revenue": round(revenue, 2),
             "print_cost": round(print_cost, 2), "failure_loss": round(loss, 2), "expenses": round(expenses, 2),
             "expenses_by_category": {k: round(v, 2) for k, v in by_cat.items()},
             "profit": round(revenue - print_cost - loss - expenses, 2),

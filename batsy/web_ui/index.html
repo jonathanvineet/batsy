@@ -89,16 +89,15 @@
 
   <!-- COMPANY (you only): this month's numbers, the queue, quotes to price, losses, every order ------------------ -->
   <section id="company" class="tab" hidden>
-    <div class="stats" id="co-stats"></div>
-    <div class="grid" style="margin-top:14px">
-      <article class="card"><h2>Queue</h2><ul class="lines" id="co-queue"></ul></article>
-      <article class="card"><h2>Quotes to price</h2><ul class="lines" id="co-quotes"></ul></article>
-      <article class="card"><h2>Losses</h2><ul class="lines" id="co-losses"></ul></article>
+    <div class="co-head">
+      <div class="co-hero"><span>Profit · last 30 days</span><b id="co-profit">₹0</b></div>
+      <div class="co-sub" id="co-sub"></div>
     </div>
-    <div class="split" style="margin-top:14px">
-      <aside class="list"><h3 class="sub" style="margin-top:0">Orders</h3><ul id="co-orders" class="items"></ul></aside>
-      <div class="detail" id="co-order"><p class="empty dim">Pick an order.</p></div>
-    </div>
+    <p class="co-line dim small" id="co-line"></p>
+    <div class="co-board" id="co-board"></div>
+    <p class="co-more"><button type="button" class="linkish" id="co-cancelled" hidden></button></p>
+    <!-- an order: a sheet over the page (from the bottom on a phone) -->
+    <div class="co-sheet-bg" id="co-sheet" hidden><article class="co-sheet" id="co-order"></article></div>
   </section>
 
   <!-- ORDERS (you only): parcels on their way, from your shipping mails and the courier ------------------------ -->

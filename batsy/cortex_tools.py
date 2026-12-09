@@ -1,0 +1,408 @@
+"""The hands of Batsy's brain: typed tools over everything it can do, each returning a short receipt.
+
+The brain (cortex.py) decides which to use; a tool does the work through code that already existed and was tested (the
+company, calls, slicer, printer, trackers, to-dos), and says exactly what happened. Nothing is "done" unless a tool of
+`acts=True` returned ok in this turn: that's how Batsy stops saying "Logged the delivery" when nothing was logged.
+
+  select(text)        the tools worth showing the model for this request (a small list keeps it fast and exact)
+  spec(names)         their OpenAI-format schemas
+  run(app, name, args)  (receipt text, ok)
+"""
+import logging
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+log = logging.getLogger("batsy.cortex")
+
+
+@dataclass
+class Tool:
+    name: str
+    desc: str
+    params: dict
+    required: tuple
+    fn: Callable
+    tags: str = ""                      # words in a request that call for it
+    acts: bool = False                  # changes something (a claim of having done it needs one of these to have run)
+    speaks: bool = False                # speaks its own answer (the expert): the turn ends with it
+    always: bool = False
+    needs: str = ""                     # words his request must contain for this to run (a garbled sentence cancelled a call)
+
+
+TOOLS: dict[str, Tool] = {}
+
+
+def tool(name: str, desc: str, params: dict | None = None, required: tuple = (), tags: str = "", acts: bool = False,
+         speaks: bool = False, always: bool = False, needs: str = ""):
+    def deco(fn):
+        TOOLS[name] = Tool(name, desc, params or {}, required, fn, tags, acts, speaks, always, needs)
+        return fn
+    return deco
+
+
+def _s(desc: str) -> dict:
+    return {"type": "string", "description": desc}
+
+
+KEEP_DESC = {"action", "when", "which", "preset", "tweaks", "size_mm", "who"}  # (the other params explain themselves)
+
+
+def spec(names) -> list[dict]:
+    """OpenAI-format schemas, trimmed: parameter descriptions only where the name isn't enough (it's most of the cost)."""
+    out = []
+    for n in names:
+        t = TOOLS[n]
+        props = {k: ({kk: vv for kk, vv in v.items() if kk != "description"} if k not in KEEP_DESC else v)
+                 for k, v in t.params.items()}
+        out.append({"type": "function", "function": {"name": t.name, "description": t.desc,
+                                                      "parameters": {"type": "object", "properties": props, "required": list(t.required)}}})
+    return out
+
+
+def select(text: str, limit: int = 20) -> list[str]:
+    """All of them, always: picking by keyword left "Claude Rehaan and tell him..." without the call tool. Short
+    descriptions keep the list around 900 tokens."""
+    return list(TOOLS)[:limit]
+
+
+def fix_args(name: str, args: dict, said: str) -> dict:
+    """Arguments that carry a time or a count are checked against what he actually said: a model dropped "at 5 pm" and
+    would have rung Rehaan at once. What the words say wins over what the model filled in."""
+    args = dict(args or {})
+    low = (said or "").lower()
+    if name == "call_person":
+        from batsy import instant, phonecall
+        from batsy.learning import norm
+
+        m = phonecall.CALL.match(phonecall.FILLER.sub("", norm(said)).strip())
+        clock = f"{m['lead']} {m['mid'] or ''}".strip() if m else ""
+        found = instant._when(clock) if clock else None
+        if found and not re.search(r"\d|noon|tomorrow|tonight|morning|evening|afternoon|monday|tuesday|wednesday|thursday|"
+                                   r"friday|saturday|sunday", str(args.get("when") or ""), re.I):
+            args["when"] = clock
+        elif not found and re.fullmatch(r"(?i)now|right now|immediately|asap|", str(args.get("when") or "").strip()):
+            args["when"] = ""
+    if name == "slice_model" and not args.get("size_mm"):
+        m = re.search(r"(\d+(?:\.\d+)?)\s*(?:mm|millimet\w*)\b", low)
+        if m and re.search(r"\b(?:resize|scale|shrink|make it|size)\b", low):
+            args["size_mm"] = float(m.group(1))
+    if name == "slice_model" and not args.get("copies"):
+        m = re.search(r"\b(?:slice|print|make)\s+(\d{1,2}|two|three|four|five|six)\b(?! ?mm)", low)
+        words = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+        if m:
+            args["copies"] = words.get(m.group(1)) or int(m.group(1))
+    return args
+
+
+def run(app, name: str, args: dict) -> tuple[str, bool]:
+    t = TOOLS.get(name)
+    if t is None:
+        return f"No tool called {name}.", False
+    try:
+        out = t.fn(app, **{k: v for k, v in (args or {}).items() if k in t.params})
+    except TypeError as e:
+        return f"{name} needs different arguments ({e}).", False
+    except Exception as e:
+        log.exception("tool %s", name)
+        return f"{name} failed: {e}", False
+    if isinstance(out, tuple):
+        return str(out[0]), bool(out[1])
+    return str(out), True
+
+
+# --- the reflexes: the old pattern handlers, reached with a clean command --------------------------------------------
+def _legacy(app, text: str) -> tuple[bool, str]:
+    """Run a command through Batsy's existing handlers (lights, music, volume, files, system, 40 more), catching
+    what they say instead of speaking it."""
+    said, old = [], app._reply
+    app._reply = lambda t, *a, **k: said.append(t)
+    try:
+        handled = app.local_command(text)
+    finally:
+        app._reply = old
+    return bool(handled), " ".join(said).strip()
+
+
+@tool("command", "Run an everyday command by its plain words: music, volume, lights, files, inbox, system status, camera, timers, notes, browser. For what the other tools don't cover. E.g. 'play some jazz', 'turn the light off', 'volume to 40'.",
+      {"text": _s("the command, in plain words")}, ("text",),
+      tags=r"play|pause|next|skip|song|music|volume|louder|quieter|light|lamp|open|close|file|inbox|sent|battery|cpu|"
+           r"memory|wifi|screen|camera|timer|note|brain|browser|spotify|speaker|mute|restart|shut|brightness|night",
+      acts=True, always=True)
+def t_command(app, text: str):
+    from batsy.learning import norm
+
+    handled, said = _legacy(app, text)
+    if handled:
+        return said or "Done.", True
+    return f"No command matched '{text}'.", False
+
+
+# --- the company --------------------------------------------------------------------------------------------------------
+@tool("company_orders", "The company right now: orders ready to deliver, printing, quoted, who owes what, profit.",
+      tags=r"order|orders|company|deliver|ready|owe|owed|paid|quote|price|profit|customer|invoice|rehaan|karan|clamp|wedge|probe|bridge")
+def t_orders(app):
+    from batsy import world
+
+    return "\n".join(world._company(app)) or "No orders."
+
+
+@tool("company_deliver", "Mark an order delivered. Which: an order's name, a customer ('Rehaan's order') or 'all'. If ambiguous the receipt lists choices: ask him.",
+      {"which": _s("order name, customer, or 'all'")}, ("which",), tags=r"deliver|delivered|handed|gave|dropped off", acts=True, needs=r"deliver|handed|hand over|gave|dropped|picked up|collected|took|received|got it|reached")
+def t_deliver(app, which: str):
+    from batsy.learning import norm
+    from batsy.shop import voice
+
+    said = voice.deliver(app, norm(f"{which} was delivered"))
+    if not said:
+        return f"Couldn't read '{which}' as an order.", False
+    return said, said.startswith("Marked")
+
+
+@tool("company_paid", "Record a payment received ('Rehaan paid 60'). Without an amount, the whole of what's owed.",
+      {"who": _s("customer or order"), "amount": {"type": "number"}}, ("who",), tags=r"paid|payment|pay|owes|received", acts=True, needs=r"paid|pay|payment|received|gave me|owes?|settled")
+def t_paid(app, who: str, amount: float = 0):
+    from rapidfuzz import fuzz
+
+    from batsy.shop import db, jobs, voice
+
+    rows = db.q("SELECT o.id, o.title, o.price, o.price_override, o.paid, o.status, c.name AS cust FROM orders o "
+                "LEFT JOIN customers c ON c.id = o.customer_id WHERE o.status != 'cancelled'")
+    cand = [r for r in rows if ((r["cust"] or "x").split()[0].lower() in who.lower()
+                                or fuzz.token_set_ratio(voice._key(who, r["cust"] or ""), voice._key(r["title"], r["cust"] or "")) >= 80)
+            and (r["price_override"] if r["price_override"] is not None else r["price"] or 0) > (r["paid"] or 0)]
+    if not cand:
+        return f"Nothing is owed that matches {who}.", False
+    if len(cand) > 1 and not (amount and len(cand) == 1):
+        return "Which one? Owed: " + "; ".join(f"{r['title']} ({r['cust']}) ₹{round((r['price_override'] if r['price_override'] is not None else r['price'] or 0) - (r['paid'] or 0))}" for r in cand), False
+    r = cand[0]
+    owed = (r["price_override"] if r["price_override"] is not None else r["price"] or 0) - (r["paid"] or 0)
+    jobs.edit_order(r["id"], "Jonathan", paid=(r["paid"] or 0) + (amount or owed))
+    left = max(0, owed - (amount or owed))
+    return f"Recorded ₹{round(amount or owed)} paid for {r['title']}" + (f"; ₹{round(left)} still owed." if left else "; paid in full."), True
+
+
+@tool("company_quote", "Set the price (₹) of an order.", {"order": _s("the order's name"), "price": {"type": "number"}},
+      ("order", "price"), tags=r"quote|price|charge|cost|rupees|₹", acts=True, needs=r"quote|price|charge|cost|rupees|₹|\\brs\\b|sell")
+def t_quote(app, order: str, price: float):
+    from batsy.learning import norm
+    from batsy.shop import voice
+
+    said = voice.set_price(app, norm(f"quote {order} at {int(price)} rupees"))
+    return (said or f"I couldn't find an order called {order}."), bool(said and said.startswith("Quoted"))
+
+
+@tool("company_add", "Add a model, or what Rehaan/Karan sent, or the latest slice or print, to the company as an order.",
+      {"what": _s("a model name, 'the latest slice', 'the latest print', or 'what Rehaan sent'")}, ("what",),
+      tags=r"add .*company|company order|new order|make an order", acts=True, needs=r"add|put|make|order|company|job")
+def t_company_add(app, what: str):
+    from batsy.learning import norm
+    from batsy.shop import voice
+
+    said = voice.handle(app, norm(f"add {what} to the company"))
+    return (said or "I couldn't add that."), bool(said and said.lower().startswith("added"))
+
+
+# --- calls ------------------------------------------------------------------------------------------------------------
+@tool("call_person", "Phone someone now or at a time and say or ask something as Jonathan's assistant. Names: the phone's contacts or earlier calls.",
+      {"who": _s("name, a number, or 'me'"), "message": _s("what to say or ask, e.g. 'ask if he is coming tomorrow'"),
+       "when": _s("optional, e.g. 'at 5 pm' or 'tomorrow at nine'")}, ("who",),
+      tags=r"call|phone|ring|dial|callback", acts=True, needs=r"call|phone|ring|dial|tell|ask|let .* know|message|contact|claude|callback|speak to|talk to")
+def t_call(app, who: str, message: str = "", when: str = ""):
+    from batsy import phonecall
+    from batsy.learning import norm
+
+    text = norm(f"{when} call {who}" + (f" and {message}" if message else "")).strip()
+    said = phonecall.handle(app, text)
+    return (said or f"I couldn't place a call to {who}."), bool(said and re.match(r"(?:Calling|Okay, I'll call)", said))
+
+
+@tool("call_cancel", "Cancel a scheduled call (to move it: cancel, then schedule the new time with call_person).",
+      {"who": _s("whose call, or empty for all")}, tags=r"cancel|don't call|never mind the call|move the call|reschedule|call to", acts=True, needs=r"cancel|don'?t call|do not call|never ?mind|scrap|forget|skip|move|reschedule|postpone|instead|change|stop the call")
+def t_call_cancel(app, who: str = ""):
+    from batsy import phonecall
+
+    gone = phonecall.cancel_scheduled(who)
+    if not gone:
+        return f"No scheduled call{' to ' + who if who else ''}.", False
+    return "Cancelled: " + "; ".join(f"{c['name'] or c['num']} {phonecall._say_time(__import__('datetime').datetime.fromtimestamp(c['t']))}"
+                                     for c in gone), True
+
+
+@tool("calls_pending", "Scheduled calls, callers waiting for an answer, and the last call's summary.",
+      tags=r"call|called|rang|phone|callback|scheduled")
+def t_calls(app):
+    from batsy import world
+
+    return "\n".join(world._calls(app)) or "No calls scheduled or waiting."
+
+
+# --- 3D printing --------------------------------------------------------------------------------------------------------
+def _model_path(app, name: str) -> Path | None:
+    from batsy import focus, slicer
+    from batsy.learning import norm
+
+    if name and not re.fullmatch(r"(?:it|this|that|the (?:file|model|stl|3mf|piece|part)|that file|this file)", name.lower()):
+        p = slicer._named_model(norm(name)) or slicer.resolve_model(norm(name))
+        if p:
+            return Path(p)
+    got = focus.resolve(app, "model")
+    return Path(got[1]["path"]) if got and got[1].get("path") else None
+
+
+@tool("slice_model", "Slice a 3D model to G-code. Defaults: the model being talked about, the last preset, as-sent position. Handles 3MF. Runs in the background and announces when done.",
+      {"model": _s("name, or empty for the current one"), "preset": _s("fast, nicee (default) or fineeee (highest quality)"),
+       "size_mm": {"type": "number", "description": "scale so the longest side is this many mm"},
+       "copies": {"type": "integer", "description": "how many on one plate"},
+       "tweaks": _s("anything else in words: 'lower brim', 'no supports', 'layer height 0.12'")},
+      tags=r"slice|reslice|slicing|resize|scale|shrink|enlarge|brim|support|copies|preset|quality", acts=True, needs=r"slice|slic|resize|scale|shrink|enlarge|print|copies|brim|support|quality|preset|layer|gcode|g-code|reslice")
+def t_slice(app, model: str = "", preset: str = "", size_mm: float = 0, copies: int = 1, tweaks: str = ""):
+    from batsy import printagent, slicer
+
+    path = _model_path(app, model)
+    if path is None:
+        return "I don't know which model. Send one, or say its name.", False
+    if getattr(app, "_slicing", False) or slicer._busy.locked():
+        return "I'm already slicing one; give me a minute.", False
+    last = printagent.recall() or {}
+    proc = preset.strip().lower() or last.get("process") or slicer.settings().get("default", slicer.DEFAULT_PROCESS)
+    try:
+        ms = slicer.usable([path])
+        if size_mm:
+            ms[0], _ = slicer.resize(ms[0], float(size_mm), "mm", None)
+        ms = ms * max(1, min(12, int(copies or 1)))
+        name, pfile = slicer._process_file(proc)
+        base = {**slicer.flatten(__import__("json").loads(pfile.read_text()), "process")}
+        overrides, _notes = slicer.plan(tweaks, base) if tweaks else ({}, [])
+    except Exception as e:
+        return f"I couldn't prepare that: {e}", False
+
+    def work():
+        app._slicing = True
+        try:
+            with slicer._busy:
+                r = slicer.slice_model(ms[0], name, overrides, "custom" if overrides else "", others=ms[1:])
+            app.slice_last = {"model": str(ms[0]), "process": name, "overrides": overrides, "result": r,
+                              "models": [str(m) for m in ms]}
+            printagent.remember({"model": str(ms[0]), "process": name, "overrides": overrides, "result": r,
+                                 "others": [str(m) for m in ms[1:]]})
+            try:
+                from batsy import plate, vault_capture
+
+                plate.done(ms)
+                vault_capture.sliced(r, str(ms[0]))
+                slicer.show_3d(app)  # the slicing in 3D, as the old path did
+            except Exception:
+                log.debug("slice extras", exc_info=True)
+            app.announce(slicer.describe(ms[0], r))
+        except Exception as e:
+            app.announce(f"The slice failed: {e}")
+        finally:
+            app._slicing = False
+
+    threading.Thread(target=work, daemon=True, name="slicing").start()
+    what = ms[0].stem.replace("_", " ")
+    return (f"Slicing {what}" + (f" ×{len(ms)}" if len(ms) > 1 else "") + f" with {name}"
+            + (f" at {size_mm:g} mm" if size_mm else "") + ". I'll announce it when it's done."), True
+
+
+@tool("printer", "The 3D printer: status, start the latest slice (asks if the bed is clear), pause, resume, stop, preheat.", {"action": _s("status | start | pause | resume | stop | preheat")}, ("action",),
+      tags=r"print|printer|printing|nozzle|bed|pause|resume|cancel|stop the print|preheat|filament|how long", acts=True)
+def t_printer(app, action: str):
+    from batsy import context
+    from batsy.learning import norm
+
+    a = action.lower().strip()
+    if a == "status":
+        from batsy import focus
+
+        lines = context._printer(app)
+        if not lines:  # (no live printer object: the status file the HP streams)
+            pr = focus._print()
+            lines = [f"Print: {pr[1]}, {pr[3]} ({focus._ago(pr[2])})."] if pr else ["No print is running."]
+        return "\n".join(lines), True
+    text = {"start": "print it", "pause": "pause the print", "resume": "resume the print", "stop": "stop the print",
+            "preheat": "preheat the printer"}.get(a)
+    if not text:
+        return f"Unknown printer action {action}.", False
+    handled, said = _legacy(app, norm(text))
+    return (said or "Done."), handled
+
+
+# --- trackers, to-dos, mail, memory ---------------------------------------------------------------------------------------
+@tool("tracker", "Things he keeps track of (hackathon, application, course): their deadlines; start or stop tracking one.", {"action": _s("status | add | stop"), "name": _s("what it's called")}, ("action", "name"),
+      tags=r"track|deadline|application|hackathon|due|submit|apply|registration|round", acts=True, needs=r"track|watch|follow|deadline|application|due|monitor|keep an eye")
+def t_tracker(app, action: str, name: str):
+    from batsy import tracker
+    from batsy.learning import norm
+
+    text = {"status": f"when is the {name} deadline", "add": f"keep track of {name}", "stop": f"stop tracking {name}"}.get(action.lower())
+    if not text:
+        return f"Unknown tracker action {action}.", False
+    said = tracker.handle(app, norm(text))
+    return (said or f"I'm not tracking anything called {name}."), bool(said) and action.lower() == "status" or bool(said)
+
+
+@tool("reminder", "Set a reminder or a to-do for a time ('remind me to take the clamps to college at 12:30').",
+      {"what": _s("the thing"), "when": _s("when: 'at 5 pm', 'tomorrow morning'")}, ("what",),
+      tags=r"remind|reminder|todo|to-do|alarm|later|tomorrow at|at \d", acts=True, needs=r"remind|reminder|remember to|forget|alarm|timer")
+def t_reminder(app, what: str, when: str = ""):
+    from batsy.learning import norm
+
+    handled, said = _legacy(app, norm(f"remind me to {what} {when}".strip()))
+    return (said or "Done."), handled
+
+
+@tool("agenda", "Jonathan's to-dos and what's coming up this week.", tags=r"to-?do|today|tomorrow|plan|schedule|week|busy|free|agenda|coming up|have to")
+def t_agenda(app):
+    from batsy import context
+
+    return "\n".join(context._todo()) or "Nothing on the list."
+
+
+@tool("mail", "Important recent email (what it says, deadlines in it).", tags=r"mail|email|inbox|reply|replied|result|message from")
+def t_mail(app):
+    from batsy import context
+
+    return "\n".join(context._mail()) or "No important mail."
+
+
+@tool("recall", "Search what Jonathan and Batsy talked about before (days or weeks ago).", {"query": _s("what to look for")},
+      ("query",), tags=r"remember|recall|last time|before|earlier|yesterday|days? ago|did i|what did|we (?:talked|spoke)|you (?:said|told)")
+def t_recall(app, query: str):
+    from batsy import persona
+
+    return persona.recall(query) or "I don't have anything about that.", True
+
+
+@tool("remember", "Keep a fact about Jonathan or his world for later ('Rehaan's college is Saveetha').",
+      {"fact": _s("the fact, in one sentence")}, ("fact",), tags=r"remember that|note that|keep in mind|don't forget", acts=True, needs=r"remember|note|keep in mind|forget|fyi|for your info|so you know")
+def t_remember(app, fact: str):
+    from batsy.memory_store import get_store
+
+    try:
+        get_store().add_fact(fact[:300])
+    except Exception as e:
+        return f"I couldn't save that: {e}", False
+    return "Saved.", True
+
+
+# --- the expert -------------------------------------------------------------------------------------------------------------
+@tool("ask_claude", "THE EXPERT. Hand over ONLY something new or hard that none of your tools can do: writing or fixing "
+      "code, a design, deep multi-step research, analysing a document or an image. Never for things your tools cover "
+      "(slicing, orders, calls, reminders, music, status). Claude speaks the answer itself.",
+      {"task": _s("the whole request, with the context it needs")}, ("task",), speaks=True, acts=True, always=True)
+def t_claude(app, task: str):
+    brain = app.brain
+    if not brain.claude_ok:
+        return "Claude isn't available right now (its usage limit).", False
+    brain.last_claude_t = time.time()
+    spoken, actions = [], []
+    from batsy import world
+
+    brain._claude(task, world.block(app, task, limit=1800), lambda s: (spoken.append(s), app._reply(s)),
+                  lambda k, a: None, None, actions)  # (it gets what Batsy knows right now, too)
+    return " ".join(spoken) or "Claude had nothing to add.", True

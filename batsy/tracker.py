@@ -28,12 +28,22 @@ FILE = DATA_DIR / "tracking.json"
 GITHUB_USER = "jonathanvineet"
 _lock = threading.RLock()
 START = re.compile(r"\b(?:keep (?:a )?track|track|follow|watch)(?: of)?(?: that)?(?:,)? (?:i'?m |i am )?(?:doing |participating in |"
-                   r"taking part in |working on |in |taking )?(?:the |a |my )?(?P<name>.+?)(?: for me)?$|"
+                   r"taking part in |working on |in |on |over |for |taking )?(?:the |a |my )?(?P<name>.+?)(?: for me)?$|"
                    r"\bi'?m (?:doing|participating in|taking part in|in|taking) (?:the |a )?(?P<name2>.+?)[,.]? "
                    r"(?:so )?(?:keep track|track it|keep (?:an )?eye)")
 HEARD = {"scalar": "scaler", "whisper": "wispr", "wisper": "wispr", "wisprflow": "wispr", "whisperflow": "wispr"}
 STOP = {"the", "and", "with", "from", "for", "about", "this", "that", "doing", "something", "similar", "keep", "track",
         "hackathons", "event", "thing", "program", "programme", "batsy", "also"}
+
+
+BUILD = re.compile(r"hackathon|\bhack\b|\bfest\b|\bjam\b|buildathon|codeathon|datathon|competition|contest|challenge|developer|"
+                   r"devpost|open ?source|\bctf\b|\bcup\b|startup|demo day", re.I)
+
+
+def wants_repo(t: dict) -> bool:
+    """Only something you BUILD gets a GitHub question (a hackathon, a competition): a college application, a course,
+    an exam or an appointment never does ("it asked for GitHub for the Centrale Nantes application")."""
+    return bool(BUILD.search(f"{t.get('name', '')} {t.get('summary', '')}")) or bool(t.get("repo"))
 
 
 def _load() -> list[dict]:
@@ -193,6 +203,8 @@ def start(app, name: str, page: dict | None = None) -> str:
             return "Which one? I can't see a page open in the browser. Say its name."
     if page:
         name = _page_name(page.get("title") or "", page.get("url") or "")
+    name = re.sub(r"(?i)\bcentral(?:e)? (?:lands?|nants?|nance|nontes|nonts|nance)\b", "Centrale Nantes", name)  # (heard)
+    name = re.sub(r"(?i)^(?:on|over|about|for) (?:the )?", "", name.strip(" .,"))
     name = " ".join(HEARD.get(w, w) for w in name.strip(" .,").split())
     name = re.sub(r"\b(?:or something(?: similar)?|or so|and stuff)\b", "", name).strip(" ,")
     with _lock:
@@ -285,6 +297,8 @@ def refresh(app, tid: int, first: bool = False) -> None:
                 json_mode=True))
             summary = j.get("summary") or summary
             for x in j.get("timeline") or []:
+                if not isinstance(x, dict):  # (the model sometimes lists plain strings: it crashed the tracker)
+                    x = {"what": str(x), "when": str(x)}
                 words = str(x.get("when") or "")
                 if not re.search(r"\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|monday|tuesday|wednesday|thursday|"
                                  r"friday|saturday|sunday|tomorrow", words, re.I):
@@ -297,6 +311,18 @@ def refresh(app, tid: int, first: bool = False) -> None:
                                                                r"changed|delay", text, re.I))})
         except (ValueError, TypeError, OSError):
             pass
+    from rapidfuzz import fuzz
+
+    for r in rows:  # the mail reader found each mail's own deadline: the model dated a "deadline approaching" reminder
+        due = (r["due"] or "").strip()  # as the day it arrived ("today"), not the 15th it names
+        if not due:
+            continue
+        sent = dt.datetime.fromtimestamp(r["t"]).date().isoformat()
+        timeline = [x for x in timeline if not (x["when"][:10] == sent and sent != due[:10]
+                                                and fuzz.token_set_ratio(x["what"].lower(), r["subject"].lower()) >= 45)]
+        what = "Submission deadline" if re.search(r"deadline|submi", r["subject"], re.I) else \
+            re.sub(r"^[^\w(]+", "", r["subject"])[:60]  # (not the whole subject: it repeats the tracker's own name)
+        timeline.append({"what": what, "when": due, "source": "email", "changed": False})
     future = [x for x in timeline if x["when"][:10] >= dt.date.today().isoformat()]
     if not any(re.search(r"submi|deadline|final|demo|close", x["what"], re.I) for x in future) \
             and (first or not t.get("asked_claude")) and (rows or links):
@@ -544,7 +570,7 @@ def check_repos() -> None:
     for t in items:
         if t.get("stopped"):
             continue
-        if not t.get("repo"):
+        if not t.get("repo") and wants_repo(t):
             hit = next((r for r in repos if r.get("created_at", "") >= dt.datetime.fromtimestamp(t["started"] - 7 * 86400)
                         .strftime("%Y-%m-%d") and any(k in f"{r['name']} {r.get('description') or ''}".lower()
                                                      for k in t["keywords"])), None)
@@ -936,13 +962,17 @@ def handle(app, n: str) -> str | None:
                     + (" The wiring is in your brain note." if t.get("wiring") else ""))
         bits = [f"{t['name']}:"]
         if s["round"]:
-            bits.append(f"{s['round']['what']}, {_when(s['round']['when'])}.")
+            days = (s["left_s"] or 0) // 86400
+            bits.append(f"{s['round']['what']}, {_when(s['round']['when'])}"
+                        + (f", {days} days left." if days >= 2 else ", less than 2 days left." if s["left_s"] is not None else "."))
         if s["end"] and s["end"] != s["round"]:
             bits.append(f"It ends with {s['end']['what'][:1].lower() + s['end']['what'][1:]}, {_when(s['end']['when'])}.")
         if not s["round"] and not s["end"]:
             bits.append("I haven't found its dates yet.")
         r = s["repo"]
-        bits.append(f"Your repo {r['name'].split('/')[-1]} has {r.get('today', 0)} commits today." if r else
-                    "I'll link your GitHub repo as soon as you create it.")
+        if r:
+            bits.append(f"Your repo {r['name'].split('/')[-1]} has {r.get('today', 0)} commits today.")
+        elif wants_repo(t):
+            bits.append("I'll link your GitHub repo as soon as you create it.")
         return " ".join(bits)
     return None

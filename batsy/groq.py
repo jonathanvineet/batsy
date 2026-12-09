@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+import urllib.error
 import urllib.request
 
 log = logging.getLogger("batsy.groq")
@@ -72,7 +73,7 @@ def _stream_one(messages: list[dict], max_tokens: int, model: str, effort: str =
                 yield piece
 
 
-def chat(messages: list[dict], tools: list[dict] | None = None, max_tokens: int = 600) -> tuple[str, list[dict]]:
+def chat(messages: list[dict], tools: list[dict] | None = None, max_tokens: int = 600, prefer: str | None = None) -> tuple[str, list[dict]]:
     """One answer that may call Batsy's tools. Takes and returns Ollama-style messages and calls (the local
     model's loop runs unchanged): (text, [{"function": {"name", "arguments": {...}}}])."""
     out, ids = [], []
@@ -91,7 +92,7 @@ def chat(messages: list[dict], tools: list[dict] | None = None, max_tokens: int 
         else:
             out.append({"role": m["role"], "content": m.get("content", "")})
     msg, last = None, None
-    for model in _up():
+    for model in _up(prefer):
         body = {"model": model, "messages": out, "temperature": 0.3, "max_completion_tokens": max_tokens}
         if model.startswith("openai/gpt-oss"):
             body["reasoning_effort"] = "low"
@@ -104,6 +105,17 @@ def chat(messages: list[dict], tools: list[dict] | None = None, max_tokens: int 
             with urllib.request.urlopen(req, timeout=30) as r:
                 msg = json.loads(r.read())["choices"][0]["message"]
             break
+        except urllib.error.HTTPError as e:
+            if e.code == 400:  # the model wrote a malformed tool call: its slip, not an outage. Next model for this
+                last = e       # one (one 400 used to rest the primary model for two minutes: everything after it failed)
+                try:
+                    body_txt = e.read().decode(errors="replace")[:260]
+                except Exception:
+                    body_txt = ""
+                log.info("groq %s: 400, trying the next model: %s", model, body_txt)
+                continue
+            _rest(model, e)
+            last = e
         except Exception as e:
             _rest(model, e)
             last = e

@@ -182,6 +182,7 @@ class Batsy:
         self.cfg = cfg
         self.voice = voice
         self.speaker = Speaker(cfg, enabled=speak)
+        self.speaker.gate = self._may_speak
         from batsy import selfctl as _selfctl
 
         _selfctl.restore(self)  # what was muted before a restart stays muted
@@ -371,6 +372,13 @@ class Batsy:
         """A typed reply while Batsy is waiting for yes / no: it's the answer, not a new request."""
         req = getattr(self, "confirm_request", None)
         if not req or req["done"].is_set():
+            from batsy import web
+
+            yes = safety.answer(text)
+            if yes is not None and len(web.CONFIRMS._items) == 1:  # a yes / no card on the phone or website: typing
+                cid = next(iter(web.CONFIRMS._items))  # "yes" in the chat answers it (it became a new chat message,
+                web.CONFIRMS.answer(cid, yes)          # and the card gave up after 3 minutes: "Okay, I won't call")
+                return True
             return False
         if req.get("parked") and safety.answer(text) is None:
             # not a yes or a no: you've moved on to something new, so the waiting question is dropped (a no)
@@ -476,6 +484,18 @@ class Batsy:
         for a follow-up, and close the screen."""
         self.speaker.stop()  # silence first: cancelling the rest can take a moment
         self.conversation_ended = time.time()
+        try:  # a conversation Batsy was leading ends too: good night's "anything tomorrow?", its lights-off
+            self.routines.capture = None
+            self._lights_off_pending = None
+        except Exception:
+            pass
+        try:  # and a yes/no it's waiting on (on the phone / website): "no" (a stuck request waited 3 minutes there)
+            from batsy import web
+
+            for cid in list(web.CONFIRMS._items):
+                web.CONFIRMS.answer(cid, False)
+        except Exception:
+            pass
         if self.ears is not None:
             self.ears.cancel.set()  # cut off a recording in progress
         abort = getattr(self, "_turn_abort", None)
@@ -679,7 +699,7 @@ class Batsy:
             model3d.VIEWER.open(path)
             return path.name
         self._open(str(path))
-        if self.overlay.enabled and path.suffix.lower() in docs.PDF | docs.IMAGES:
+        if self.overlay.enabled and not self.cockpit and path.suffix.lower() in docs.PDF | docs.IMAGES:
             try:
                 self.overlay.image(docs.render(path, 1) if path.suffix.lower() in docs.PDF else path, path.name)
             except Exception as e:
@@ -821,11 +841,55 @@ class Batsy:
         self.events = (self.events + [{"id": (self.events[-1]["id"] + 1) if self.events else int(time.time()),
                                        "t": time.time(), "kind": kind, "title": title, "text": text, **extra}])[-20:]
 
-    def announce(self, text: str) -> None:
+    def attended(self) -> bool:
+        """Does the camera see him: seen in the last two minutes. (No camera, or private mode: can't tell, so yes.)
+        Asleep (night mode) is no."""
+        pr = getattr(self, "presence", None)
+        ck = getattr(self, "cockpit", None)
+        if ck is not None and getattr(ck, "night", False) and time.time() < getattr(ck, "asleep_until", 0):
+            return False
+        from batsy import presence
+
+        if presence.private():
+            return True
+        try:
+            limit = float(self.cfg.get("voice.mute_after_unseen"))
+        except (KeyError, TypeError, ValueError):
+            limit = 120.0
+        if pr is None or not getattr(pr, "is_alive", lambda: False)():
+            try:  # the watcher isn't up yet (just started or restarted): when it last saw him, from before
+                return time.time() - float(presence.SEEN_FILE.read_text()) < limit
+            except (OSError, ValueError):
+                return True  # never seen: can't tell
+        return time.time() - getattr(pr, "last_seen", time.time()) < limit
+
+    def _may_speak(self, text: str) -> bool:
+        """The speaker's gate. When the camera can't see him Batsy keeps quiet on its own initiative (announcements,
+        alerts, welcomes), and says it when he's back (missed.py). Never gated: an answer in a turn he started."""
+        try:
+            if self.cfg.get("voice.mute_when_away") is False:
+                return True
+        except (KeyError, TypeError, AttributeError):
+            pass
+        if self.attended():
+            return True
+        # unseen: only an answer to something he SAID ALOUD is spoken. A request typed from the CLI or sent from the
+        # phone (a restart, "Restarting." / "I'm back.") answers on the screen and the phone, not into an empty room
+        spoken = getattr(self, "_turn_source", "voice") == "voice"
+        return spoken and (self.turn_lock.locked() or time.time() - getattr(self, "last_turn_t", 0) < 90)
+
+    def announce(self, text: str, kind: str = "", force: bool = False) -> None:
         log.info("announce: %s", text)
+        if kind and not force and not self.attended():  # nobody to hear it: kept, and said when he's back (missed.py)
+            try:
+                from batsy import missed
+
+                missed.add(kind, text)
+            except Exception:
+                log.exception("missed")
         self.phone_event(text)
         self.brain.note_announcement(text)
-        self.speaker.say(text)
+        self.speaker.say(text, force=force)
         # A desktop banner only while you're at the laptop: GNOME keeps banners up until you come back, so while you
         # were away (or the cockpit was up) they piled up at the top. Transient: they don't collect in the list either.
         from batsy import idle
@@ -888,6 +952,14 @@ class Batsy:
             typed = req.get("typed_answer")  # answered on the keyboard / phone while Batsy was listening
             heard = typed if typed is not None else (self.stt.transcribe(audio) if audio is not None else "")
             said = safety.answer(heard)
+            if req.get("strict") and typed is None and said is not None and (
+                    len(re.findall(r"[a-z']+", heard.lower())) > 4 or audio is None
+                    or not self.voiceprint.is_owner(audio, strict=True)
+                    or (self.voiceprint.active and self.voiceprint.last_score < 0.7)):
+                # a decision on his behalf (a caller waiting): only a short yes / no in his own voice counts (the
+                # room's "and yeah" said yes to a party for him); else the phone, or 👍 / 👎 to the camera
+                log.info("not taken as his answer (strict): %r", heard)
+                said, heard = None, ""
             if said is None and heard.strip():  # saying the request again ("turn on the light") is a yes
                 from rapidfuzz import fuzz
 
@@ -909,6 +981,9 @@ class Batsy:
 
     def run_turn(self, text: str, source: str, say, abort: threading.Event, confirm) -> str:
         """Run one request through the brain, then honour any restart/reset the tools asked for."""
+        self._turn_source = source  # (a phone call asked by voice is read back first; typed on the phone, it's dialled)
+        if source == "voice":
+            self.last_turn_t = time.time()  # he spoke to Batsy aloud: its answers aren't gated by "away"
         spoke = []
 
         def on_tool(name: str) -> None:
@@ -995,11 +1070,21 @@ class Batsy:
     def restart(self, reason: str = "restart") -> None:
         """Replace this process with a fresh Batsy. The new run reads the reason (same PID, so it can't tell
         from the process itself) and says it's back."""
+        if "run" not in sys.argv[1:3]:  # a one-off `batsy ask` (the daemon was unreachable) is not Batsy: restarting
+            # it re-ran "restart yourself" ~90 times and deleted the real Batsy's socket each time, taking it down
+            log.warning("restart asked of a one-off batsy %s: ignored", " ".join(sys.argv[1:2]))
+            return
         log.info("restarting (%s)", reason)
         os.environ["BATSY_RESTART_REASON"] = reason
         if self.ears:
             self.ears.close()
         SOCKET_PATH.unlink(missing_ok=True)
+        for fd in os.listdir("/proc/self/fd"):  # nothing open carries into the new Batsy: OpenCV's camera handle did
+            try:                                 # (not close-on-exec), and the webcam stayed busy, unreadable
+                if int(fd) > 2:
+                    os.set_inheritable(int(fd), False)
+            except (OSError, ValueError):
+                pass
         os.execv(sys.executable, [sys.executable, "-m", "batsy", *sys.argv[1:]])
 
     def local_command(self, text: str) -> bool:
@@ -1078,6 +1163,13 @@ class Batsy:
             if said:
                 self._reply(said)
             return True
+        from batsy import phonecall
+
+        said = phonecall.decline(self, n) or phonecall.handle(self, n)  # "don't answer" (ringing), "call me and ask…"
+        if said is not None:
+            self._route = "command"
+            self._reply(said)
+            return True
         fixed = self.router.correction(n)  # "no, I meant the printer": the last sentence, done the right way
         if fixed:
             from batsy.router import Decision
@@ -1098,6 +1190,16 @@ class Batsy:
         from batsy.tools import screen
 
         n = _strip_fillers(_norm(text))
+        if re.match(r"(?:open|show me|show|pull up|bring up) (?:everything |all )?(?:what|the files?|the things?|the parts?|"
+                    r"the models?) [a-z]+ (?:just )?(?:sent|said|send|shared|gave)\b", n) and self.inbox.handle(n, text):
+            self._route = "instant"  # "open what Rehaan sent": his files (a learned "open an app" skill took it before)
+            return True
+        if re.fullmatch(r"(?:please )?(?:open|show|start|turn on|switch on)(?: me)?(?: the| my)? (?:camera|webcam|cam)"
+                        r"(?: window| feed)?(?: please)?", n):  # the camera window (it opened a "camera stand" file)
+            said = screen.open_camera(self.cfg)
+            self._route = "instant"
+            self._reply("Camera's on." if said.endswith("open.") else said)
+            return True
         try:
             from batsy import browser
 
@@ -1115,6 +1217,28 @@ class Batsy:
             said = filament.handle(self, n)  # "switch to the black filament", "how much white is left"
         except Exception:
             log.exception("filament")
+            said = None
+        if said:
+            self._route = "instant"
+            self._reply(said)
+            return True
+        try:  # "I got the documents" ticks that to-do off; "yes" to "did you get the documents?" too
+            from batsy import todos_done
+
+            said = todos_done.answer(self, n) or todos_done.said_done(self, n)
+        except Exception:
+            log.exception("todos done")
+            said = None
+        if said:
+            self._route = "instant"
+            self._reply(said)
+            return True
+        try:
+            from batsy import faces, presence
+
+            said = presence.handle(self, n) or faces.handle(self, n)  # "private mode" / "you can watch again" first:
+        except Exception:                                             # "watch" means keep track to the tracker
+            log.exception("presence")
             said = None
         if said:
             self._route = "instant"
@@ -1190,6 +1314,12 @@ class Batsy:
             return True
         from batsy import printagent
 
+        if self._may("print") and printagent.YOURSELF.search(n):  # "just slice the file I sent", "you slice it"
+            said = printagent.slice_without_claude(self, n, why="Okay")
+            if said:
+                self._route = "instant"
+                self._reply(said)
+                return True
         if self._may("print") and printagent.wants(_norm(text), self):  # planning a print: talked through by the print expert, not by rules
             self.print_talk_t = time.time()
             return False
@@ -1297,17 +1427,6 @@ class Batsy:
             return True
         if self._voiceprint_command(n) or self._wake_training(n):
             return True
-        try:
-            from batsy import faces
-
-            said = faces.handle(self, n)  # "learn my face", "who am I", "forget my face"
-        except Exception:
-            log.exception("faces")
-            said = None
-        if said:
-            self._route = "instant"
-            self._reply(said)
-            return True
         said = (calc.answer(text) or instant.answer(self, n, text)) if self._may("info", "todo", "system") else None
         if said:  # maths, time, weather, to-dos, small talk...: no AI
             self._route = "instant"
@@ -1322,6 +1441,9 @@ class Batsy:
             self._reply("Okay.")
             return True
         if ATTENTION.match(n):
+            if re.search(r"\bme\b|\b(?:can|do) you see\b", n) and getattr(getattr(self, "presence", None), "is_alive",
+                                                                       lambda: False)():
+                return False  # "can you see me": the watcher's frames, straight to a look (no window to open)
             said = screen.open_camera(self.cfg)
             if said.endswith("open.") and re.search(r"\bme\b|\b(?:can|do) you see\b", n):
                 time.sleep(1.5)  # "look at me": actually look (the brain takes a frame for Claude), not just open it
@@ -1492,6 +1614,25 @@ class Batsy:
                      mic=lambda: getattr(self, "mic_now", "")).start()
             except Exception:
                 log.exception("clap listener unavailable")
+        try:  # Batsy sees you (presence.py): here/away, welcome back, hand signs; never in private mode
+            from batsy.presence import Presence
+
+            self.presence = Presence(self)
+            self.presence.start()
+        except Exception:
+            log.exception("presence unavailable")
+        try:  # incoming calls on the Android phone at the HP: answered, a message taken
+            from batsy import phonecall
+
+            phonecall.start_watch(self)
+        except Exception as e:
+            log.warning("phone calls: %s", e)
+        try:  # speaks up when it's worth it (deadlines, a call it's about to make, orders waiting)
+            from batsy import nudges
+
+            nudges.start(self)
+        except Exception as e:
+            log.warning("nudges: %s", e)
         ControlServer(self).start()
         if self.cfg.get("phone.enabled"):
             self.hub.start()
@@ -1548,7 +1689,8 @@ class Batsy:
                 elif follow_up and time.time() < self.muted_mic_until:
                     follow_up = False  # "stop listening": no follow-ups either (type, phone or website still work)
                     continue
-                elif follow_up and time.time() - getattr(self, "conversation_ended", 0) < 5:
+                elif follow_up and not wake_only and time.time() - getattr(self, "conversation_ended", 0) < 5:
+                    # (☝️ / the key is you asking to talk: it counts even right after a stop)
                     follow_up = False  # you just ended the conversation: back to waiting for "Batsy"
                     continue
                 elif follow_up:
@@ -1568,6 +1710,7 @@ class Batsy:
                                          min_speech=0.6 if was_wake_only else 0.0)
                     if audio is None or getattr(self, "conversation_ended", 0) > started or \
                             not self.voiceprint.is_owner(audio):
+                        self.routines.end_night_quietly()  # no answer to "anything tomorrow?": sleep well, lights off
                         self.overlay.done()
                         continue
                     self.overlay.think()  # you've stopped talking: the screen shows it's working straight away
@@ -1605,6 +1748,7 @@ class Batsy:
                         (model3d.VIEWER.active() and model3d.parse(_norm(text)) is not None)  # "rotate it", "top view"
                     if _norm(text) in ignore or is_filler(text) or not (awaiting or asked or for_me):
                         log.info("follow-up ignored: %r", text)
+                        self.routines.end_night_quietly()
                         self.overlay.done()
                         continue
                     self.overlay.heard(text)

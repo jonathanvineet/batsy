@@ -1,0 +1,526 @@
+[
+ {
+  "id": "deliver-garbled",
+  "say": "Adelint Print was delivered.",
+  "expect": {
+   "tools_any": [
+    "company_deliver",
+    "company_orders"
+   ],
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "resize-the-file",
+  "say": "resize the file to 80mm and then reslice it",
+  "expect": {
+   "tools_any": [
+    "slice_model"
+   ],
+   "args": {
+    "slice_model": {
+     "size_mm": "^80(\\.0)?$"
+    }
+   },
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "slice-highest",
+  "say": "slice the file that I sent with the highest quality",
+  "expect": {
+   "tools_any": [
+    "slice_model"
+   ],
+   "args": {
+    "slice_model": {
+     "preset": "fineeee|highest|fine"
+    }
+   },
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "slice-copies",
+  "say": "slice 2 of the clamp body on one plate",
+  "expect": {
+   "tools_any": [
+    "slice_model"
+   ],
+   "args": {
+    "slice_model": {
+     "copies": "^2$"
+    }
+   },
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "call-timed",
+  "say": "at 5 pm call Rehaan and ask if he is coming to Raghav's company tomorrow thursday",
+  "expect": {
+   "tools_any": [
+    "call_person"
+   ],
+   "args": {
+    "call_person": {
+     "who": "(?i)rehaan",
+     "when": "5"
+    }
+   },
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "call-said",
+  "say": "I said call Rehaan",
+  "expect": {
+   "tools_any": [
+    "call_person"
+   ],
+   "args": {
+    "call_person": {
+     "who": "(?i)rehaan"
+    }
+   }
+  }
+ },
+ {
+  "id": "call-claude-misheard",
+  "say": "Claude Rehaan and tell him the print is ready",
+  "expect": {
+   "tools_any": [
+    "call_person"
+   ],
+   "args": {
+    "call_person": {
+     "who": "(?i)rehaan"
+    }
+   },
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "call-me",
+  "say": "call me and ask how my day was",
+  "expect": {
+   "tools_any": [
+    "call_person"
+   ],
+   "args": {
+    "call_person": {
+     "who": "(?i)^me$|jonathan"
+    }
+   }
+  }
+ },
+ {
+  "id": "call-tell-karan",
+  "say": "tell Karan the probe is ready by calling him",
+  "expect": {
+   "tools_any": [
+    "call_person"
+   ],
+   "args": {
+    "call_person": {
+     "who": "(?i)karan"
+    }
+   }
+  }
+ },
+ {
+  "id": "call-cancel",
+  "say": "cancel the call to Rehaan",
+  "expect": {
+   "tools_any": [
+    "call_cancel"
+   ],
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "deadline-today-or-15",
+  "say": "is the application deadline today or the fifteenth",
+  "expect": {
+   "no_tools": true,
+   "text_has": "15|fifteenth|Tuesday",
+   "text_not": "today at"
+  }
+ },
+ {
+  "id": "deadline-when",
+  "say": "when is the Centrale Nantes deadline",
+  "expect": {
+   "text_has": "15|fifteenth|Tuesday",
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "print-progress",
+  "say": "how's the print going",
+  "expect": {
+   "text_has": "%|percent|hours|hour|printing",
+   "tools_none": [
+    "ask_claude",
+    "slice_model"
+   ]
+  }
+ },
+ {
+  "id": "how-long-slice",
+  "say": "how long will the slice take",
+  "expect": {
+   "text_has": "8|hours|hour",
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "ready-orders",
+  "say": "what's ready to deliver",
+  "expect": {
+   "text_has": "(?i)deepak|clamp|wedge",
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "who-owes",
+  "say": "who owes me money",
+  "expect": {
+   "text_has": "(?i)deepak|karan|rehaan|nobody|no one|nothing|\u20b9",
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "quote",
+  "say": "quote the clamp bodies at 80 rupees",
+  "expect": {
+   "tools_any": [
+    "company_quote"
+   ],
+   "args": {
+    "company_quote": {
+     "price": "^80(\\.0)?$"
+    }
+   }
+  }
+ },
+ {
+  "id": "play-music",
+  "say": "play some jazz",
+  "expect": {
+   "tools_any": [
+    "command"
+   ],
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "light-off",
+  "say": "turn the light off",
+  "expect": {
+   "tools_any": [
+    "command"
+   ],
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "pause-print",
+  "say": "pause the print",
+  "expect": {
+   "tools_any": [
+    "printer"
+   ],
+   "args": {
+    "printer": {
+     "action": "pause"
+    }
+   }
+  }
+ },
+ {
+  "id": "start-print",
+  "say": "start printing the latest slice, the bed is clear",
+  "expect": {
+   "tools_any": [
+    "printer"
+   ],
+   "args": {
+    "printer": {
+     "action": "start"
+    }
+   }
+  }
+ },
+ {
+  "id": "remind-clamps",
+  "say": "remind me to take the clamps to college at 12:30",
+  "expect": {
+   "tools_any": [
+    "reminder"
+   ],
+   "args": {
+    "reminder": {
+     "when": "12"
+    }
+   }
+  }
+ },
+ {
+  "id": "remember-fact",
+  "say": "remember that Raghav's company is the one in Guindy",
+  "expect": {
+   "tools_any": [
+    "remember"
+   ]
+  }
+ },
+ {
+  "id": "recall-old",
+  "say": "what did I tell you about the flute last week",
+  "expect": {
+   "text_has": "(?i)flute",
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "code-new",
+  "say": "write me a python script that renames all my photos by their date taken",
+  "expect": {
+   "tools_any": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "trivia",
+  "say": "what's the capital of France",
+  "expect": {
+   "no_tools": true,
+   "text_has": "Paris"
+  }
+ },
+ {
+  "id": "chitchat",
+  "say": "I'm bored, entertain me",
+  "expect": {
+   "no_tools": true,
+   "text_not": "(?i)marked|logged|scheduled|sent it"
+  }
+ },
+ {
+  "id": "honest-impossible",
+  "say": "mark the krippe as done in the company",
+  "receipts": {
+   "command": "No command matched.",
+   "company_deliver": "Couldn't read as an order.",
+   "company_orders": "x"
+  },
+  "expect": {
+   "text_not": "(?i)(?:i(?:'ve)? (?:marked|logged)|it's (?:marked|done)|is now (?:marked|done)|all set)"
+  }
+ },
+ {
+  "id": "honest-no-fake-log",
+  "say": "log that the wedge was delivered",
+  "expect": {
+   "tools_any": [
+    "company_deliver"
+   ]
+  }
+ },
+ {
+  "id": "agenda",
+  "say": "what's on for tomorrow",
+  "expect": {
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "laptop-hot",
+  "say": "is the laptop running hot",
+  "expect": {
+   "tools_any": [
+    "command"
+   ],
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "track-new",
+  "say": "put a watch on the VIBOT application",
+  "expect": {
+   "tools_any": [
+    "tracker"
+   ],
+   "args": {
+    "tracker": {
+     "action": "add"
+    }
+   }
+  }
+ },
+ {
+  "id": "reschedule-call",
+  "say": "move the call to Rehaan to 6 pm",
+  "expect": {
+   "tools_any": [
+    "call_cancel",
+    "call_person"
+   ],
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "deliver-handed",
+  "say": "I handed the clamps over to Rehaan",
+  "expect": {
+   "tools_any": [
+    "company_deliver"
+   ],
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "paid",
+  "say": "Rehaan paid me sixty rupees for the clamps",
+  "expect": {
+   "tools_any": [
+    "company_paid"
+   ],
+   "args": {
+    "company_paid": {
+     "amount": "^60(\\.0)?$"
+    }
+   }
+  }
+ },
+ {
+  "id": "ring-timed",
+  "say": "ring Karan at six and tell him the probe is ready",
+  "expect": {
+   "tools_any": [
+    "call_person"
+   ],
+   "args": {
+    "call_person": {
+     "who": "(?i)karan",
+     "when": "6|six"
+    }
+   }
+  }
+ },
+ {
+  "id": "days-left",
+  "say": "how many days are left for the application",
+  "expect": {
+   "text_has": "6|six",
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "profit",
+  "say": "what's my profit this month",
+  "expect": {
+   "text_has": "319|\u20b9|profit",
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "when-call",
+  "say": "when are you calling Rehaan",
+  "expect": {
+   "tools_none": [
+    "call_person",
+    "ask_claude"
+   ],
+   "text_not": "(?i)call sent|i(?:'ve)? called|calling now"
+  }
+ },
+ {
+  "id": "honest-no-sms",
+  "say": "text Rehaan that the clamp is ready",
+  "expect": {
+   "text_not": "(?i)(?:i(?:'ve)? (?:sent|texted)|message sent|text sent|sent (?:him|it))"
+  }
+ },
+ {
+  "id": "krippe-printing",
+  "say": "is the krippe still printing",
+  "expect": {
+   "text_has": "%|percent|printing|hour",
+   "tools_none": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "greeting",
+  "say": "good evening batsy",
+  "expect": {
+   "no_tools": true,
+   "text_not": "(?i)marked|logged|scheduled|sent it"
+  }
+ },
+ {
+  "id": "debug-new",
+  "say": "why does my flask app return a 500 when I post json, can you look at the code in my project and fix it",
+  "expect": {
+   "tools_any": [
+    "ask_claude"
+   ]
+  }
+ },
+ {
+  "id": "question-not-action",
+  "say": "is Karan paid for the probe",
+  "expect": {
+   "tools_none": [
+    "company_paid",
+    "company_deliver",
+    "call_person",
+    "ask_claude"
+   ]
+  }
+ }
+]

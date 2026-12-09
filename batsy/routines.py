@@ -93,6 +93,13 @@ class Routines:
             self.app.speak_brief(extra)
 
     def night(self) -> None:
+        import threading
+
+        from batsy.presence import _music
+
+        threading.Thread(target=_music, args=("pause",), daemon=True, name="night-music").start()  # music off too
+        if getattr(self.app, "cockpit", None):
+            self.app.cockpit.good_night()  # the screen down for the night
         target = next_day(dt.datetime.now(), self.cfg.get("routines.day_starts_at"))
         already = get_store().agenda_for(target.isoformat())
         have = f" You already have: {'; '.join(i['text'].rstrip('.!') for i in already)}." if already else ""
@@ -105,9 +112,20 @@ class Routines:
 
         home.off_after_conversation(self.app)  # lights off once this whole good-night talk is over
 
+    def end_night_quietly(self) -> None:
+        """Good night asked "anything tomorrow?" and got no answer it could use (a sleepy "nope" came out as nothing,
+        and Batsy just sat there): it wraps up as if you'd said no."""
+        if not self.capturing or (self.capture or {}).get("count"):
+            return
+        self.capture = None
+        self.app._reply("Okay. Sleep well.")
+        from batsy import home
+
+        home.off_when_done_speaking(self.app)
+
     def _capture_answer(self, n: str) -> bool:
         cap = self.capture
-        if NO_MORE.match(n) and len(n.split()) <= 6:
+        if (NO_MORE.match(n) or re.fullmatch(r"(?:uh |um )?(?:not|nope|no+|na+h?|nothing)\.?", n)) and len(n.split()) <= 6:
             self.capture = None
             self.app._reply("Okay. Sleep well." if cap["count"] == 0 else "All saved. Sleep well.")
             from batsy import home

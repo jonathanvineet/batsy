@@ -22,7 +22,7 @@ from batsy.config import DATA_DIR, MODELS_DIR
 log = logging.getLogger("batsy.faces")
 DIR = MODELS_DIR / "faces"
 STORE = DATA_DIR / "faces.json"
-MATCH = 0.40  # cosine: SFace's own same-person bar is 0.363; a little stricter so a stranger isn't called you
+MATCH = 0.363  # cosine: SFace's own same-person bar (0.40 missed him in the 3 am lamp light: 0.40 flat)
 _lock = threading.Lock()
 _models = {}
 
@@ -32,10 +32,18 @@ def _nets(w: int, h: int):
 
     with _lock:
         if "rec" not in _models:
-            _models["det"] = cv2.FaceDetectorYN.create(str(DIR / "face_detection_yunet_2023mar.onnx"), "", (w, h), 0.8)
+            _models["det"] = cv2.FaceDetectorYN.create(str(DIR / "face_detection_yunet_2023mar.onnx"), "", (w, h),
+                                                       _models.get("score", 0.8))
             _models["rec"] = cv2.FaceRecognizerSF.create(str(DIR / "face_recognition_sface_2021dec.onnx"), "")
         _models["det"].setInputSize((w, h))
         return _models["det"], _models["rec"]
+
+
+def night(on: bool) -> None:
+    """A dim room: a dimmer face still counts as a face (0.6 instead of 0.8)."""
+    _models["score"] = 0.6 if on else 0.8
+    if "det" in _models:
+        _models["det"].setScoreThreshold(_models["score"])
 
 
 def faces(img) -> list[tuple[np.ndarray, tuple[int, int, int, int]]]:
@@ -48,6 +56,36 @@ def faces(img) -> list[tuple[np.ndarray, tuple[int, int, int, int]]]:
         feat = rec.feature(rec.alignCrop(img, f)).flatten()
         out.append((feat / (np.linalg.norm(feat) + 1e-9), tuple(int(v) for v in f[:4])))
     return sorted(out, key=lambda x: -x[1][2] * x[1][3])
+
+
+_kept = {"t": 0.0}
+
+
+def keep_learning(img, seen: list) -> None:
+    """Clearly him (0.5+) in a light or angle not stored yet: that look is added (every few minutes at most, up to
+    60 looks), so recognising him gets quicker and surer in every room light."""
+    if time.time() - _kept["t"] < 300:
+        return
+    best = max(((n, s) for n, s, _ in seen if n), key=lambda x: x[1], default=None)
+    if not best or best[1] < 0.5 or best[1] > 0.8:  # sure it's him, but not a look it already knows well
+        return
+    feats = faces(img)
+    if not feats:
+        return
+    data = _known()
+    looks = data.get(best[0], [])
+    data[best[0]] = (looks + [feats[0][0].tolist()])[-60:]
+    STORE.write_text(json.dumps(data))
+    _kept["t"] = time.time()
+    log.info("kept a new look of %s (%.2f): %d stored", best[0], best[1], len(data[best[0]]))
+
+
+def faces_only(img) -> int:
+    """How many faces (no recognising: a fraction of the work)."""
+    h, w = img.shape[:2]
+    det, _ = _nets(w, h)
+    _, found = det.detect(img)
+    return 0 if found is None else len(found)
 
 
 def _known() -> dict[str, list[list[float]]]:
@@ -79,6 +117,24 @@ def _frames(app, seconds: float, every: float = 0.25):
     from batsy.tools import screen
 
     end = time.time() + seconds
+    from batsy import presence
+
+    watched = presence.frame_path()
+    if not screen.camera_pid() and getattr(getattr(app, "presence", None), "is_alive", lambda: False)() \
+            and not presence.private():  # the watcher has the camera: its newest frames
+        last = 0.0
+        while time.time() < end:
+            try:
+                m = watched.stat().st_mtime
+            except OSError:
+                m = 0
+            if m and m != last and time.time() - m < 3:
+                last = m
+                img = cv2.imread(str(watched))
+                if img is not None:
+                    yield img
+            time.sleep(every)
+        return
     if screen.camera_pid():
         last = 0.0
         while time.time() < end:

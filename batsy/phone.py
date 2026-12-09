@@ -534,6 +534,7 @@ class Hub:
             if self.app.turn_lock.locked():  # Batsy is still working on the last thing: say so, don't go quiet
                 self.app.speaker.say("Got it, right after this one.")
             self.app.overlay.heard(text)
+            self.app._turn_source = "phone"  # (typed on the phone: a call is dialled, not read back for a spoken yes)
             if not self._handled_locally(text, said.append, speak=not body.get("quiet")):
                 aloud = body.get("speak")  # said into the phone's mic: answered out loud from the laptop
                 self.app.run_turn(text, "phone", lambda s: (said.append(s), self.app.speaker.say(s) if aloud else None,

@@ -527,6 +527,24 @@ class Inbox:
                 self.app._reply(said + (f", and on the PC in {pc_user}'s Inbox." if r.get("pc_path") and pc_user else "."))
                 return True
         m = OPEN_FILE.match(n)
+        w = m and re.fullmatch(r"(?:everything |all )?(?:what|the files?|the things?|the parts?|the models?) ([a-z]+) "
+                               r"(?:just )?(?:sent|said|send|shared|gave)(?: me)?", m["rest"])
+        if w:  # "open what Rehaan sent": everything in his latest batch (his clamp came as 3 parts at once)
+            rows = [r for r in received.all_rows(limit=40) if (r.get("sender") or "").lower() == w.group(1)]
+            if rows:
+                batch = [r for r in rows if rows[0]["received"] - r["received"] < 600 and Path(r["path"]).exists()][:8]
+                self.last = self.app.last_file = Path(batch[0]["path"])
+                names = ", ".join(received.spoken(r["name"]) for r in batch)
+                who = rows[0]["sender"]
+                if len(batch) > 1 or not self.app.cockpit:  # several: big on the cockpit and on the iPhone, no overlay
+                    phone = self._to_phone(batch, f"{who}'s files")
+                    if self.app.cockpit:
+                        self.app.cockpit.show_files([r["path"] for r in batch], f"{who} sent")
+                    self.app._reply(f"Here are {who}'s {len(batch)} files: {names}." + (" They're on your phone too." if phone else ""))
+                    return True
+                self.app.open_result(str(Path(batch[0]["path"])))
+                self.app._reply(f"Opening {who}'s {names}.")
+                return True
         if m:
             r = self._find(m["rest"])
             if r and "none" in r:
@@ -543,6 +561,17 @@ class Inbox:
                 self.app._reply(f"Opening {received.spoken(r['name'])}, from {self._say_from(r)}.")
                 return True
         return False
+
+    def _to_phone(self, rows: list[dict], title: str) -> bool:
+        """A notification on the iPhone that opens exactly these files on the website (tap one to see it or spin it)."""
+        from batsy import push
+
+        try:
+            return push.notify(title, ", ".join(Path(r["path"]).stem.replace("_", " ") for r in rows),
+                               tag="files", url="/web/#files/" + ",".join(str(r["id"]) for r in rows)) > 0
+        except Exception as e:
+            log.warning("files to phone: %s", e)
+            return False
 
     def _find(self, said: str) -> dict | None:
         """'the audit report' / 'the file karan sent' / 'karan's last pdf' / 'the photo from yesterday' -> a row.

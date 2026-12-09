@@ -499,6 +499,18 @@ class Printer:
             except Exception:
                 log.exception("tracker")
             self._say(f"The print is done: {st.get('job')}. Let the bed cool before taking it off.")
+            try:  # a company print: logged with its cost, the order ready to deliver, the profit said
+                from batsy.shop import gcode as shop_gcode
+                from batsy.shop import voice as shop_voice
+
+                used = shop_gcode.used(st["gcode"]) if st.get("gcode") else {}
+                hours = (time.time() - (st.get("started") or time.time())) / 3600
+                said = shop_voice.print_finished(self.app, st.get("gcode") or "", st.get("job") or "",
+                                                 used.get("grams", 0), hours)
+                if said:
+                    self._say(said)
+            except Exception:
+                log.exception("company: logging the finished print")
         elif state == "failed":
             self._say(f"The print stopped: {st.get('error') or 'the printer stopped answering'}.")
         elif state == "cancelled":
@@ -558,7 +570,7 @@ class Printer:
             pass
         if self.app is not None:
             try:
-                self.app.announce(text)
+                self.app.announce(text, kind="print")
             except Exception:
                 pass
 
@@ -1070,7 +1082,11 @@ def handle(app, n: str) -> str | None:
                 r"(?:it|that|this)|send (?:it|that) to (?:the )?printer|print (?:it|that|this) now)\b", n):
             m = PRINT.match("print it")  # "okk do it and start printing": the latest slice (it asks "bed clear?" first)
         if m and m["what"] not in ("screen", "the screen", "a document", "this page") and not re.search(r"\bpdf\b|\bpage", n):
-            return _print(app, pr, m["what"], m["proc"])
+            what = m["what"]
+            if re.fullmatch(r"(?:the |that |this |my )?(?:latest|last|current|newest|new|sliced)? ?(?:slice|plate|place|"
+                            r"plates|sliced plate|one|set|sliced one)", what):
+                what = "it"  # "start printing the latest plate" (heard "place"): the last slice
+            return _print(app, pr, what, m["proc"])
     except OSError as e:
         return str(e)
     return None

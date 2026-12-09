@@ -373,6 +373,16 @@ def _stream_status() -> dict:
         return {}
 
 
+def _streaming(st: dict) -> bool:
+    """The print's process is still going: on the HP (its mirrored status is fresh), else here by its pid. (Checking
+    only here marked Rehaan's set "failed at 0%" 30 s into a print the HP was streaming fine.)"""
+    from batsy import printhost
+
+    if printhost.enabled():
+        return printhost.alive(st) or time.time() - (st.get("t") or 0) < 120  # a missed mirror isn't a dead print
+    return _alive(st.get("pid"))
+
+
 def _alive(pid) -> bool:
     import os
 
@@ -410,7 +420,7 @@ def check(app=None) -> None:
     state = st.get("state")
     if state in ("done", "failed", "cancelled"):
         close(r["id"], state, st, app=app)
-    elif not _alive(st.get("pid")) and time.time() - r["started"] > 30:
+    elif not _streaming(st) and time.time() - r["started"] > 30:
         close(r["id"], "failed", st, error="The print process ended without finishing.", app=app)
 
 
@@ -442,8 +452,8 @@ def close(rid: int, outcome: str, st: dict | None, error: str = "", app=None) ->
     label = f"{o.get('code')} {p.get('name') or o.get('title') or ''}".strip()
     if outcome == "done" and not j:  # printed with "print it" / the phone, not from the queue: the order is ready
         msg = f"Printed {label}: {grams:.0f} g, {hours:.1f} h, cost ₹{cost['total']:.0f}."
-        if o and o.get("status") in ("quote", "confirmed", "printing"):
-            db.update("orders", o["id"], updated=time.time())
+        if o and o.get("status") in ("quote", "confirmed", "printing"):  # printed: ready to hand over (the Ratchet Bridge
+            db.update("orders", o["id"], status="ready", updated=time.time())  # stayed "quote" and never counted)
     elif outcome == "done":
         done = (j.get("done_copies") or 0) + (r.get("plate_copies") or 1)
         db.update("jobs", j["id"], done_copies=done, status="done" if done >= j["copies"] else "waiting",

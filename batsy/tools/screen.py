@@ -49,6 +49,9 @@ def open_camera(cfg) -> str:
             "--snapshot-edge", str(cfg.get("camera.snapshot_edge"))] + (["--headless"] if on_camera else [])
     if cfg.get("camera.device") is not None:
         argv += ["--device", str(cfg.get("camera.device"))]
+    from batsy import presence
+
+    presence.release()  # the background watcher lets go of the camera first (it held it: "can't open /dev/video2")
     log = open(DATA_DIR / "camera.log", "wb")
     proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     for _ in range(80):  # wait up to 8 s for the first frame
@@ -94,6 +97,12 @@ def _capture_webcam(out: Path, cfg) -> str | None:
     if camera_pid() and FRAME_PATH.exists() and time.time() - FRAME_PATH.stat().st_mtime < 3:
         FLASH_PATH.touch()
         shutil.copy(FRAME_PATH, out)
+        return None
+    from batsy import presence
+
+    watched = presence.frame_path()
+    if watched.exists() and time.time() - watched.stat().st_mtime < 3:  # the watcher has the camera (presence.py)
+        shutil.copy(watched, out)
         return None
     if not shutil.which("ffmpeg"):
         return "ffmpeg not installed (dnf install ffmpeg-free)"

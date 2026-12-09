@@ -9,7 +9,7 @@ const body = document.body;
 // --- clock ---------------------------------------------------------------------------------------------------------
 function tick() {
   const d = new Date();
-  $('#hm').textContent = d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
+  $('#hm').textContent = $('#n-hm').textContent = d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
   $('#date').textContent = d.toLocaleDateString([], {weekday: 'long', day: 'numeric', month: 'long'});
 }
 tick(); setInterval(tick, 5000);
@@ -61,7 +61,7 @@ function render(d) {
   data = d;
   // top: what's running right now (agents), as small chips
   const jobs = (d.jobs || []).slice(0, 2);
-  $('#pins').innerHTML = jobs.map(j => `<div class="pin"><i></i><b>${esc(j.label)}</b>${j.step ? ` · ${esc(j.step).slice(0, 40)}` : ''}
+  $('#pins').innerHTML = (d.private ? '<div class="pin">🔒 <b>Private</b> · not watching</div>' : '') + jobs.map(j => `<div class="pin"><i></i><b>${esc(j.label)}</b>${j.step ? ` · ${esc(j.step).slice(0, 40)}` : ''}
     <span>${dur(j.secs || 0)}</span></div>`).join('');
   // a question Batsy is waiting on: pinned until it's answered
   const asks = d.asks || [];
@@ -83,6 +83,14 @@ function drawMusic(m) {
 
 function drawPrinter(p, fil) {
   const busy = p && p.connected && (p.printing || p.paused || (p.hotend_target || 0) > 0 || (p.bed_target || 0) > 0);
+  const run = p && p.connected && (p.printing || p.paused);  // for the night screen's bar
+  const nb = $('#n-print');  // the night screen: one glowing line for the print
+  nb.hidden = !run;
+  if (run) {
+    nb.classList.toggle('paused', !!p.paused);
+    nb.querySelector('i').style.width = `${Math.max(1, Math.min(100, p.progress || 0))}%`;
+    nb.querySelector('span').textContent = `${Math.round(p.progress || 0)}%`;
+  }
   $('#c-printer').hidden = !busy;
   if (!busy) return;
   const lo = fil.loaded ? (fil.spools || []).find(x => x.id === fil.loaded.id) : null;
@@ -236,6 +244,7 @@ requestAnimationFrame(draw);
 const handlers = {
   appear() { body.classList.add('on'); size(); drawRot(false); },
   away() { body.classList.remove('on'); },
+  night(m) { body.classList.toggle('night', !!m.on); },
   data(m) { render(m); },
   state(m) {  // the window opening mid-conversation: what was just said
     setState(m.state || 'idle');
@@ -265,5 +274,37 @@ const handlers = {
     if (t) { t.open = false; t.live = false; if (!t.text) talk.turns.pop(); }
     setState('idle'); $('#status').textContent = ''; drawTalk();
   },
+};
+// "open what Rehaan sent": his files as big previews; a tap (or 2 minutes) closes them
+let filesTimer = 0;
+const closeFiles = () => { $('#filesview').hidden = true; clearTimeout(filesTimer); };
+$('#filesview').addEventListener('click', closeFiles);
+handlers.files = m => {
+  const ICON = {model: '🧊', pdf: '📄', image: '🖼', text: '📝'};
+  const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+  $('#filesview h2').textContent = m.title || 'Files';
+  $('#filesview .fv-grid').innerHTML = (m.items || []).map(f => `<figure><div class="pic">${f.thumb
+    ? `<img src="${f.thumb}" alt="">` : `<span>${ICON[f.kind] || '📦'}</span>`}</div>
+    <figcaption>${esc(f.name)}${f.size ? `<small>${esc(f.size)}</small>` : ''}</figcaption></figure>`).join('');
+  $('#filesview').hidden = false;
+  clearTimeout(filesTimer); filesTimer = setTimeout(closeFiles, 120000);
+};
+handlers.files_close = closeFiles;
+// after a phone call: the summary and the conversation; a tap (or 3 minutes) closes it
+let callTimer = 0;
+const closeCall = () => { $('#callview').hidden = true; clearTimeout(callTimer); };
+$('#callview').addEventListener('click', closeCall);
+handlers.call_close = closeCall;
+for (const k of ['listen', 'heard', 'files']) {  // talking to Batsy again (or something new shown): the call card goes
+  const h = handlers[k]; handlers[k] = m => { closeCall(); h && h(m); };
+}
+handlers.call = m => {
+  const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+  $('#callview h2').textContent = m.title || 'Call';
+  $('#callview .cv-sum').textContent = m.summary || '';
+  $('#callview .cv-talk').innerHTML = (m.said || []).slice(-10).map(([w, t]) =>
+    `<li class="${w === 'Batsy' ? 'batsy' : ''}"><b>${esc(w)}</b>${esc(t)}</li>`).join('');
+  $('#callview').hidden = false;
+  clearTimeout(callTimer); callTimer = setTimeout(closeCall, 60000);
 };
 window.batsy = {cmd(m) { try { (handlers[m.cmd] || (() => {}))(m); } catch (e) { console.error('cockpit ' + m.cmd + ': ' + e); } }};
