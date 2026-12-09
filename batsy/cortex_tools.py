@@ -221,11 +221,18 @@ def t_call(app, who: str, message: str = "", when: str = ""):
 
 
 @tool("call_cancel", "Cancel a scheduled call (to move it: cancel, then schedule the new time with call_person).",
-      {"who": _s("whose call, or empty for all")}, tags=r"cancel|don't call|never mind the call|move the call|reschedule|call to", acts=True, needs=r"cancel|don'?t call|do not call|never ?mind|scrap|forget|skip|move|reschedule|postpone|instead|change|stop the call")
+      {"who": _s("whose call, or empty for all")}, tags=r"cancel|don't call|never mind the call|move the call|reschedule|call to|take it off|replied|answered|remove|drop", acts=True, needs=r"cancel|don'?t call|do not call|never ?mind|scrap|forget|skip|move|reschedule|postpone|instead|change|stop the call|take (?:it|him|her|that|them) off|remove|drop|replied|answered|already (?:told|texted|called|replied)")
 def t_call_cancel(app, who: str = ""):
     from batsy import phonecall
 
     gone = phonecall.cancel_scheduled(who)
+    waiting = phonecall._followups()  # "take it off": a caller's question he's already answered
+    keep = [f for f in waiting if who and who.lower().split()[0] not in (f["name"] or f["num"]).lower()] if who else []
+    if len(keep) != len(waiting):
+        phonecall._save_followups(keep)
+        dropped = [f["name"] or f["num"] for f in waiting if f not in keep]
+        if not gone:
+            return "Dropped the question waiting from " + ", ".join(dropped) + ".", True
     if not gone:
         return f"No scheduled call{' to ' + who if who else ''}.", False
     return "Cancelled: " + "; ".join(f"{c['name'] or c['num']} {phonecall._say_time(__import__('datetime').datetime.fromtimestamp(c['t']))}"

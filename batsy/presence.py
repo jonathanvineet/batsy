@@ -82,6 +82,7 @@ class Presence(threading.Thread):
         self.last_seen = time.time()  # (on start: as if just seen, so a restart doesn't greet)
         self.seen_streak = 0
         self.greeted = 0.0
+        self._greet_lock = threading.Lock()
         self.sign, self.sign_n, self.sign_t = None, 0, {}
         self.gestures = None
 
@@ -256,6 +257,10 @@ class Presence(threading.Thread):
 
     def _greet(self, away: float) -> None:
         app = self.app
+        with self._greet_lock:  # the arrival and the catch-up can both fire in one tick: one welcome, not two
+            if time.time() - getattr(self, "_greet_done", 0) < 90:
+                return
+            self._greet_done = time.time()
         for _ in range(15):  # it's mid-sentence or mid-job: wait a moment, don't just give up (he'd get no welcome)
             if not app.busy():
                 break
@@ -300,6 +305,11 @@ class Presence(threading.Thread):
         log.info("welcome back: %s", said)
         app.speaker.say(said)
         app.overlay.say(said)
+        try:
+            app.brain.note_announcement(said)  # into the chat history: the app and the website show it as written words
+            app.phone_event(said)
+        except Exception:
+            log.exception("welcome: not saved to the chat")
         if news:
             missed.mark_heard(news[:4])  # told: not again
 

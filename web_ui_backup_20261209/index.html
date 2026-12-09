@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d12">
+<title>Batsy</title>
+<link rel="icon" href="/app/icons/icon-192.png">
+<link rel="stylesheet" href="web.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.6c-.4-1.3-1.2-2.1-2.4-2.2-.6-1.5-2.1-2.3-3.9-1.9.5-1.2.2-2.6-.8-3.6C3.3 8.6 1.9 9.9 1 11.6c1.5-.4 2.8 0 3.6 1.1 1.3-.5 2.8 0 3.4 1.3 1.4 0 2.6.8 3 2.2l.5.6.5-.6c.4-1.4 1.6-2.2 3-2.2.6-1.3 2.1-1.8 3.4-1.3.8-1.1 2.1-1.5 3.6-1.1-.9-1.7-2.3-3-4.1-3.7-1 1-1.3 2.4-.8 3.6-1.8-.4-3.3.4-3.9 1.9-.4 0-.8.1-1.1.3l-.2-1.3-.5.6-.5-.6-.2 1.3c-.3-.2-.7-.3-1.1-.3z"/></svg><span>Batsy</span></div>
+  <nav id="tabs" aria-label="Sections">
+    <a href="#live" data-tab="live">Live</a>
+    <a href="#printer" data-tab="printer" class="owner-only" hidden>Printer</a>
+    <a href="#company" data-tab="company" class="owner-only" hidden>Company</a>
+    <a href="#orders" data-tab="orders" class="owner-only" hidden>Orders</a>
+    <a href="#chat" data-tab="chat">Chat</a>
+    <a href="#research" data-tab="research">Research</a>
+    <a href="#reminders" data-tab="reminders">Reminders</a>
+    <a href="#files" data-tab="files">Files</a>
+    <a href="#remote" data-tab="remote" class="owner-only" hidden>Remote</a>
+  </nav>
+  <div class="me"><span class="dot" id="link"></span><span id="me">…</span></div>
+</header>
+
+<main>
+  <!-- LIVE ------------------------------------------------------------------------------------------- -->
+  <section id="live" class="tab">
+    <div id="confirms"></div>
+    <div class="grid">
+      <article class="card wide" id="c-batsy">
+        <h2>Batsy</h2>
+        <div class="state"><span class="pulse" id="b-dot"></span><b id="b-state">—</b><span id="b-status" class="dim"></span></div>
+        <p id="b-said" class="said"></p>
+        <p id="b-you" class="dim small"></p>
+        <ul id="b-busy" class="chips"></ul>
+      </article>
+      <article class="card" id="c-printer">
+        <h2>Printer</h2>
+        <div id="p-body" class="dim">—</div>
+      </article>
+      <article class="card owner-only" id="c-music" hidden>
+        <h2>Now playing</h2>
+        <div id="m-body" class="dim">Nothing playing</div>
+      </article>
+      <article class="card owner-only" id="c-coming" hidden>
+        <h2>Coming up</h2>
+        <ul id="coming" class="lines"></ul>
+      </article>
+      <article class="card wide owner-only" id="c-track" hidden>
+        <h2>Tracking</h2>
+        <div id="track"></div>
+      </article>
+      <article class="card owner-only" id="c-claude" hidden>
+        <h2>Claude</h2>
+        <div class="meter"><span>Session</span><i><b id="cl-s"></b></i><em id="cl-sp">–</em></div>
+        <div class="meter"><span>Week</span><i><b id="cl-w"></b></i><em id="cl-wp">–</em></div>
+        <p id="cl-note" class="dim small"></p>
+      </article>
+    </div>
+    <h3 class="sub">Machines</h3>
+    <div class="grid" id="machines"></div>
+  </section>
+
+  <!-- PRINTER (you only): status, controls, filament, the current slice in 3D, recent slices, presets ------------ -->
+  <section id="printer" class="tab" hidden>
+    <div class="grid">
+      <article class="card" id="pr-status"><h2>Printer</h2><div id="pr-body" class="dim">—</div></article>
+      <article class="card" id="pr-controls"><h2>Controls</h2><div class="buttons" id="pr-btns"></div></article>
+      <article class="card" id="pr-fil"><h2>Filament</h2><div id="fil-body" class="dim">—</div></article>
+    </div>
+    <article class="card current">
+      <div class="row between"><h2>Current slice</h2>
+        <div class="row"><button id="cur-3d">3D view</button><button id="cur-print" class="primary">Print it</button></div></div>
+      <div class="cur"><img id="cur-img" alt=""><div id="cur-info" class="dim">Nothing sliced yet.</div></div>
+      <iframe id="viewer" title="3D view of the slice" hidden></iframe>
+    </article>
+    <h3 class="sub">Recently sliced</h3>
+    <div class="slices" id="slices"></div>
+    <h3 class="sub">Presets</h3>
+    <div class="grid" id="presets"></div>
+    <div class="grid" style="margin-top:14px">
+      <article class="card"><h2>Printer settings</h2><dl class="kv" id="psettings"></dl></article>
+      <article class="card"><h2>Printed lately</h2><ul class="lines" id="history"></ul></article>
+    </div>
+  </section>
+
+  <!-- COMPANY (you only): this month's numbers, the queue, quotes to price, losses, every order ------------------ -->
+  <section id="company" class="tab" hidden>
+    <div class="co-head">
+      <div class="co-hero"><span>Profit · last 30 days</span><b id="co-profit">₹0</b></div>
+      <div class="co-sub" id="co-sub"></div>
+    </div>
+    <p class="co-line dim small" id="co-line"></p>
+    <div class="co-board" id="co-board"></div>
+    <p class="co-more"><button type="button" class="linkish" id="co-cancelled" hidden></button></p>
+    <!-- an order: a sheet over the page (from the bottom on a phone) -->
+    <div class="co-sheet-bg" id="co-sheet" hidden><article class="co-sheet" id="co-order"></article></div>
+  </section>
+
+  <!-- ORDERS (you only): parcels on their way, from your shipping mails and the courier ------------------------ -->
+  <section id="orders" class="tab" hidden>
+    <div class="parcels narrow" id="parcels"></div>
+  </section>
+
+  <!-- CHAT ------------------------------------------------------------------------------------------ -->
+  <section id="chat" class="tab" hidden>
+    <div class="chat">
+      <div id="msgs" class="msgs" aria-live="polite"></div>
+      <form id="ask" class="ask">
+        <textarea id="ask-text" rows="1" placeholder="Ask Batsy anything · “research …” · “remind me at 6 to …”" aria-label="Message"></textarea>
+        <button type="submit" class="primary">Send</button>
+      </form>
+      <p class="hint dim small" id="chat-hint"></p>
+    </div>
+  </section>
+
+  <!-- RESEARCH -------------------------------------------------------------------------------------- -->
+  <section id="research" class="tab" hidden>
+    <div class="split">
+      <aside class="list">
+        <form id="r-new" class="row">
+          <input id="r-topic" placeholder="Research a topic…" aria-label="Topic">
+          <button class="primary">Start</button>
+        </form>
+        <ul id="r-list" class="items"></ul>
+      </aside>
+      <div class="detail" id="r-detail"><p class="empty dim">Start a research, or pick one. Batsy searches the web,
+        reads the best sources and maps how it all fits together. It takes a few minutes.</p></div>
+    </div>
+  </section>
+
+  <!-- REMINDERS ------------------------------------------------------------------------------------- -->
+  <section id="reminders" class="tab" hidden>
+    <form id="rem-new" class="row narrow">
+      <input id="rem-text" placeholder="at 6 pm to call home · in 20 minutes to check the print · tomorrow at 9 to …" aria-label="Reminder">
+      <button class="primary">Add</button>
+    </form>
+    <p class="dim small narrow" id="push-note"></p>
+    <ul id="rem-list" class="items narrow"></ul>
+  </section>
+
+  <!-- FILES ----------------------------------------------------------------------------------------- -->
+  <section id="files" class="tab" hidden>
+    <p class="dim small narrow" id="files-note"></p>
+    <ul id="file-list" class="items narrow"></ul>
+  </section>
+
+  <!-- REMOTE (you only) ----------------------------------------------------------------------------- -->
+  <section id="remote" class="tab" hidden>
+    <div class="grid">
+      <article class="card">
+        <h2>Gmail</h2>
+        <p class="dim">Sign Batsy in to Gmail again, from any device. Once per account.</p>
+        <ol class="dim" style="padding-left:1.2em;margin:.4em 0">
+          <li>Press <b>Reconnect Gmail</b> and sign in on the Google page.</li>
+          <li>It ends on a page that won't load (localhost). Copy that page's whole address.</li>
+          <li>Paste it below and press <b>Finish</b>.</li>
+        </ol>
+        <div class="buttons"><button id="gm-start">Reconnect Gmail</button></div>
+        <input id="gm-url" type="url" placeholder="http://localhost:8799/?state=…&amp;code=…" style="width:100%;margin-top:.6em">
+        <div class="buttons"><button id="gm-finish">Finish</button></div>
+        <p id="gm-msg" class="dim"></p>
+      </article>
+      <article class="card">
+        <h2>Batsy</h2>
+        <p id="rm-up" class="dim"></p>
+        <div class="buttons">
+          <button data-act="stop">Stop talking</button>
+          <button data-act="restart">Restart</button>
+          <button data-act="update">Update &amp; restart</button>
+          <button data-act="doctor">Run doctor</button>
+        </div>
+      </article>
+      <article class="card">
+        <h2>Batsy itself</h2>
+        <p id="self-state" class="dim">—</p>
+        <div class="buttons">
+          <button data-self="mute">Mute voice</button><button data-self="unmute">Unmute voice</button>
+          <button data-self="quieter">Quieter</button><button data-self="louder">Louder</button>
+          <button data-self="mic_off">Stop listening</button><button data-self="mic_on">Start listening</button>
+          <button data-self="phone_app">Restart phone app</button><button data-self="screen">Restart screen</button>
+        </div>
+      </article>
+      <article class="card">
+        <h2>Claude Remote Control</h2>
+        <p id="rc-state" class="dim">—</p>
+        <p class="small dim">Drive Claude on this laptop from <a href="https://claude.ai/code" target="_blank" rel="noopener">claude.ai/code</a> or the Claude app.</p>
+        <div class="buttons">
+          <a id="rc-link" class="btn primary" target="_blank" rel="noopener" hidden>Open the session</a>
+          <button data-act="rc_start">Start</button>
+          <button data-act="rc_restart">Restart</button>
+          <button data-act="rc_stop">Stop</button>
+        </div>
+      </article>
+      <article class="card">
+        <h2>PC setup</h2>
+        <p class="small dim">Once: lets Batsy control the PC, open everyone's drives and copy received files to their
+          Inbox. Type the PC's password here (from anywhere): it goes straight to the PC over Tailscale and isn't saved.</p>
+        <form id="pc-setup" class="row" autocomplete="off">
+          <input type="password" id="pc-pass" placeholder="The PC's password" aria-label="The PC's password" autocomplete="off">
+          <button class="primary">Set up the PC</button>
+        </form>
+      </article>
+      <article class="card">
+        <h2>Laptop setup</h2>
+        <ul id="setup" class="checks"></ul>
+        <p class="small dim">Anything not ticked: run <code>batsy remote setup</code> once in a terminal on the laptop
+          (or over <code>tailscale ssh</code>).</p>
+      </article>
+    </div>
+    <article class="card logbox">
+      <div class="row between"><h2 id="out-title">Log</h2>
+        <div class="row"><select id="log-src" aria-label="Which log">
+          <option value="failures">Everything that failed</option><option value="batsy">Batsy</option>
+          <option value="crash">Batsy crashes</option><option value="overlay">Screen (overlay)</option>
+          <option value="dock">Corner bat</option><option value="service">Batsy services</option>
+          <option value="system">System (warnings and errors)</option><option value="kernel">Kernel</option>
+          <option value="boot">This boot's errors</option><option value="pc">The PC: disks and errors</option><option value="printer">Printer</option></select>
+        <button data-act="log">Refresh</button></div></div>
+      <pre id="out"></pre>
+    </article>
+  </section>
+</main>
+
+<!-- a file's preview (the Files tab) -->
+<div id="preview" class="preview" hidden>
+  <div class="pv-card"><div class="row between"><b class="pv-name"></b>
+    <div class="row"><a class="btn pv-dl" download>Download</a><button class="pv-x" aria-label="Close">✕</button></div></div>
+    <div class="pv-body"></div></div>
+</div>
+<div id="toast" role="status"></div>
+<script src="web.js"></script>
+</body>
+</html>

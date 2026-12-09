@@ -342,11 +342,51 @@ def deliver(app, n: str) -> str | None:
         out.append(f"{o['title'].replace(' turned', '')}" + (f" ({'₹%d still owed' % owed if owed else 'paid'})" if price else ""))
     left = len(_ready())
     log.info("company: delivered %s", "; ".join(o["code"] for o in pick))
-    return f"Marked as delivered: {'; '.join(out)}." + (f" {left} still ready to deliver." if left else " Nothing else is waiting.")
+    _price_q.update(ids=[o["id"] for o in pick], t=time.time())
+    return (f"Marked as delivered: {'; '.join(out)}." + (f" {left} still ready to deliver." if left else " Nothing else is waiting.")
+            + " " + _price_question())
+
+
+_price_q: dict = {"ids": [], "t": 0.0}
+
+
+def _price_question() -> str:
+    from batsy.shop import jobs
+
+    o = jobs.order(_price_q["ids"][0]) if _price_q["ids"] else None
+    if not o:
+        return ""
+    price = o["price_override"] if o.get("price_override") is not None else o.get("price")
+    return (f"What price did you deliver {o['title'].replace(' turned', '')} at?"
+            + (f" It was quoted ₹{round(price)}; say the amount, or 'as quoted'." if price else " Say the amount."))
+
+
+def price_reply(app, n: str) -> str | None:
+    """The answer to "what price did you deliver it at?": an amount, or "as quoted" / "same"."""
+    if not _price_q["ids"] or time.time() - _price_q["t"] > 300:
+        return None
+    from batsy.shop import jobs
+
+    oid = _price_q["ids"][0]
+    quoted = re.search(r"\b(?:as quoted|same|quoted|that'?s right|correct|yes|yeah|no change|unchanged)\b", n)
+    skip = re.search(r"\b(?:skip|never ?mind|forget it|leave it|no)\b", n) and not quoted
+    amt = None if quoted or skip else _amount(n)
+    if not (quoted or skip or amt):
+        return None
+    o = jobs.order(oid)
+    msg = ""
+    if amt:
+        jobs.edit_order(oid, "Jonathan", price_override=amt)
+        owed = max(0, amt - (o["paid"] or 0)) if o else amt
+        msg = f"Recorded {o['title'].replace(' turned', '') if o else 'it'} at ₹{round(amt)}" + (f", ₹{round(owed)} still owed." if owed else ", paid.")
+    elif quoted:
+        msg = "Kept the quoted price."
+    _price_q["ids"] = _price_q["ids"][1:]
+    return (msg + " " + _price_question()).strip()
 
 
 def handle(app, n: str) -> str | None:
-    said = rename(app, n) or set_price(app, n) or deliver(app, n)
+    said = price_reply(app, n) or rename(app, n) or set_price(app, n) or deliver(app, n)
     if said:
         return said
     m = ADD.search(n)

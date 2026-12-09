@@ -44,7 +44,8 @@ from batsy.config import DATA_DIR, SOURCE_DIR
 log = logging.getLogger("batsy.phone")
 TOKEN_FILE = DATA_DIR / "phone_token"
 APK = SOURCE_DIR.parent / "android" / "dist" / "batsy-widgets.apk"
-UI = SOURCE_DIR / "phone_ui"
+UI = SOURCE_DIR / "app_ui"           # the app (9 Dec 2026 rebuild): /app/ here, and /web/ for him on the website
+OLD_UI = SOURCE_DIR / "phone_ui"     # the one before, still reachable at /app-old/
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json", ".webmanifest": "application/manifest+json"}
 PACKAGE = "dev.batsy.widgets"
@@ -1038,12 +1039,17 @@ def _handler(hub: Hub):
                 return self._send(200, body=APK.read_bytes(), ctype="application/vnd.android.package-archive")
             if self.path == "/ping":
                 return self._send(200, {"batsy": True})
-            if self.path == "/app" or self.path.startswith("/app/"):  # the pages: no data in them, no token needed
-                rel = self.path.split("?", 1)[0].removeprefix("/app").strip("/") or "index.html"
-                f = (UI / rel).resolve()
-                if not str(f).startswith(str(UI.resolve()) + os.sep) or not f.is_file():
+            if self.path == "/app" or self.path.startswith("/app/") or self.path.startswith("/app-old"):  # the pages: no data, no token
+                old = self.path.startswith("/app-old")
+                root = OLD_UI if old else UI
+                rel = self.path.split("?", 1)[0].removeprefix("/app-old" if old else "/app").strip("/") or "index.html"
+                f = (root / rel).resolve()
+                if not str(f).startswith(str(root.resolve()) + os.sep) or not f.is_file():
                     return self._send(404, {"error": "no such page"})
-                return self._send(200, body=f.read_bytes(), ctype=TYPES.get(f.suffix, "application/octet-stream"))
+                data = f.read_bytes()
+                if old and f.suffix in (".html", ".js", ".css", ".webmanifest"):  # (its own links say /app/: now /app-old/)
+                    data = data.replace(b"/app/", b"/app-old/")
+                return self._send(200, body=data, ctype=TYPES.get(f.suffix, "application/octet-stream"))
             if self.path.startswith("/api/cloud/"):  # the Batman drive: files by ticket, thumbnails by key
                 from urllib.parse import parse_qs, urlparse
                 import mimetypes
@@ -1123,6 +1129,10 @@ def _handler(hub: Hub):
                 kind = mimetypes.guess_type(want)[0] or "application/octet-stream"
                 return self._send(200, body=Path(want).read_bytes(), ctype=kind)
             if not self._authed():
+                return
+            from batsy import appapi
+
+            if appapi.get(self, hub):  # the new app: what needs him, calls, older chat
                 return
             if self.path.startswith("/api/status"):
                 try:
@@ -1335,6 +1345,10 @@ def _handler(hub: Hub):
                     return self._send(500, {"ok": False, "say": f"Upload failed: {e}"})
             body = self._body()
             try:
+                from batsy import appapi
+
+                if self.path in ("/api/needs", "/api/calls") and appapi.post(self, hub, body):
+                    return
                 if self.path == "/api/spotify":
                     return self._send(200, hub.spotify_action(str(body.get("action", "")), body))
                 if self.path == "/api/batsy":

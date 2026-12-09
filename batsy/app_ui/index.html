@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Batsy</title>
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="/app/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/app/icons/apple-touch-icon.png">
+<link rel="icon" href="/app/icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Batsy">
+<link rel="stylesheet" href="/app/app.css">
+<script>
+  // theme, text size and contrast before first paint (no flash)
+  try { const p = JSON.parse(localStorage.getItem('prefs') || '{}'); const r = document.documentElement;
+    if (p.theme && p.theme !== 'auto') r.dataset.theme = p.theme; if (p.zoom) r.style.setProperty('--zoom', p.zoom);
+    if (p.contrast) r.dataset.contrast = 'high'; if (p.motion === 'off') r.dataset.motion = 'off'; } catch (e) {}
+</script>
+</head>
+<body>
+<a class="skip" href="#view">Skip to content</a>
+<div id="app">
+  <header id="top">
+    <div class="brand"><img src="/app/icons/icon-192.png" alt="" width="38" height="38"> Batsy</div>
+    <h1 id="title">Home</h1>
+    <span class="clock" id="clock" aria-hidden="true"></span>
+    <span class="dot" id="link" role="img" aria-label="Connection to Batsy"></span>
+  </header>
+  <nav id="rail" aria-label="Main"></nav>
+  <main id="view" tabindex="-1" aria-live="off"></main>
+</div>
+<div id="sheetbg" hidden><div id="sheet" role="dialog" aria-modal="true" tabindex="-1"></div></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<script src="/app/app.js"></script>
+</body>
+</html>

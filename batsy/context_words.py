@@ -209,8 +209,26 @@ def hotwords(limit: int = 20) -> list[str]:
     return names()[:limit]
 
 
+# Phrases the recogniser keeps getting wrong in the same way (heard on the real microphone). Each fix is an unambiguous
+# command word or two, never a name: names are matched by sound below.
+ALIASES = [
+    (r"\b(?:come in|government|comment|comet|commute|commuted|commit in) and (push|pull)\b", r"commit and \1"),
+    (r"\b(?:come in|government|comment|comet|commuted) (?:all|everything)\b", "commit all"),
+    (r"\bprivate (?:model|mod|mold|mood)\b", "private mode"),
+    (r"\b(?:you can|can you) watch (?:again|me again)\b", "you can watch again"),
+    (r"\bstart (?:the )?print(?:ing)? (?:the )?(?:latest|last) (?:place|plate|slice)\b", "print it"),
+]
+
+
+def aliases(text: str) -> str:
+    for rx, rep in ALIASES:
+        text = re.sub(rx, rep, text, flags=re.I)
+    return text
+
+
 def correct(text: str) -> str:
     """Swap a misheard phrase for the name it sounds like, from the names you have right now."""
+    text = aliases(text or "")
     from rapidfuzz import fuzz
 
     from batsy.voice.topics import sound_key

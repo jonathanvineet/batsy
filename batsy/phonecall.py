@@ -149,10 +149,11 @@ def _place(app, name: str, num: str, what: str, when=None) -> str:
         return "I'm already on a call."
     spoken = " ".join(num[-10:])
     later = f" at {_say_time(when)}" if when else ""
-    # said aloud: the number read back first (a misheard name or digit must not ring a stranger); typed: as written
-    if not getattr(app, "_typed_turn", False) and getattr(app, "_turn_source", "voice") == "voice" and \
-            not app.ask_from_background(f"Call {name or 'the number'} on {spoken}{later}"
-                                        + (f", to {what}" if what else "") + "?"):
+    # A call is never placed without asking: said aloud AND shown as a yes / no card on the phone and website, however it
+    # was asked (spoken: it asked nothing, waiting 90 s on the very thread running it; typed: it dialled at once). Only a
+    # call to himself needs no yes. _confirm_now knows which thread it's on (the voice loop answers itself).
+    if num[-10:] != ME and not app._confirm_now(f"Call {name or 'the number'} on {spoken}{later}"
+                                                + (f", to {what}" if what else "") + "?"):
         return "Okay, I won't call."
     if when:  # a call for later: kept, and made when its time comes (even after a restart)
         _save_scheduled(_scheduled() + [{"t": when.timestamp(), "num": num, "name": name, "purpose": what}])
@@ -245,13 +246,21 @@ def back_home(app) -> None:
             continue
         ago = round((time.time() - f["t"]) / 60)
         when = f"{ago} minutes ago" if ago < 90 else f"{round(ago / 60)} hours ago"
-        yes = _ask_jonathan(app, f"While you were out, {f['name'] or 'a caller'} asked on the phone ({when}): "
-                                 f"{f['question']} Yes or no? I'll call them back with your answer.", wait=90)
-        if yes is None:  # no answer: not a no, asked again next time he's back
-            break
+        who = f['name'] or 'a caller'
+        if _is_open(f["question"]):  # "what time are you going?" is not a yes / no: he types or says the answer
+            said = _ask_free(app, f"While you were out, {who} asked on the phone ({when}): {f['question']} "
+                                  f"Type or say what I should tell them, and I'll call them back.", wait=300)
+            if not said:
+                break
+            answer = f"he says: \"{said}\""
+        else:
+            yes = _ask_jonathan(app, f"While you were out, {who} asked on the phone ({when}): "
+                                     f"{f['question']} Yes or no? I'll call them back with your answer.", wait=90)
+            if yes is None:  # no answer: not a no, asked again next time he's back
+                break
+            answer = "YES, it's confirmed" if yes else "NO, he can't do that"
         items.remove(f)
         _save_followups(items)
-        answer = "YES, it's confirmed" if yes else "NO, he can't do that"
         purpose = (f"you're calling {f['name'] or 'them'} back about what they asked earlier: \"{f['question']}\". "
                    f"Jonathan's answer: {answer}. Tell them; if it's no, ask what else would work for them.")
         call(app, f["num"], f["name"], purpose)
@@ -273,6 +282,25 @@ def _their_name(text: str) -> str:
     if not words or (not m and len(t.split()) > 3):
         return ""
     return " ".join(w.capitalize() for w in words)
+
+
+def _is_open(question: str) -> bool:
+    """A question that isn't answered by yes or no: "what time are you going?", "which day works?"."""
+    q = question.strip().lower()
+    return bool(re.search(r"\b(what|when|which|where|who|how|why)\b", q)) and not re.match(r"(do|does|can|could|are|is|will|would|should|have|did)\b", q.split("?")[-2] if q.count("?") > 1 else q)
+
+
+def _ask_free(app, question: str, wait: float = 300) -> str:
+    """Like _ask_jonathan, but the answer is his own words (typed in the app or chat). "" if none comes."""
+    req = {"question": question, "done": threading.Event(), "answer": "", "free": True, "t": time.time()}
+    app.phone_event(question, question=True)
+    app.confirm_request = req
+    try:
+        req["done"].wait(timeout=wait)
+    finally:
+        if app.confirm_request is req:
+            app.confirm_request = None
+    return str(req["answer"] or "").strip()
 
 
 def _ask_jonathan(app, question: str, wait: float = 45) -> bool | None:

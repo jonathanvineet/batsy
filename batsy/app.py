@@ -380,13 +380,18 @@ class Batsy:
                 web.CONFIRMS.answer(cid, yes)          # and the card gave up after 3 minutes: "Okay, I won't call")
                 return True
             return False
-        if req.get("parked") and safety.answer(text) is None:
+        if req.get("parked") and not req.get("free") and safety.answer(text) is None:
             # not a yes or a no: you've moved on to something new, so the waiting question is dropped (a no)
             req["answer"] = False
             req["done"].set()
             self.confirm_request = None
             log.info("dropped the waiting question (%s): a new request came", req.get("question", "")[:60])
             return False
+        if req.get("free"):  # an open question: whatever he typed is the answer
+            req["answer"] = text
+            req["done"].set()
+            self.confirm_request = None
+            return True
         req["typed_answer"] = text
         if self.ears is not None:
             self.ears.cancel.set()  # stop listening for a spoken answer: this one counts
@@ -1767,6 +1772,8 @@ class Batsy:
                         follow_up = wake_only = True
                         continue
 
+                if not self._typed_turn:
+                    self.last_turn_t = time.time()  # he spoke aloud: even a quick command's answer isn't gated by "away"
                 if self.local_command(text):
                     self.speaker.wait_idle()
                     self.overlay.done()

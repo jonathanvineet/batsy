@@ -26,7 +26,8 @@ from pathlib import Path
 from batsy.config import DATA_DIR, SOURCE_DIR
 
 log = logging.getLogger("batsy.web")
-UI = SOURCE_DIR / "web_ui"
+UI = SOURCE_DIR / "app_ui"        # one app for the phone and the website (9 Dec 2026): friends are sent to the old one
+OLD_UI = SOURCE_DIR / "web_ui"    # at /web-old/
 DB = DATA_DIR / "web.db"
 TAILNET = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
 _lock = threading.Lock()
@@ -526,23 +527,28 @@ def serve(h, app, method: str) -> bool:
 
     url = urlparse(h.path)
     path = url.path
-    if not (path == "/web" or path.startswith("/web/") or path.startswith("/api/web/")):
+    if not (path == "/web" or path.startswith("/web/") or path.startswith("/web-old") or path.startswith("/api/web/")):
         return False
-    if path == "/web":
+    if path in ("/web", "/web-old"):
         h.send_response(302)
-        h.send_header("Location", "/web/")
+        h.send_header("Location", "/web/" if path == "/web" else "/web-old/")
         h.end_headers()
         return True
-    if path.startswith("/web/"):  # the page itself: no data in it
-        rel = path.removeprefix("/web/") or "index.html"
-        f = (UI / rel).resolve()
-        if UI.resolve() not in f.parents or not f.is_file():
+    if path.startswith("/web/") or path.startswith("/web-old"):  # the page itself: no data in it
+        old = path.startswith("/web-old")
+        root = OLD_UI if old else UI
+        rel = path.removeprefix("/web-old" if old else "/web/").strip("/") or "index.html"
+        f = (root / rel).resolve()
+        if root.resolve() not in f.parents or not f.is_file():
             h._send(404, {"error": "no such page"})
             return True
         ctype = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css",
                  ".svg": "image/svg+xml", ".json": "application/json", ".png": "image/png",
                  ".webmanifest": "application/manifest+json", ".woff2": "font/woff2"}.get(f.suffix, "application/octet-stream")
-        h._send(200, body=f.read_bytes(), ctype=ctype)
+        data = f.read_bytes()
+        if old and f.suffix in (".html", ".js", ".css", ".webmanifest"):
+            data = data.replace(b'"/web/', b'"/web-old/').replace(b"'/web/", b"'/web-old/").replace(b"(/web/", b"(/web-old/")
+        h._send(200, body=data, ctype=ctype)
         return True
 
     got = h.headers.get("Authorization", "").removeprefix("Bearer ").strip()

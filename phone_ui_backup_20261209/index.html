@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#000000">
+<title>Batsy</title>
+<link rel="stylesheet" href="/app/app.css">
+<link rel="stylesheet" href="/app/shop.css">
+<!-- installable on iPhone (Share > Add to Home Screen) and Android: full screen, own icon -->
+<link rel="manifest" href="/app/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/app/icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Batsy">
+</head>
+<body>
+<!-- StandBy: swipe sideways between views; in the widgets view each half scrolls up and down through its own stack -->
+<main id="views">
+
+  <!-- 1. widgets: two stacks side by side -->
+  <section class="view widgets" aria-label="Widgets">
+    <h1 class="dash-title"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12,15.6c-0.4,-1.3 -1.2,-2.1 -2.4,-2.2c-0.6,-1.5 -2.1,-2.3 -3.9,-1.9c0.5,-1.2 0.2,-2.6 -0.8,-3.6C3.3,8.6 1.9,9.9 1,11.6c1.5,-0.4 2.8,0 3.6,1.1c1.3,-0.5 2.8,0 3.4,1.3c1.4,0 2.6,0.8 3,2.2l0.5,0.6l0.5,-0.6c0.4,-1.4 1.6,-2.2 3,-2.2c0.6,-1.3 2.1,-1.8 3.4,-1.3c0.8,-1.1 2.1,-1.5 3.6,-1.1c-0.9,-1.7 -2.3,-3 -4.1,-3.7c-1,1 -1.3,2.4 -0.8,3.6c-1.8,-0.4 -3.3,0.4 -3.9,1.9c-0.4,0 -0.8,0.1 -1.1,0.3l-0.2,-1.3l-0.5,0.6l-0.5,-0.6l-0.2,1.3C12.8,13.5 12.4,13.4 12,13.4z"/></svg>Batsy</h1>
+    <div class="stack" id="left">
+      <article class="w clock-w">
+        <div class="time" id="w-time">--:--</div>
+        <div class="date" id="w-date"></div>
+        <div class="sub" id="w-next"></div>
+        <ul class="today" id="w-today"></ul>
+      </article>
+      <article class="w batsy-w" id="batsy-w">
+        <header><span class="orb" id="orb"></span><b id="b-state">Idle</b><span class="link" id="link"><i></i><em>…</em></span></header>
+        <p class="said" id="b-said">Say “Batsy”, or tap to type.</p>
+        <div class="askrow">
+          <button class="micbtn" id="b-mic" aria-label="Hold to talk"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z"/></svg><span>Hold to talk</span></button>
+          <button class="earsbtn" id="b-ears" aria-label="Phone listens for Batsy"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M17 20c-.29 0-.56-.06-.76-.15-.71-.37-1.21-.88-1.71-2.38-.51-1.56-1.47-2.29-2.39-3-.79-.61-1.61-1.24-2.32-2.53C9.29 10.98 9 9.93 9 9c0-2.8 2.2-5 5-5s5 2.2 5 5h2c0-3.93-3.07-7-7-7S7 5.07 7 9c0 1.26.38 2.65 1.07 3.9.91 1.65 1.98 2.48 2.85 3.15.81.62 1.39 1.07 1.71 2.05.6 1.82 1.37 2.84 2.73 3.55A3.999 3.999 0 0 0 21 18h-2c0 1.1-.9 2-2 2zM7.64 2.64L6.22 1.22A10.94 10.94 0 0 0 3 9c0 3.04 1.23 5.79 3.22 7.78l1.41-1.41A8.954 8.954 0 0 1 5 9c0-2.49 1.01-4.74 2.64-6.36zM11.5 9a2.5 2.5 0 0 0 5 0 2.5 2.5 0 0 0-5 0z"/></svg></button>
+          <div class="askbar" aria-label="Type to Batsy"><svg class="i" viewBox="0 0 24 24"><path fill="currentColor" fill-rule="evenodd" d="M20 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm-9 3h2v2h-2V8zm0 3h2v2h-2v-2zM8 8h2v2H8V8zm0 3h2v2H8v-2zm-1 2H5v-2h2v2zm0-3H5V8h2v2zm9 7H8v-2h8v2zm0-4h-2v-2h2v2zm0-3h-2V8h2v2zm3 3h-2v-2h2v2zm0-3h-2V8h2v2z"/></svg></div>
+        </div>
+      </article>
+      <article class="w home-w">
+        <div class="tiles">
+          <button class="t" data-act="light" id="t-light"><svg class="i" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg><b>Light</b><small id="t-light-s">…</small></button>
+          <button class="t" data-act="night"><svg class="i" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg><b>Night</b><small>light on</small></button>
+          <button class="t" data-act="pc" id="t-pc"><svg class="i" viewBox="0 0 24 24"><path d="M3 5h18v11H3zM8 20h8M12 16v4"/></svg><b>PC</b><small id="t-pc-s">…</small></button>
+          <button class="t" data-act="stop"><svg class="i f" viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg><b>Stop</b><small>Batsy</small></button>
+        </div>
+      </article>
+      <article class="w brain-w" id="brain-w">
+        <div class="cw-head"><h3>Brain</h3><span class="br-chip" id="br-inbox"></span><button class="cw-all" id="br-open">Open ›</button></div>
+        <form class="br-form" id="br-form"><input id="br-in" placeholder="Note something…" autocomplete="off" enterkeyhint="done">
+          <button aria-label="Save note">＋</button></form>
+        <div class="br-today" id="br-today"></div>
+      </article>
+    </div>
+
+    <div class="stack" id="right">
+      <!-- now playing: only what changed is touched (art cross-fades, the bar glides), so nothing flickers -->
+      <article class="w mw" id="mw">
+        <div class="mw-tint"></div>
+        <div class="mw-top">
+          <div class="mw-art"><img alt=""><img alt=""></div>
+          <div class="mw-text"><b id="mw-title">Nothing playing</b><span id="mw-artist">Spotify</span></div>
+        </div>
+        <div class="mw-prog">
+          <div class="mw-track"><i id="mw-bar"></i></div>
+          <div class="mw-times"><span id="mw-pos">0:00</span><span id="mw-dev"></span><span id="mw-left">0:00</span></div>
+        </div>
+        <div class="mw-ctl">
+          <button data-sp="previous" aria-label="Previous"><svg class="i f" viewBox="0 0 24 24"><rect x="5" y="5" width="2.6" height="14" rx="1"/><path d="M19 6.2v11.6a1 1 0 0 1-1.6.8L9.6 12.8a1 1 0 0 1 0-1.6l7.8-5.8a1 1 0 0 1 1.6.8z"/></svg></button>
+          <button data-sp="toggle" class="mw-pp" aria-label="Play or pause"><svg class="i f ic-play" viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.9l10.4-6.5a1 1 0 0 0 0-1.8L9.5 4.6A1 1 0 0 0 8 5.5z"/></svg><svg class="i f ic-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.2"/></svg></button>
+          <button data-sp="next" aria-label="Next"><svg class="i f" viewBox="0 0 24 24"><rect x="16.4" y="5" width="2.6" height="14" rx="1"/><path d="M5 6.2v11.6a1 1 0 0 0 1.6.8l7.8-5.8a1 1 0 0 0 0-1.6L6.6 5.4A1 1 0 0 0 5 6.2z"/></svg></button>
+        </div>
+      </article>
+      <!-- 3D printer: the progress as liquid filling the card -->
+      <article class="w pw" id="pw">
+        <div class="pw-liquid" id="pw-liquid"><svg class="pw-wave back" viewBox="0 0 1200 60" preserveAspectRatio="none"><path d="M0 30 Q 75 0 150 30 T 300 30 T 450 30 T 600 30 T 750 30 T 900 30 T 1050 30 T 1200 30 V 60 H 0 Z"/></svg><svg class="pw-wave front" viewBox="0 0 1200 60" preserveAspectRatio="none"><path d="M0 30 Q 75 0 150 30 T 300 30 T 450 30 T 600 30 T 750 30 T 900 30 T 1050 30 T 1200 30 V 60 H 0 Z"/></svg><div class="pw-body"></div></div>
+        <div class="pw-top"><h3>Printer</h3><span class="pw-state" id="pw-state">…</span></div>
+        <div class="pw-main">
+          <b id="pw-pct">–</b>
+          <div class="pw-eta"><span id="pw-left"></span><small id="pw-done"></small></div>
+        </div>
+        <div class="pw-what"><div class="pw-name" id="pw-file"></div><b class="pw-grams" id="pw-grams"></b></div>
+        <div class="pw-meta" id="pw-info"></div>
+        <div class="pw-temps">Nozzle <b id="pw-noz">–</b> · Bed <b id="pw-bed">–</b></div>
+        <div class="pw-spools" id="pw-spools" hidden></div>  <!-- the filament spools: tap the one that's loaded -->
+        <div class="pw-btns" id="pw-btns"></div>
+      </article>
+      <!-- the company (batsy/shop/, shop.js): printing now, next up, today's money; tap Queue for all of it -->
+      <article class="w shop-w" id="shop-w">
+        <div class="cw-head"><h3>Company</h3></div>
+        <div class="sh-chips"></div>
+        <p class="sh-today">…</p>
+        <div class="sh-now"></div>
+        <ul class="sh-next"></ul>
+        <ul class="sh-quotes"></ul>
+        <div class="sh-btns"></div>
+      </article>
+      <!-- recently sliced: tap one to make it the current slice (the Sliced card, with Print) -->
+      <article class="w rs-w" id="rs-w"><h3>Recently sliced <span class="rs-n" id="rs-n"></span></h3><ul class="rs-list" id="rs-list"></ul></article>
+      <!-- the newest slice: its picture, time and filament; 3D opens the toolpaths to turn around -->
+      <article class="w sw" id="sw">
+        <div class="sw-img"><img id="sw-img" alt=""></div>
+        <div class="sw-info"><h3>Sliced</h3><b id="sw-title">Nothing sliced yet</b><small id="sw-meta"></small>
+          <div class="sw-btns"><button id="sw-3d">3D view</button><button id="sw-pos">Position</button><button id="sw-print">Print</button></div></div>
+        <div class="sw-plate" id="sw-plate" hidden>  <!-- models waiting / "how should it sit?": tap to choose -->
+          <div class="sp-head"><h3 id="sp-title">Waiting to slice</h3><button id="sp-x" aria-label="Cancel">✕</button></div>
+          <div class="sp-opts" id="sp-opts"></div>
+          <div class="sp-btns" id="sp-btns"><button data-start="choose" class="go">Choose position &amp; slice</button>
+            <button data-start="keep">As sent</button><button data-start="best">Batsy picks</button></div>
+        </div>
+      </article>
+      <article class="w machines-w" id="machines-w"></article>
+      <article class="w claude-w">
+        <div class="rings">
+          <div class="ringbox"><svg class="ring" viewBox="0 0 100 100"><circle class="track" cx="50" cy="50" r="42"/><circle id="r-session" class="fill" cx="50" cy="50" r="42"/></svg>
+            <div class="ringlabel"><b id="c-session">–</b><small>5-hour</small></div></div>
+          <div class="ringbox"><svg class="ring" viewBox="0 0 100 100"><circle class="track" cx="50" cy="50" r="42"/><circle id="r-week" class="fill" cx="50" cy="50" r="42"/></svg>
+            <div class="ringlabel"><b id="c-week">–</b><small>week</small></div></div>
+        </div>
+        <div class="claude-side"><h3>Claude</h3><small id="c-reset"></small><ul id="c-sessions"></ul></div>
+      </article>
+      <article class="w cloud-w" id="cloud-w">
+        <div class="cw-head"><h3>Batman drive</h3><button class="cw-all" id="cw-all">All files ›</button></div>
+        <div class="cw-bar"><i id="cw-used"></i></div><small class="cw-space" id="cw-space"></small>
+        <div class="cgrid" id="cw-grid"></div>
+      </article>
+      <article class="w files-w"><h3>Received <span id="f-count"></span></h3><ul id="files"></ul></article>
+    </div>
+  </section>
+
+  <!-- 2. big clock -->
+  <section class="view clock-full" aria-label="Clock">
+    <div class="time" id="big-time">--:--</div>
+    <div class="date" id="big-date"></div>
+    <ul class="today" id="big-today"></ul>
+  </section>
+
+  <!-- 3. now playing, full screen -->
+  <section class="view music-full" aria-label="Now playing">
+    <div class="bg" id="mf-bg"></div>
+    <img id="mf-art" alt="">
+    <div class="mf-side">
+      <b id="mf-title">Nothing playing</b><span id="mf-artist"></span>
+      <div class="progress"><div id="mf-bar"></div></div>
+      <div class="times"><span id="mf-pos">0:00</span><span id="mf-dev"></span><span id="mf-dur">0:00</span></div>
+      <div class="controls">
+        <button data-sp="previous" aria-label="Previous"><svg class="i f" viewBox="0 0 24 24"><path d="M6 5h2v14H6zM19 5v14L9 12z"/></svg></button>
+        <button data-sp="toggle" class="big" aria-label="Play or pause"><span class="pp"></span></button>
+        <button data-sp="next" aria-label="Next"><svg class="i f" viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM5 5v14l10-7z"/></svg></button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<nav id="dots" aria-hidden="true"><i class="on"></i><i></i><i></i></nav>
+<button id="gear" aria-label="Settings" hidden><svg class="i" viewBox="0 0 24 24"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+
+<!-- ask sheet: tap the Batsy widget -->
+<div id="sheet" hidden>
+  <div class="panel">
+    <div id="chat" class="chat"></div>
+    <form id="ask" autocomplete="off">
+      <input id="ask-text" type="text" placeholder="Ask Batsy anything…" enterkeyhint="send">
+      <button class="go" aria-label="Send"><svg class="i f" viewBox="0 0 24 24"><path d="M3 20l18-8L3 4v6l12 2-12 2z"/></svg></button>
+    </form>
+  </div>
+</div>
+
+<!-- PC controls sheet -->
+<div id="pcsheet" hidden><div class="panel" id="pcpanel"></div></div>
+
+<!-- iPhone / browser: pair once with the code Batsy shows, then turn notifications on -->
+<div id="pairsheet" hidden><div class="glass-card pair-card">
+  <svg class="bat" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12,15.6c-0.4,-1.3 -1.2,-2.1 -2.4,-2.2c-0.6,-1.5 -2.1,-2.3 -3.9,-1.9c0.5,-1.2 0.2,-2.6 -0.8,-3.6C3.3,8.6 1.9,9.9 1,11.6c1.5,-0.4 2.8,0 3.6,1.1c1.3,-0.5 2.8,0 3.4,1.3c1.4,0 2.6,0.8 3,2.2l0.5,0.6l0.5,-0.6c0.4,-1.4 1.6,-2.2 3,-2.2c0.6,-1.3 2.1,-1.8 3.4,-1.3c0.8,-1.1 2.1,-1.5 3.6,-1.1c-0.9,-1.7 -2.3,-3 -4.1,-3.7c-1,1 -1.3,2.4 -0.8,3.6c-1.8,-0.4 -3.3,0.4 -3.9,1.9c-0.4,0 -0.8,0.1 -1.1,0.3l-0.2,-1.3l-0.5,0.6l-0.5,-0.6l-0.2,1.3C12.8,13.5 12.4,13.4 12,13.4z"/></svg>
+  <p>Pair with Batsy</p>
+  <small>On the laptop, say <b>“Batsy, pair my iPhone”</b>, then type the code it shows.</small>
+  <form id="pairform" autocomplete="off"><input id="paircode" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="6-digit code">
+    <button class="g-yes">Pair</button></form>
+  <small id="pairmsg"></small>
+</div></div>
+<button id="bell" aria-label="Turn on notifications" hidden><svg class="i" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg></button>
+<div id="slice3d" hidden><iframe id="slice3d-frame" title="Slice preview"></iframe></div>
+<div id="shopsheet" hidden><div class="panel" id="shoppanel"></div></div>
+<div id="toast" role="status"></div>
+<dialog id="confirm"><p id="confirm-text"></p><div class="row"><button value="no" class="ghost">Cancel</button><button value="yes" class="danger">Yes</button></div></dialog>
+<div class="editbar" id="editbar" hidden>
+  <button id="ed-reset">Reset</button><button id="ed-add">＋ Add widgets</button><button id="ed-done">Done</button>
+</div>
+<div class="cloud models" id="models" hidden>
+  <header><button id="md-close" aria-label="Close">✕</button>
+    <div class="cl-title"><b id="md-title">Models</b><small>Tap one: see its size and shape, then slice it</small></div></header>
+  <div class="cgrid big md-grid" id="md-grid"></div>
+</div>
+<div class="mpv" id="mpv" hidden>
+  <div class="mpv-card">
+    <iframe id="mpv-3d" title="The model in 3D"></iframe>
+    <div class="mpv-side">
+      <small id="mpv-site"></small><b id="mpv-name"></b>
+      <div class="mpv-rows" id="mpv-rows"></div>
+      <div class="mpv-btns"><button id="mpv-skip">Not now</button><button id="mpv-slice">Slice it</button></div>
+    </div>
+  </div>
+</div>
+<!-- push to talk, on every screen -->
+<div class="fab-said" id="fab-said"></div>
+<button class="fab-mic" id="fab-mic" aria-label="Hold to talk to Batsy"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z"/></svg></button>
+<div class="takeover" id="takeover" hidden>
+  <div class="to-glow" id="to-glow"></div>
+  <div class="to-main">
+    <div class="to-side"><div class="to-icon" id="to-icon"></div><img class="to-img" id="to-img" alt="" hidden></div>
+    <div class="to-body"><small id="to-title"></small><p id="to-text"></p><em id="to-hint"></em></div>
+  </div>
+  <div class="to-bar"><i id="to-bar"></i></div>
+</div>
+<div class="sbedit" id="sbedit" hidden>
+  <div class="sb-card">
+    <header><h3>Edit widgets</h3><small>Drag ≡ to move, between stacks too · − hides</small></header>
+    <div class="sb-cols"><div class="sb-col" data-col="left"><h4>Left stack</h4><div class="sb-list"></div></div>
+      <div class="sb-col" data-col="right"><h4>Right stack</h4><div class="sb-list"></div></div>
+      <div class="sb-col sb-hidden" data-col="hidden"><h4>Hidden</h4><div class="sb-list"></div></div></div>
+    <div class="sb-row"><button id="sb-reset">Reset</button><button id="sb-done">Done</button></div>
+  </div>
+</div>
+<div class="addsheet" id="addsheet" hidden><div class="as-card"><h3>Add widgets</h3><div id="as-list"></div>
+  <button id="as-close">Close</button></div></div>
+<div class="cloud" id="cloud" hidden>
+  <header>
+    <button id="cl-back" aria-label="Back">‹</button>
+    <div class="cl-title"><b id="cl-name">Batman drive</b><small id="cl-path"></small></div>
+    <button id="cl-new" aria-label="New folder">＋▢</button>
+    <label class="cl-up" aria-label="Upload">＋<input type="file" id="cl-file" multiple hidden></label>
+  </header>
+  <input class="cl-search" id="cl-search" type="search" placeholder="Search the drive" autocomplete="off">
+  <div class="cl-status" id="cl-status"></div>
+  <div class="cgrid big" id="cl-grid"></div>
+</div>
+<div class="viewer" id="viewer" hidden>
+  <header><button id="viewer-close" aria-label="Close">✕</button><b id="viewer-name"></b><button id="viewer-share">Share</button></header>
+  <input class="cl-search" id="viewer-search" type="search" placeholder="Search your brain" autocomplete="off" hidden>
+  <div class="viewer-body" id="viewer-body"></div>
+  <div class="viewer-load" id="viewer-load" hidden>
+    <svg class="fillbat" viewBox="0 4 24 14" aria-hidden="true">
+    <defs><clipPath id="vbatclip"><path d="M12,15.6c-0.4,-1.3 -1.2,-2.1 -2.4,-2.2c-0.6,-1.5 -2.1,-2.3 -3.9,-1.9c0.5,-1.2 0.2,-2.6 -0.8,-3.6C3.3,8.6 1.9,9.9 1,11.6c1.5,-0.4 2.8,0 3.6,1.1c1.3,-0.5 2.8,0 3.4,1.3c1.4,0 2.6,0.8 3,2.2l0.5,0.6l0.5,-0.6c0.4,-1.4 1.6,-2.2 3,-2.2c0.6,-1.3 2.1,-1.8 3.4,-1.3c0.8,-1.1 2.1,-1.5 3.6,-1.1c-0.9,-1.7 -2.3,-3 -4.1,-3.7c-1,1 -1.3,2.4 -0.8,3.6c-1.8,-0.4 -3.3,0.4 -3.9,1.9c-0.4,0 -0.8,0.1 -1.1,0.3l-0.2,-1.3l-0.5,0.6l-0.5,-0.6l-0.2,1.3C12.8,13.5 12.4,13.4 12,13.4z"/></clipPath></defs>
+    <path d="M12,15.6c-0.4,-1.3 -1.2,-2.1 -2.4,-2.2c-0.6,-1.5 -2.1,-2.3 -3.9,-1.9c0.5,-1.2 0.2,-2.6 -0.8,-3.6C3.3,8.6 1.9,9.9 1,11.6c1.5,-0.4 2.8,0 3.6,1.1c1.3,-0.5 2.8,0 3.4,1.3c1.4,0 2.6,0.8 3,2.2l0.5,0.6l0.5,-0.6c0.4,-1.4 1.6,-2.2 3,-2.2c0.6,-1.3 2.1,-1.8 3.4,-1.3c0.8,-1.1 2.1,-1.5 3.6,-1.1c-0.9,-1.7 -2.3,-3 -4.1,-3.7c-1,1 -1.3,2.4 -0.8,3.6c-1.8,-0.4 -3.3,0.4 -3.9,1.9c-0.4,0 -0.8,0.1 -1.1,0.3l-0.2,-1.3l-0.5,0.6l-0.5,-0.6l-0.2,1.3C12.8,13.5 12.4,13.4 12,13.4z" fill="rgba(255,255,255,.10)"/>
+    <g clip-path="url(#vbatclip)">
+      <g id="vlevel" style="transform: translateY(12px)">
+        <path class="wave back" d="M-24 9 Q -21 8 -18 9 T -12 9 T -6 9 T 0 9 T 6 9 T 12 9 T 18 9 T 24 9 T 30 9 T 36 9 T 42 9 T 48 9 V 30 H -24 Z"/>
+        <path class="wave front" d="M-24 9 Q -21 10 -18 9 T -12 9 T -6 9 T 0 9 T 6 9 T 12 9 T 18 9 T 24 9 T 30 9 T 36 9 T 42 9 T 48 9 V 30 H -24 Z"/>
+      </g>
+    </g>
+  </svg>
+    <b>Downloading</b><small id="viewer-n">connecting…</small>
+  </div>
+</div>
+<script src="/app/app.js"></script>
+<script src="/app/shop.js"></script>
+</body>
+</html>
