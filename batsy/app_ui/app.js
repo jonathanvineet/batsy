@@ -467,3 +467,36 @@ async function busy(title, sub, work) {
   box.classList.remove('on'); setTimeout(() => box.remove(), 320);
   if (err) throw err; return res;
 }
+
+// pull down from the top of any screen to reload the app. The page follows the finger with rubber-band resistance (a frame per
+// screen refresh, only transform and opacity change) and springs back or holds while it reloads.
+(function () {
+  const ind = document.createElement('div'); ind.id = 'ptr'; ind.setAttribute('aria-hidden', 'true');
+  ind.innerHTML = '<svg viewBox="0 0 40 40"><circle class="trk" cx="20" cy="20" r="14"/><circle class="arc" cx="20" cy="20" r="14" pathLength="100"/></svg>'; document.body.appendChild(ind);
+  const view = $('#view'), MAX = 84, TRIGGER = 64;
+  let y0 = null, raw = 0, shown = 0, raf = 0, busy = false;
+  const paint = () => {
+    raf = 0;
+    const k = Math.min(1, shown / TRIGGER);
+    view.style.transform = shown ? `translate3d(0, ${shown}px, 0)` : '';
+    ind.style.setProperty('--k', k); ind.style.opacity = k; ind.style.transform = `translate3d(-50%, ${shown * .5}px, 0) scale(${.6 + .4 * k})`; ind.classList.toggle('ready', shown >= TRIGGER);
+  };
+  const go = () => { if (!raf) raf = requestAnimationFrame(paint); };
+  addEventListener('touchstart', e => {
+    if (busy || window.scrollY > 0 || e.touches.length !== 1 || e.target.closest('#sheetbg, .msgs, .frame, textarea, input, iframe')) { y0 = null; return; }
+    y0 = e.touches[0].clientY; raw = 0; view.style.transition = ind.style.transition = 'none';
+  }, {passive: true});
+  addEventListener('touchmove', e => {
+    if (y0 === null) return; raw = Math.max(0, e.touches[0].clientY - y0);
+    shown = MAX * (1 - Math.exp(-raw / 150));   // resistance: the further you pull, the less it moves
+    go();
+  }, {passive: true});
+  const end = () => {
+    if (y0 === null) return; y0 = null;
+    const ease = 'transform .35s cubic-bezier(.2, .8, .2, 1), opacity .25s';
+    view.style.transition = ind.style.transition = ease;
+    if (shown >= TRIGGER) { busy = true; shown = TRIGGER; ind.classList.add('spin'); go(); setTimeout(() => location.reload(), 450); }
+    else { shown = 0; go(); }
+  };
+  addEventListener('touchend', end); addEventListener('touchcancel', end);
+})();
