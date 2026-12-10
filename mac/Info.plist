@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>dev.batsy.mac</string>
+	<key>CFBundleName</key><string>Batsy</string>
+	<key>CFBundleDisplayName</key><string>Batsy</string>
+	<key>CFBundleExecutable</key><string>Batsy</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>1.0</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSMinimumSystemVersion</key><string>14.0</string>
+	<key>LSUIElement</key><true/>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSMicrophoneUsageDescription</key><string>Hold fn and talk: Batsy hears you through this Mac's microphone.</string>
+	<key>NSAppleEventsUsageDescription</key><string>Batsy reads the address of the page you're on, so "this page" means something.</string>
+	<key>NSScreenCaptureUsageDescription</key><string>Batsy reads your screen when you ask about it, and reads its text on this Mac.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key><dict><key>default</key><string>Ask Batsy</string></dict>
+			<key>NSMessage</key><string>askBatsy</string>
+			<key>NSPortName</key><string>Batsy</string>
+			<key>NSSendTypes</key><array><string>public.utf8-plain-text</string><string>NSStringPboardType</string></array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key><dict><key>default</key><string>Remember with Batsy</string></dict>
+			<key>NSMessage</key><string>rememberBatsy</string>
+			<key>NSPortName</key><string>Batsy</string>
+			<key>NSSendTypes</key><array><string>public.utf8-plain-text</string><string>NSStringPboardType</string></array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key><dict><key>default</key><string>Send to Batsy's laptop</string></dict>
+			<key>NSMessage</key><string>sendFileBatsy</string>
+			<key>NSPortName</key><string>Batsy</string>
+			<key>NSSendFileTypes</key><array><string>public.item</string></array>
+			<key>NSRequiredContext</key><dict/>
+		</dict>
+	</array>
+</dict>
+</plist>

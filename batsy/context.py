@@ -181,6 +181,12 @@ def full(app, limit: int = 4000, talk: bool = True) -> str:
             lines += _projects(full=True) if name == "projects" else fn(app)
         except Exception as e:
             log.debug("context %s: %s", name, e)
+    try:  # his Mac: what's on its screen (on-device OCR), and where his time went today
+        from batsy import macapi
+
+        lines += macapi.lines(full=True)
+    except Exception as e:
+        log.debug("context mac: %s", e)
     try:  # what you've said lately (not when the conversation itself goes along as chat history: twice confused it)
         if not talk:
             raise StopIteration

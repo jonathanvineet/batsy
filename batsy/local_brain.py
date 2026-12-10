@@ -63,8 +63,9 @@ LOCAL_TOOLS = {
                    {"title": {"type": "string"}}, ["title"]),
     "camera": ("Open or close the live camera window.",
                {"action": {"type": "string", "enum": ["open", "close"]}}, ["action"]),
-    "look": ("See the camera (what the user is holding/showing) or the screen. Claude looks and answers.",
-             {"source": {"type": "string", "enum": ["webcam", "screen"]}, "question": {"type": "string"}},
+    "look": ("See the camera (what the user is holding/showing), the laptop's screen, or the Mac's screen (source=mac: "
+             "his main computer). Claude looks and answers.",
+             {"source": {"type": "string", "enum": ["webcam", "screen", "mac"]}, "question": {"type": "string"}},
              ["source", "question"]),
     "ask_claude": ("Hand a hard request to Claude (expert answers, code, careful reasoning). Claude replies to the user.",
                    {"request": {"type": "string"}}, ["request"]),
@@ -99,6 +100,7 @@ VISION = re.compile(
     r"what('s| is) in front of|in my hand|on (my|the) screen|this (error|page|window|tab|message)|"
     r"what colou?r is (this|my)|read (this|that)|how do i look|do you see|which (one|component) is this|identify this)")
 SCREEN_WORDS = re.compile(r"\b(screen|window|page|tab|error|message|browser|code)\b")
+MAC_WORDS = re.compile(r"\b(mac|macbook|mac book|my other (?:laptop|computer))\b", re.I)
 
 
 # While a model is in the viewer, these are about it (anything the local phrase parser didn't handle).
@@ -586,6 +588,30 @@ class LocalBrain:
 
         from batsy import model3d
 
+        att = getattr(self, "attachment", None)  # a picture or file sent with the request (the Mac app: macapi.ask)
+        if att:
+            self.attachment = None
+            self.route = "look"
+            path, what = att
+            if self._claude_installed:
+                self.status("Looking at what you sent from the Mac")
+                actions.append(f"looked at {path.name} from the Mac")
+                self._claude(f"{text}\n\n(Read the file at {path}: it's {what}. Answer about it directly; if it shows an "
+                             f"error or a problem, say what it means and the fix.)", context, emit, on_marker, on_tool,
+                             actions)
+            else:
+                emit("I need Claude to look at pictures, and it isn't set up on the laptop.")
+            return self._finish(source, text, spoken, actions, abort)
+
+        src = vision_source(text)
+        if src == "screen" and (MAC_WORDS.search(text) or source == "mac") and self.claude_ok:
+            from batsy import macapi  # "what's on my Mac?", or "what's this error?" typed on the Mac: the Mac's screen
+
+            if macapi.online():
+                self.route = "look"
+                self._look("mac", text, context, emit, on_marker, on_tool, actions)
+                return self._finish(source, text, spoken, actions, abort)
+
         explicit = ASK_CLAUDE.match(text.strip(" .!?"))
         tail = None if explicit else ASK_CLAUDE_AFTER.search(text.strip(" .!?"))  # "…do X. Ask Claude."
         if (explicit or tail) and self._claude_installed:  # straight to Claude Code, nothing local
@@ -942,12 +968,16 @@ class LocalBrain:
                     return
             except Exception as e:
                 log.warning("webcam clip: %s (one photo instead)", e)
+        if source == "mac":
+            self.status("Looking at your Mac's screen")
         err = capture(source, img, self.cfg)
         if err:
-            emit(f"I couldn't see the {source}: {err[:120]}")
+            emit(f"I couldn't see the {'Mac' if source == 'mac' else source}: {err[:140]}")
             return
         actions.append(f"looked at {source}")
-        self._claude(f"{question}\n\n(Read the image at {img}: it's the user's {'screen' if source == 'screen' else 'webcam, showing them and what they hold'} right now.)",
+        what = {"screen": "screen", "mac": "Mac's screen (their main computer)"}.get(
+            source, "webcam, showing them and what they hold")
+        self._claude(f"{question}\n\n(Read the image at {img}: it's the user's {what} right now.)",
                      context, emit, on_marker, on_tool, actions)
 
     def _claude(self, request, context, emit, on_marker, on_tool, actions, force: bool = False) -> None:

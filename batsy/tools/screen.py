@@ -122,11 +122,16 @@ def capture(source: str, out: Path, cfg) -> str | None:
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         raw = Path(tmp) / ("shot.png" if source == "screen" else "cam.jpg")
-        err = _capture_screen(raw) if source == "screen" else _capture_webcam(raw, cfg)
+        if source == "mac":  # the Mac's screen, from the Mac app (batsy/macapi.py)
+            from batsy import macapi
+
+            err = macapi.grab(raw)
+        else:
+            err = _capture_screen(raw) if source == "screen" else _capture_webcam(raw, cfg)
         if err:
             return err
         img = Image.open(raw).convert("RGB")
-        img.thumbnail((cfg.get("camera.screen_edge" if source == "screen" else "camera.snapshot_edge"),) * 2)
+        img.thumbnail((1600 if source == "mac" else cfg.get("camera.screen_edge" if source == "screen" else "camera.snapshot_edge"),) * 2)
         img.save(out, "JPEG", quality=85)
     return None
 
@@ -157,10 +162,11 @@ def register(reg):
     @reg.tool(
         "look",
         "See one image: source=webcam (the camera's current frame) when the user asks about what's in front of "
-        "the camera or what they're holding; source=screen when they ask about the screen. Call only when the "
+        "the camera or what they're holding; source=screen when they ask about the laptop's screen; source=mac for "
+        "their Mac's screen (their main computer). Call only when the "
         "question needs it, and once per question. detail=high only for reading small text.",
         {
-            "source": {"type": "string", "enum": ["screen", "webcam"]},
+            "source": {"type": "string", "enum": ["screen", "webcam", "mac"]},
             "detail": {"type": "string", "enum": ["normal", "high"]},
         },
         ["source"],
@@ -170,7 +176,13 @@ def register(reg):
         edge = 1568 if detail == "high" else cfg.get("camera.snapshot_edge" if source == "webcam" else "camera.screen_edge")
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / ("shot.png" if source == "screen" else "cam.jpg")
-            err = _capture_screen(out) if source == "screen" else _capture_webcam(out, cfg)
+            if source == "mac":
+                from batsy import macapi
+
+                out = out.with_suffix(".jpg")
+                err = macapi.grab(out)
+            else:
+                err = _capture_screen(out) if source == "screen" else _capture_webcam(out, cfg)
             if err:
                 return f"Could not capture {source}: {err}"
             data = _encode(out, edge)

@@ -836,6 +836,13 @@ class Batsy:
         ) if any(w in low for w in words)), ("batsy", "Batsy"))
         if question:
             kind, title = "ask", "Batsy asks"
+            try:  # the Mac app shows it with Yes / No buttons (answered through macapi: /api/mac/answer)
+                from batsy import macapi
+
+                if macapi.online():
+                    macapi.confirm("app", text)
+            except Exception:
+                pass
         elif re.match(r"I found \d+ .* models\.", text):
             return  # a model search: the phone shows the cards themselves, not this sentence
         extra = {"url": url, "kind_hint": "open"} if url else {}
@@ -885,7 +892,15 @@ class Batsy:
 
     def announce(self, text: str, kind: str = "", force: bool = False) -> None:
         log.info("announce: %s", text)
-        if kind and not force and not self.attended():  # nobody to hear it: kept, and said when he's back (missed.py)
+        try:  # he's at his Mac, not in front of the laptop: a banner there (and it isn't "missed")
+            from batsy import macapi
+
+            at_mac = macapi.active() and not self.attended()
+            if at_mac and kind != "mac":
+                macapi.notify("Batsy", text)
+        except Exception:
+            at_mac = False
+        if kind and not force and not self.attended() and not at_mac:  # nobody to hear it: kept, said when he's back
             try:
                 from batsy import missed
 
@@ -1006,7 +1021,9 @@ class Batsy:
                 first.append(time.time() - t0)
             say_(sentence)
 
-        known = self.learner.recall(n)  # asked before and answered by a model: instant
+        # asked before and answered by a model: instant (never with a picture attached: "what's this?" is new each time)
+        known = None if getattr(self.brain, "attachment", None) or source == "mac" and re.search(
+            r"\b(this|that|it|screen|window|error)\b", text, re.I) else self.learner.recall(n)
         if known:
             for sentence in re.split(r"(?<=[.!?])\s+", known):
                 say(sentence)

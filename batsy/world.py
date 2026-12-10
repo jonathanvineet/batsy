@@ -91,6 +91,12 @@ def _presence(app) -> list[str]:
             out.append("Jonathan is here (the camera sees him).")
         else:
             out.append(f"Jonathan is away (not seen for {round((time.time() - getattr(pr, 'last_seen', time.time())) / 60)} min).")
+    try:  # the Mac app: where he really works, and what's on its screen
+        from batsy import macapi
+
+        out += macapi.lines()
+    except Exception as e:
+        log.debug("mac: %s", e)
     ck = getattr(app, "cockpit", None)
     if ck is not None and getattr(ck, "night", False) and time.time() < getattr(ck, "asleep_until", 0):
         out.append("Night mode: he said good night; stay quiet until morning unless it's urgent.")

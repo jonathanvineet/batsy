@@ -421,6 +421,12 @@ class Confirms:
         item = {"question": question, "t": time.time(), "answer": None, "done": threading.Event()}
         self._items[cid] = item
         push.notify("Batsy needs a yes or no", question, tag=f"confirm-{cid}", url="/web/#remote")
+        try:
+            from batsy import macapi
+
+            macapi.confirm(cid, question)  # and on the Mac, with Yes / No buttons
+        except Exception:
+            pass
         item["done"].wait(timeout)
         self._items.pop(cid, None)
         return bool(item["answer"])
@@ -441,6 +447,10 @@ def remote_confirm_wanted(app) -> bool:
     """Ask on the website instead of out loud: the request came from the website, or you're away from the laptop
     and your page is open."""
     if web_turn.active:
+        return True
+    from batsy import macapi
+
+    if macapi.active() and not app.attended():  # at the Mac, not the laptop: Yes / No there
         return True
     if time.time() - CONFIRMS.owner_seen > 90:
         return False

@@ -178,6 +178,12 @@ class Brain:
         context = self.memory.build_context(text, self.cfg)
         prompt = f"{context}\n\n[Now {stamp} · {source}] {text}" if context else f"[Now {stamp} · {source}] {text}"
         self.messages = [{"role": "user", "content": [{"type": "text", "text": prompt}]}]
+        att = getattr(self, "attachment", None)  # a picture sent with the request (the Mac app: macapi.ask)
+        if att:
+            self.attachment = None
+            block = _attachment_block(*att)
+            if block:
+                self.messages[0]["content"].insert(0, block)
         actions: list[str] = []
         spoken: list[str] = []
 
@@ -255,6 +261,31 @@ class Brain:
         with self.lock:
             self.memory.new_session()
             self.system = build_system_prompt()
+
+
+def _attachment_block(path, what: str) -> dict | None:
+    """An image (or PDF) the user sent, as a content block Claude can see."""
+    import base64
+    import io
+
+    from pathlib import Path
+
+    p = Path(path)
+    if p.suffix.lower() == ".pdf":
+        return {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                                               "data": base64.standard_b64encode(p.read_bytes()).decode()},
+                "title": what[:200]}
+    try:
+        from PIL import Image
+
+        img = Image.open(p).convert("RGB")
+    except Exception:
+        return None
+    img.thumbnail((1568, 1568))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=85)
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                        "data": base64.standard_b64encode(buf.getvalue()).decode()}}
 
 
 def _action_note(name: str, args: dict, content, is_error: bool) -> str:

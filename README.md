@@ -223,6 +223,10 @@ Batsy says "Got it", then works out **which repo or folder it is**. It matches w
 
 **GitHub access:** public repos work straight away. Batsy uses `[github] user`, or works your username out from your git identity and your clones. For private repos, put `GITHUB_TOKEN=...` (a fine-grained read-only token) in `~/.config/batsy/env`, or run `gh auth login`. Check what it sees with `batsy projects --scan`, `batsy projects --find "the drone docs"` and `batsy projects --update robot`. The index refreshes in the background every 6 hours. `[projects] roots` limits where it looks.
 
+## Batsy on your Mac (the Mac app)
+
+`mac/` is a menu bar app for your Mac (`cd mac && ./build.sh install`, details in [mac/README.md](mac/README.md)). **Hold fn** to talk to Batsy from the Mac, **⌥Space** to type, **⌥⇧S / ⌥⇧W / ⌥⇧A** to ask about your screen, a window or an area, **⌥⇧T** to copy the text in any area. Batsy also knows what's on the Mac's screen (text read on the Mac, never a picture unless you ask), so "what does this error mean?" works from either machine. It can put text on the Mac's clipboard ("copy that to my Mac"), open pages there, look at its screen ("what's on my Mac?"), watch it ("tell me when the export finishes on my Mac"), and send you notifications and yes / no questions there when you're at the Mac.
+
 ## Files between your Mac and Batsy (Tailscale)
 
 **Mac → Batsy:** right-click a file → **Share → Tailscale** → this laptop, or run `tailscale file cp FILE <this laptop's name>:`. Batsy collects it into `~/Batsy/inbox`, puts it on screen and says *"datasheet.pdf just arrived. Want me to open it?"* (answer "yes", "the second one" or "no"). PDFs, documents and images are read in straight away, so "summarise what I just sent" or "circle the pin numbers in the file I sent" work. STL, 3MF and STEP files open in the 3D viewer. If you're away from the laptop it just announces the file and shows a notification. Files dropped into the inbox any other way (LocalSend, `scp`) are noticed too.

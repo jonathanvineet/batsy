@@ -1005,6 +1005,15 @@ def _handler(hub: Hub):
             got = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
             if got and secrets.compare_digest(got, token()):
                 return True
+            if not got:  # no token: you on your own Tailscale login (the Mac app) needs no pairing, like the website
+                from batsy import web
+
+                try:
+                    p = web.person(hub.app, self.client_address[0], False, self.headers.get("Tailscale-User-Login", ""))
+                except Exception:
+                    p = None
+                if p is not None and p.owner:
+                    return True
             ua = self.headers.get("User-Agent") or ""
             dev = "iPhone" if "iPhone" in ua else "Android app" if "okhttp" in ua.lower() or "Dalvik" in ua else \
                 "Android browser" if "Android" in ua else ua[:40] or "?"
@@ -1032,6 +1041,10 @@ def _handler(hub: Hub):
             if shop_api.serve(self, hub.app, "GET"):  # the company (batsy/shop/): PrintDesk Pro, by tailnet identity
                 return
             if web.serve(self, hub.app, "GET"):  # the website (/web): you and your friends, by Tailscale identity
+                return
+            from batsy import macapi
+
+            if macapi.serve(self, hub, "GET"):  # the Mac app (mac/): you, by Tailscale identity
                 return
             if self.path == "/app.apk":  # the app itself: no token yet when you install it
                 if not APK.exists():
@@ -1235,6 +1248,10 @@ def _handler(hub: Hub):
             if shop_api.serve(self, hub.app, "POST"):  # the company (batsy/shop/): PrintDesk Pro, by tailnet identity
                 return
             if web.serve(self, hub.app, "POST"):
+                return
+            from batsy import macapi
+
+            if macapi.serve(self, hub, "POST"):  # the Mac app (mac/)
                 return
             if self.path == "/api/pair":
                 code = re.sub(r"\D", "", str(self._body().get("code", "")))  # "928 664", "928-664": the digits
