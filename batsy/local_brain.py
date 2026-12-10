@@ -100,7 +100,8 @@ VISION = re.compile(
     r"what('s| is) in front of|in my hand|on (my|the) screen|this (error|page|window|tab|message)|"
     r"what colou?r is (this|my)|read (this|that)|how do i look|do you see|which (one|component) is this|identify this)")
 SCREEN_WORDS = re.compile(r"\b(screen|window|page|tab|error|message|browser|code)\b")
-MAC_WORDS = re.compile(r"\b(mac|macbook|mac book|my other (?:laptop|computer))\b", re.I)
+MAC_WORDS = re.compile(r"\b(mac|macbook|mac book|imac|my other (?:laptop|computer)|windows (?:pc|computer|machine|laptop|"
+                       r"desktop)|my pc|the pc|desktop)\b", re.I)  # his Mac / Windows PC (the Batsy desktop apps)
 
 
 # While a model is in the viewer, these are about it (anything the local phrase parser didn't handle).
@@ -968,14 +969,18 @@ class LocalBrain:
                     return
             except Exception as e:
                 log.warning("webcam clip: %s (one photo instead)", e)
+        dev = ""
         if source == "mac":
-            self.status("Looking at your Mac's screen")
-        err = capture(source, img, self.cfg)
+            from batsy import macapi
+
+            dev = macapi.name(macapi.pick(question))
+            self.status(f"Looking at your {dev}'s screen")
+        err = capture(source, img, self.cfg, question)
         if err:
-            emit(f"I couldn't see the {'Mac' if source == 'mac' else source}: {err[:140]}")
+            emit(f"I couldn't see the {dev or source}: {err[:140]}")
             return
         actions.append(f"looked at {source}")
-        what = {"screen": "screen", "mac": "Mac's screen (their main computer)"}.get(
+        what = {"screen": "screen", "mac": f"{dev}'s screen (their main computer)"}.get(
             source, "webcam, showing them and what they hold")
         self._claude(f"{question}\n\n(Read the image at {img}: it's the user's {what} right now.)",
                      context, emit, on_marker, on_tool, actions)

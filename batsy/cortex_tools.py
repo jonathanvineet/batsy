@@ -66,7 +66,12 @@ def spec(names) -> list[dict]:
 def select(text: str, limit: int = 20) -> list[str]:
     """All of them, always: picking by keyword left "Claude Rehaan and tell him..." without the call tool. Short
     descriptions keep the list around 900 tokens."""
-    return list(TOOLS)[:limit]
+    base = [n for n in TOOLS if not n.startswith("erp_")][:limit]
+    from batsy import shop_tools
+
+    if re.search(shop_tools.WORDS, text or "", re.I):  # the DreamForge/ERP tools, only when the request is about the company
+        return base + [n for n in TOOLS if n.startswith("erp_")]
+    return base
 
 
 def fix_args(name: str, args: dict, said: str) -> dict:
@@ -416,11 +421,11 @@ def t_claude(app, task: str):
 
 
 # --- seeing, and the Mac ---------------------------------------------------------------------------------------------------
-@tool("look", "SEE something: the webcam (what he's holding or showing), the laptop's screen, or his Mac's screen "
-      "(source=mac: his main computer, where he usually works). For 'what's on my screen', 'what's this error', 'what "
-      "am I holding'. Claude looks and speaks the answer itself.",
+@tool("look", "SEE something: the webcam (what he's holding or showing), the laptop's screen, or his main computer's "
+      "screen (source=mac: his Mac or Windows PC, where he usually works). For 'what's on my screen', 'what's this "
+      "error', 'what am I holding'. Claude looks and speaks the answer itself.",
       {"source": {"type": "string", "enum": ["webcam", "screen", "mac"]}, "question": _s("what he wants to know")},
-      ("source", "question"), tags=r"see|look|screen|holding|this error|what is this|mac|window|read this",
+      ("source", "question"), tags=r"see|look|screen|holding|this error|what is this|mac|\bpc\b|window|read this",
       speaks=True, always=True)
 def t_look(app, source: str, question: str):
     brain = app.brain
@@ -432,66 +437,74 @@ def t_look(app, source: str, question: str):
     return " ".join(spoken) or "I looked but have nothing to say.", bool(spoken)
 
 
-@tool("mac", "Do something on his MAC (the Batsy Mac app): notify (a banner on the Mac), clipboard (put text on the Mac's "
-      "clipboard: 'copy that to my Mac'; leave text empty for your last reply), open (a URL or web page on the Mac), say "
-      "(speak on the Mac), watch (tell him when some text appears on the Mac's screen: 'tell me when the export finishes' "
-      "-> text='Export complete'), status (is the app running, what's he doing on it, time per app today), to_laptop (open "
-      "what's on the Mac, its page, here on the laptop: 'open this on the laptop'), from_laptop (the laptop's current "
-      "browser page, opened on the Mac: 'send this page to my Mac').",
+@tool("mac", "Do something on his MAC or WINDOWS PC (the Batsy desktop apps; device=mac|windows, empty = the one he's "
+      "using): notify (a banner there), clipboard (put text on its clipboard: 'copy that to my Mac'; leave text empty "
+      "for your last reply), open (a URL or web page there), say (speak there), watch (tell him when some text appears "
+      "on its screen: 'tell me when the export finishes' -> text='Export complete'), status (is the app running, what's "
+      "he doing on it, time per app today), to_laptop (open what's on it, its page, here on the laptop: 'open this on "
+      "the laptop'), from_laptop (the laptop's current browser page, opened there: 'send this page to my Mac').",
       {"action": {"type": "string", "enum": ["notify", "clipboard", "open", "say", "watch", "status", "to_laptop",
                                              "from_laptop"]},
-       "text": _s("the text, URL, or words to watch for")}, ("action",),
-      tags=r"\bmac\b|macbook|clipboard|copy (?:that|this|it)|paste|on the laptop|here", acts=True,
-      needs=r"(?i)\bmac|macbook|clipboard|copy|laptop")
-def t_mac(app, action: str, text: str = ""):
+       "text": _s("the text, URL, or words to watch for"),
+       "device": {"type": "string", "enum": ["", "mac", "windows"]}}, ("action",),
+      tags=r"\bmac\b|macbook|\bpc\b|windows|clipboard|copy (?:that|this|it)|paste|on the laptop|here", acts=True,
+      needs=r"(?i)\bmac|macbook|\bpc\b|windows|clipboard|copy|laptop")
+def t_mac(app, action: str, text: str = "", device: str = ""):
     from batsy import macapi
 
+    dev = device if device and macapi.online(device) else macapi.pick()
+    nm = macapi.name(dev) if dev else ("PC" if device == "windows" else "Mac")
     if action == "status":
-        if not macapi.online():
-            return "The Mac app isn't running.", True
-        today = macapi.activity_today()
-        lines = macapi.lines(full=False)[:1] + (["Today: " + ", ".join(f"{a} {macapi._dur(s)}" for a, s in today[:5])]
-                                                if today else [])
-        return " ".join(lines) or "The Mac app is running.", True
-    if not macapi.online():
-        return "The Mac app isn't running, so I can't reach the Mac. Open Batsy on the Mac.", False
+        if not dev:
+            return "The Batsy app isn't running on the Mac or the PC.", True
+        out = []
+        for d in macapi.devices():
+            today = macapi.activity_today(d)
+            out += macapi._lines(d, False)[:1] + ([f"{macapi.name(d)} today: " + ", ".join(
+                f"{a} {macapi._dur(s)}" for a, s in today[:5])] if today else [])
+        return " ".join(out) or f"The {nm} app is running.", True
+    if not dev:
+        return f"The Batsy app isn't running on your {nm}, so I can't reach it. Open Batsy there.", False
     text = (text or "").strip()
     if action == "clipboard":
         text = text or getattr(app, "last_said", "") or ""
         if not text:
             return "Nothing to copy.", False
-        macapi.send("clipboard", text=text)
-        return "Copied to your Mac's clipboard.", True
+        macapi.send("clipboard", dev, text=text)
+        return f"Copied to your {nm}'s clipboard.", True
     if action == "notify":
-        macapi.notify("Batsy", text or "Hello from Batsy.")
-        return "Sent to your Mac.", True
+        macapi.notify("Batsy", text or "Hello from Batsy.", to=dev)
+        return f"Sent to your {nm}.", True
     if action == "open":
         if not text:
             return "Open what?", False
         url = text if re.match(r"^[a-z]+://", text) else ("https://" + text if "." in text and " " not in text
                                                           else "https://www.google.com/search?q=" + text.replace(" ", "+"))
-        macapi.send("open", url=url)
-        return f"Opened {url} on your Mac.", True
+        macapi.send("open", dev, url=url)
+        return f"Opened {url} on your {nm}.", True
     if action == "say":
-        macapi.send("say", text=text or "Hello.")
-        return "Said it on the Mac.", True
+        macapi.send("say", dev, text=text or "Hello.")
+        return f"Said it on the {nm}.", True
     if action == "watch":
         if not text:
             return "What should I watch for?", False
-        return macapi.watch(text), True
-    if action == "to_laptop":  # handoff: what he's looking at on the Mac, here
-        c = macapi.STATE.get("ctx") or {}
+        return macapi.watch(text, to=dev), True
+    if action == "to_laptop":  # handoff: what he's looking at there, here
+        c = macapi.ctx(dev)
         if c.get("url"):
             app._open(c["url"])
             return f"Opened {c.get('title') or c['url']} on the laptop.", True
-        return (f"There's no web page in front on the Mac (it's {c.get('app') or 'nothing I can open'}"
+        return (f"There's no web page in front on the {nm} (it's {c.get('app') or 'nothing I can open'}"
                 f"{' — ' + c['title'] if c.get('title') else ''}). Send me the file instead.", False)
-    if action == "from_laptop":  # handoff the other way: the laptop's browser page, on the Mac
+    if action == "from_laptop":  # handoff the other way: the laptop's browser page, there
         from batsy import browser
 
         cur = browser.current()
         if not cur:
             return "I don't see a page open in the laptop's browser.", False
-        macapi.send("open", url=cur["url"])
-        return f"Opened {cur.get('title') or cur['url']} on your Mac.", True
+        macapi.send("open", dev, url=cur["url"])
+        return f"Opened {cur.get('title') or cur['url']} on your {nm}.", True
     return f"Unknown action {action}.", False
+
+
+from batsy import shop_tools  # noqa: E402,F401  (registers the erp_* tools)

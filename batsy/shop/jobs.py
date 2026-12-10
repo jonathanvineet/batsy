@@ -483,6 +483,12 @@ def close(rid: int, outcome: str, st: dict | None, error: str = "", app=None) ->
     except Exception:
         pass
     _spool_warning(mat)
+    try:
+        from batsy.shop import supplyguard
+
+        supplyguard.report_run(rid)  # consumption for SupplyGuard, if it's configured and the spool is mapped
+    except Exception:
+        log.exception("supplyguard consumption")
     return db.get("runs", rid)
 
 

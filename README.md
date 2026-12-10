@@ -223,9 +223,85 @@ Batsy says "Got it", then works out **which repo or folder it is**. It matches w
 
 **GitHub access:** public repos work straight away. Batsy uses `[github] user`, or works your username out from your git identity and your clones. For private repos, put `GITHUB_TOKEN=...` (a fine-grained read-only token) in `~/.config/batsy/env`, or run `gh auth login`. Check what it sees with `batsy projects --scan`, `batsy projects --find "the drone docs"` and `batsy projects --update robot`. The index refreshes in the background every 6 hours. `[projects] roots` limits where it looks.
 
-## Batsy on your Mac (the Mac app)
+## Batsy on your Mac and Windows PC (the desktop apps)
 
-`mac/` is a menu bar app for your Mac (`cd mac && ./build.sh install`, details in [mac/README.md](mac/README.md)). **Hold fn** to talk to Batsy from the Mac, **⌥Space** to type, **⌥⇧S / ⌥⇧W / ⌥⇧A** to ask about your screen, a window or an area, **⌥⇧T** to copy the text in any area. Batsy also knows what's on the Mac's screen (text read on the Mac, never a picture unless you ask), so "what does this error mean?" works from either machine. It can put text on the Mac's clipboard ("copy that to my Mac"), open pages there, look at its screen ("what's on my Mac?"), watch it ("tell me when the export finishes on my Mac"), and send you notifications and yes / no questions there when you're at the Mac.
+Batsy lives on the Fedora laptop, but you mostly work at another computer. Without the desktop apps, Batsy can't see that computer: "this error" means nothing, "what's on my screen" reads the laptop, and the camera thinks you're away while you sit at the Mac. Two apps fix that over Tailscale, using the hub's port (8765):
+
+- **Mac:** `mac/`, a menu bar app in Swift. Install with `cd mac && ./build.sh install`. More in [mac/README.md](mac/README.md).
+- **Windows:** `windows/`, a tray app in Python. Copy the folder to the PC and run `powershell -ExecutionPolicy Bypass -File install.ps1`. More in [windows/README.md](windows/README.md).
+
+**No pairing.** The laptop knows the computer is you by its Tailscale login, the same way the website does. The apps can also use the phone app's API (status, music, stop, brain) without a token. Both apps can run at once. Commands go to the computer you're using right now (the one with the most recent key or mouse activity), or to the one you name ("on my PC", "on my Mac").
+
+### What you can do from the Mac or PC
+
+| | Mac (default) | Windows (default) |
+|---|---|---|
+| Talk: hold the key, talk, let go. The answer shows on a card at the top of the screen | hold **fn** | hold **Right Ctrl** |
+| Type to Batsy (the command bar). Drop or paste a file or picture to attach it | **⌥Space** | **Ctrl+Alt+Space** |
+| Ask about the whole screen, the window you're in, or an area you drag over | **⌥⇧S** · **⌥⇧W** · **⌥⇧A** | **Ctrl+Alt+S** · **W** · **A** |
+| Ask about the clipboard (text, an image or a copied file) | **⌥⇧V** | **Ctrl+Alt+V** |
+| Drag over anything and copy its text. It's read on the computer and nothing is sent | **⌥⇧T** | **Ctrl+Alt+T** |
+| Stop Batsy talking | **⌥⇧Esc** | **Ctrl+Alt+Q** |
+| Send a file to the laptop: it arrives in the inbox like a Taildrop file ("…just arrived") | a file in the bar + Enter · right-click → Services → Send to Batsy's laptop | a file in the bar + Enter · Explorer → Send to → Batsy |
+| Keep something in your brain vault | `/note …` in the bar · right-click text → Services → Remember with Batsy | `/note …` in the bar |
+| Explain an error you copied: a card offers, one click and Batsy answers | automatic | automatic |
+
+The bar keeps the conversation, including what you said by voice. If Batsy asks a yes / no question you can type "yes" or "no" in the bar. With a file attached, Enter on its own sends the file; type a question and Batsy reads the file and answers it.
+
+### Everything is customisable
+
+Open Settings from the bat in the menu bar or tray:
+
+- **The talk key.**
+  - Mac: fn, right ⌥, right ⌘, right ⌃, right ⇧, any shortcut, or off.
+  - Windows: right Ctrl, right Alt, right Shift, Caps Lock, Pause, Insert, F13–F20, a mouse side button, or any key you record.
+- **How talking works.** Hold the key while you talk, or press once to start and again to send. You can also set how short a press counts as a tap and is ignored. Esc cancels a recording, and using the talk key together with another key (fn+→, Ctrl+C) never counts as talking.
+- **Every shortcut.** Click one, press the new keys, and it's saved. Backspace turns it off, the ↺ / Default button restores it, and Reset all restores them all. If you give two actions the same keys, the older one is cleared. The menus always show your current keys.
+- **The answer card.** Top, top right, bottom or bottom right, and how long long answers stay up.
+- **Speech.**
+  - Read answers aloud on the computer, at a speed you choose (there's a Try button).
+  - Also say them on the laptop.
+- **What the computer is called.** For example "work Mac" or "gaming PC". Batsy uses that name: "Jonathan is at his gaming PC".
+- **Privacy.**
+  - Let Batsy see what you're working on.
+  - Offer to explain copied errors.
+  - Apps never to read (password managers are already listed).
+  - Pause for 30 minutes or 2 hours, from the menu.
+- **The laptop's address** (with a Test connection button), and whether the app starts at login.
+
+### What Batsy knows and can do there
+
+- **It knows what you're working on.** Every few seconds the app sends the program in front, its window title, the page's address (in Safari, Chrome, Edge, Brave, Arc and others) and the text on screen.
+  - The text is read on the computer itself (Apple's Vision on the Mac, Windows' own OCR on the PC), and only when it changes.
+  - No picture is sent for this.
+  - So "what does this error mean?", said to the laptop or typed at the computer, is about the error on that screen.
+- **"What's on my Mac?" / "look at my PC".** Batsy takes a fresh screenshot of that computer and Claude looks at it. A question typed on a computer about "this" or "my screen" means that computer's screen.
+- **"Copy that to my Mac."** Batsy's last answer, or any text, goes onto that computer's clipboard.
+- **"Open the Raspberry Pi docs on my PC"** opens a page there. A web address or a search both work.
+- **"Tell me when the export finishes on my Mac."** The computer watches its own screen for the words, and Batsy tells you when they appear (or disappear).
+- **Handoff.** "Open this on the laptop" opens the page you're looking at on the Mac or PC, on the laptop. "Send this page to my Mac" does the reverse.
+- **"What have I been doing on my Mac today?"** Batsy tracks time per program for each computer. It's also written into your daily note in the brain vault, under "On the Mac" or "On the Windows PC".
+- **Notifications follow you.** When you're at the Mac or PC and not in front of the laptop, reminders, print alerts and other announcements come there as notifications instead of piling up as "missed". Yes / no checks before risky actions get **Yes** and **No** buttons.
+- **Pictures and files you attach go straight to Claude.** That covers screenshots, areas, copied images, photos, PDFs and documents. Saved instant answers are skipped for these, so "what's this?" is always answered fresh.
+
+### For developers: the API (`batsy/macapi.py`)
+
+| Endpoint | What |
+|---|---|
+| `GET /api/mac/wait?timeout=25&after=ID` | long poll: commands for this computer (`shot`, `notify`, `confirm`, `clipboard`, `open`, `say`, `watch`) |
+| `POST /api/mac/context` | `{app, title, url, text, idle, locked}`: what's on screen now |
+| `POST /api/mac/ask` | `{text, image?, kind?, path?, speak?}` → `{say}` |
+| `POST /api/mac/voice?speak=0\|1` | raw audio (m4a, wav…), transcribed on the laptop → `{heard, say}` |
+| `POST /api/mac/upload?name=&to=inbox\|ask` | a file: into the inbox (announced) or kept for a question |
+| `POST /api/mac/shot?id=` | the screenshot Batsy asked for |
+| `POST /api/mac/answer` · `/api/mac/event` | Yes / No on a question · something being watched for appeared |
+| `GET /api/mac/state` | the computer's name, what it's watching, time per app today |
+
+Each app identifies itself with two headers:
+- `X-Batsy-Device`: `mac` or `windows`
+- `X-Batsy-Name`: the name from Settings
+
+The laptop keeps a separate command queue, screen state and app-time record for each computer. The brain sees them through the `look` tool (`source=mac`: whichever computer you mean) and the `mac` tool in `batsy/cortex_tools.py` (`device=mac|windows`). Both computers' screens also appear in `world.block` and `context.full`.
 
 ## Files between your Mac and Batsy (Tailscale)
 
@@ -532,6 +608,10 @@ Batsy controls the Spotify app on your iPad through Spotify Connect, using the S
 | `~/Batsy/Brain/` | your Obsidian brain (a Git repo) |
 | `~/.local/share/batsy/cloud_thumbs/` | previews of Batman drive files |
 | `~/Batsy/batman/` | Batman drive files you opened on the laptop |
+| `~/.local/share/batsy/mac_activity.json` | today's time per app on the Mac and the PC (the desktop apps) |
+| `~/Batsy/.mac/` · `~/Batsy/.vision/` | files and screenshots sent with a question from the Mac or PC (kept a day) |
+| `mac/` | the Mac app (Swift; `./build.sh install`). Settings in `defaults read dev.batsy.mac` |
+| `windows/` | the Windows app (Python; `install.ps1`). Settings in `%APPDATA%\Batsy\settings.json`, log in `batsy.log` there |
 
 ## The brain: local and free (with Claude on request)
 

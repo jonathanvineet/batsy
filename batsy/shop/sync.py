@@ -193,6 +193,36 @@ def _payload(oid: int) -> dict:
     return {"body": body, "fails": fails, "order": o}
 
 
+def dedupe_failures(theirs: list[dict], fails: list[dict]) -> tuple[list[dict], float]:
+    """The team's own failed-print entries, with the ones that are really a Batsy run marked (`duplicate_of`) so a
+    failure logged by hand and also measured by Batsy is counted once. Returns (entries to keep, their cost to add)."""
+    out, extra = [], 0.0
+    for t in theirs:
+        t = dict(t)
+        t.pop("duplicate_of", None)
+        try:
+            when = time.mktime(time.strptime(str(t.get("date"))[:19], "%Y-%m-%dT%H:%M:%S"))
+        except (ValueError, OverflowError):
+            when = None
+        for f in fails:
+            try:
+                fw = time.mktime(time.strptime(f["date"], "%Y-%m-%dT%H:%M:%S"))
+            except ValueError:
+                continue
+            g1, g2 = float(t.get("filament_wasted") or 0), float(f.get("filament_wasted") or 0)
+            if when is not None and abs(when - fw) <= 3600 and abs(g1 - g2) <= max(5.0, 0.2 * max(g1, g2)):
+                t["duplicate_of"] = f["batsy_run"]
+                break
+        if "duplicate_of" not in t:
+            extra += float(t.get("cost") or 0)
+        out.append(t)
+    return out, extra
+
+
+def _marker(code: str) -> str:
+    return f"[Batsy {code}]"
+
+
 def push(oid: int) -> None:
     if not enabled():
         _pending(add=oid)  # neither the site nor Supabase credentials right now: send it when one is back
@@ -207,19 +237,40 @@ def push(oid: int) -> None:
             c = o.get("customer") or {}
             row = {**body, "customer_name": c.get("name") or "Customer", "customer_phone": c.get("phone") or None,
                    "customer_email": c.get("email") or None, "item_description": o["title"], "type": o.get("kind") or "custom",
-                   "due_date": o.get("due") or None, "notes": (o.get("notes") or "") + f"\n[Batsy {o['code']}]",
+                   "due_date": o.get("due") or None, "notes": (o.get("notes") or "") + "\n" + _marker(o["code"]),
                    "failed_prints": p["fails"]}
-            made = _req("POST", "orders", row, prefer="return=representation") or []
+            code_mark = _marker(o["code"])
+            made = _req("GET", "orders?notes=like.*" + urllib.request.quote(code_mark, safe="") + "*&select=id&limit=1") or []
+            if not made:  # a POST whose answer was lost must not make a second order
+                made = _req("POST", "orders", row, prefer="return=representation") or []
             if made:
                 db.update("orders", oid, external_id=str(made[0]["id"]))
+                from batsy.shop import erp
+
+                erp.register_link(str(made[0]["id"]), oid)
                 log.info("site order %s made for %s", made[0]["id"], o["code"])
                 _pending(drop=oid)
             return
-        cur = (_req("GET", f"orders?id=eq.{sid}&select=failed_prints") or [{}])
-        theirs = [f for f in ((cur[0] if cur else {}).get("failed_prints") or []) if not f.get("batsy_run")]
-        body["failed_prints"] = theirs + p["fails"]
-        body["production_cost"] = round(body["production_cost"] + sum(float(f.get("cost") or 0) for f in theirs), 2)
-        _req("PATCH", f"orders?id=eq.{sid}", body, prefer="return=minimal")
+        for attempt in range(3):
+            cur = (_req("GET", f"orders?id=eq.{sid}&select=failed_prints,updated_at") or [{}])
+            row = cur[0] if cur else {}
+            theirs = [f for f in (row.get("failed_prints") or []) if not f.get("batsy_run")]
+            kept, extra = dedupe_failures(theirs, p["fails"])
+            send = dict(body)
+            send["failed_prints"] = kept + p["fails"]
+            send["production_cost"] = round(body["production_cost"] + extra, 2)
+            seen = row.get("updated_at")
+            cond = f"&updated_at=eq.{urllib.request.quote(str(seen), safe='')}" if seen else ""
+            done = _req("PATCH", f"orders?id=eq.{sid}{cond}", send, prefer="return=representation" if cond else "return=minimal")
+            if not cond or done:
+                break  # written (or nothing to compare with)
+            time.sleep(0.2 * (attempt + 1))  # the team edited the order between our read and write: read again
+        else:
+            raise OSError("the order kept changing underneath the update (conflict)")
+        from batsy.shop import erp
+
+        erp.register_link(str(sid), oid)
+        db.run("UPDATE erp_links SET last_push = ? WHERE order_id = ?", (time.time(), oid))
         if oid in _pending():
             _pending(drop=oid)
             log.info("site updated for order %s (it was waiting)", oid)

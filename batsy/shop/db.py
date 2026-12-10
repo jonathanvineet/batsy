@@ -44,6 +44,11 @@ CREATE TABLE IF NOT EXISTS spools (id INTEGER PRIMARY KEY, material TEXT, color 
 CREATE TABLE IF NOT EXISTS expenses (id INTEGER PRIMARY KEY, t REAL, category TEXT, amount REAL, note TEXT,
     who TEXT);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, t REAL, who TEXT, kind TEXT, ref TEXT, text TEXT);
+CREATE TABLE IF NOT EXISTS erp_links (erp_id TEXT PRIMARY KEY, order_id INTEGER UNIQUE NOT NULL, linked REAL,
+    last_push REAL, last_pull REAL);
+CREATE TABLE IF NOT EXISTS confirmations (token TEXT PRIMARY KEY, op TEXT, digest TEXT, actor TEXT, summary TEXT,
+    expires REAL, used REAL);
+CREATE TABLE IF NOT EXISTS idem (key TEXT PRIMARY KEY, result TEXT, t REAL);
 CREATE INDEX IF NOT EXISTS jobs_pos ON jobs(status, position);
 CREATE INDEX IF NOT EXISTS runs_t ON runs(started);
 CREATE INDEX IF NOT EXISTS events_t ON events(t);

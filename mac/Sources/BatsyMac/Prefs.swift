@@ -18,10 +18,43 @@ enum Prefs {
         get { d.object(forKey: "pausedUntil") as? Date ?? .distantPast }
         set { d.set(newValue, forKey: "pausedUntil") }
     }
-    /// Hold fn (🌐) to talk to Batsy.
-    static var fnTalk: Bool {
-        get { d.object(forKey: "fnTalk") as? Bool ?? true }
-        set { d.set(newValue, forKey: "fnTalk") }
+    /// The key you hold (or press) to talk to Batsy. fn by default.
+    static var talkKey: TalkKey {
+        get {
+            if let s = d.string(forKey: "talkKey"), let k = TalkKey(rawValue: s) { return k }
+            return d.object(forKey: "fnTalk") as? Bool == false ? .off : .fn  // (the first version's on/off switch)
+        }
+        set { d.set(newValue.rawValue, forKey: "talkKey") }
+    }
+    /// Hold the key while you talk, or press once to start and again to send.
+    static var talkToggle: Bool {
+        get { d.bool(forKey: "talkToggle") }
+        set { d.set(newValue, forKey: "talkToggle") }
+    }
+    /// Shorter holds are taps, not talking (seconds).
+    static var minHold: Double {
+        get { d.object(forKey: "minHold") as? Double ?? 0.35 }
+        set { d.set(newValue, forKey: "minHold") }
+    }
+    /// Where the answer card shows up: top, bottom, topRight, bottomRight.
+    static var hudPlace: String {
+        get { d.string(forKey: "hudPlace") ?? "top" }
+        set { d.set(newValue, forKey: "hudPlace") }
+    }
+    /// The longest an answer stays up (seconds); short ones go sooner.
+    static var hudSeconds: Double {
+        get { d.object(forKey: "hudSeconds") as? Double ?? 30 }
+        set { d.set(newValue, forKey: "hudSeconds") }
+    }
+    /// How fast the Mac reads answers aloud (0.3 slow – 0.65 fast).
+    static var speechRate: Double {
+        get { d.object(forKey: "speechRate") as? Double ?? 0.52 }
+        set { d.set(newValue, forKey: "speechRate") }
+    }
+    /// What Batsy calls this computer ("Mac", "work Mac"...).
+    static var deviceName: String {
+        get { d.string(forKey: "deviceName") ?? "Mac" }
+        set { d.set(newValue.trimmingCharacters(in: .whitespaces), forKey: "deviceName") }
     }
     /// Read Batsy's answers aloud on the Mac / on the laptop.
     static var speakOnMac: Bool {

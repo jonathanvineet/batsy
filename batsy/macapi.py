@@ -16,6 +16,9 @@ Mac. The Mac app (a menu bar app) fixes that, all over Tailscale, on the hub's p
   POST /api/mac/answer            {cid: int | "app", yes: bool}: Yes / No on a notification
   POST /api/mac/event             {kind: "watch", id, label, text}: something the Mac was watching for happened
 
+Several computers at once: each app says which it is (X-Batsy-Device: mac | windows, X-Batsy-Name: "Mac" /
+"Windows PC"). Commands go to the one he's using right now (the freshest key or mouse), or to the one he named.
+
 Who may: you only, by the same rules as the website (the laptop's own Tailscale login: the Mac), or the phone token.
 """
 import base64
@@ -37,58 +40,116 @@ ACTIVITY = DATA_DIR / "mac_activity.json"
 ONLINE_FOR = 45                        # seconds since the last poll: the app is running
 ACTIVE_FOR = 150                       # seconds since the last key / mouse on the Mac: he's at it
 
-STATE: dict = {"seen": 0.0, "ctx": None, "ctx_t": 0.0, "version": "", "name": "Mac"}
+DEVICES: dict[str, dict] = {}         # "mac" / "windows" -> {seen, ctx, ctx_t, version, name}
 _cmds: list[dict] = []
 _cond = threading.Condition()
 _shots: dict[str, dict] = {}
 _watches: dict[str, dict] = {}
 _n = [0]
+ASKING: list = [None]                  # the computer the request being answered came from (during it)
 _act_lock = threading.Lock()
 
 
-# --- what Batsy knows about the Mac -------------------------------------------------------------------------------------
-def online() -> bool:
-    return time.time() - STATE["seen"] < ONLINE_FOR
+# --- what Batsy knows about his computers ------------------------------------------------------------------------------
+NAMES = {"mac": "Mac", "windows": "Windows PC"}
+PC_WORDS = re.compile(r"\b(windows (?:pc|computer|machine|laptop|desktop)|my pc|the pc|pc|desktop|gaming (?:pc|rig))\b", re.I)
+MAC_ONLY = re.compile(r"\b(mac|macbook|mac book|imac)\b", re.I)
 
 
-def idle_s() -> float | None:
-    c = STATE["ctx"]
-    if not c or not online():
+def _dev(d: str | None) -> dict:
+    return DEVICES.setdefault(d or "mac", {"seen": 0.0, "ctx": None, "ctx_t": 0.0, "version": "",
+                                           "name": NAMES.get(d or "mac", (d or "mac").title())})
+
+
+def _up(d: str) -> bool:
+    return d in DEVICES and time.time() - DEVICES[d]["seen"] < ONLINE_FOR
+
+
+def _idle(d: str) -> float | None:
+    st = DEVICES.get(d)
+    if not st or not st["ctx"] or not _up(d):
         return None
-    return float(c.get("idle") or 0) + (time.time() - STATE["ctx_t"])
+    return float(st["ctx"].get("idle") or 0) + (time.time() - st["ctx_t"])
+
+
+def devices() -> list[str]:
+    """The computers whose app is running, the one he's using first."""
+    up = [d for d in DEVICES if _up(d)]
+    return sorted(up, key=lambda d: (_idle(d) if _idle(d) is not None else 1e9, -DEVICES[d]["seen"]))
+
+
+def pick(text: str = "") -> str | None:
+    """Which computer a request means: the one he named ("my PC", "my Mac"), else the one he's using."""
+    up = devices()
+    if not up:
+        return None
+    if text and PC_WORDS.search(text) and "windows" in up:
+        return "windows"
+    if text and MAC_ONLY.search(text) and "mac" in up:
+        return "mac"
+    if ASKING[0] in up:  # asked on the PC: "my screen", "copy that here" mean the PC
+        return ASKING[0]
+    return up[0]
+
+
+def name(d: str | None = None) -> str:
+    """ "Mac" / "Windows PC": what to call it out loud."""
+    d = d or pick()
+    return _dev(d)["name"] if d else "computer"
+
+
+def ctx(d: str | None = None) -> dict:
+    d = d or pick()
+    return (DEVICES.get(d) or {}).get("ctx") or {} if d else {}
+
+
+def online(d: str | None = None) -> bool:
+    return _up(d) if d else bool(devices())
+
+
+def idle_s(d: str | None = None) -> float | None:
+    d = d or pick()
+    return _idle(d) if d else None
 
 
 def active(within: float = ACTIVE_FOR) -> bool:
-    """He's using the Mac right now (a key or the mouse in the last couple of minutes)."""
-    i = idle_s()
-    return i is not None and i < within
+    """He's using one of his computers right now (a key or the mouse in the last couple of minutes)."""
+    return any((_idle(d) if _idle(d) is not None else 1e9) < within for d in devices())
 
 
 def lines(full: bool = False) -> list[str]:
-    """For world.block (short) and context.full (full): what's on the Mac, so "this error" means something."""
-    c = STATE["ctx"]
-    if not c or not online():
+    """For world.block (short) and context.full (full): what's on his computers, so "this error" means something."""
+    out: list[str] = []
+    for d in devices():
+        out += _lines(d, full)
+    return out
+
+
+def _lines(d: str, full: bool) -> list[str]:
+    st = DEVICES[d]
+    c, nm = st["ctx"], st["name"]
+    if not c:
         return []
-    age = time.time() - STATE["ctx_t"]
+    age = time.time() - st["ctx_t"]
     if age > 600:
         return []
-    i = idle_s() or 0
+    i = _idle(d) or 0
     where = c.get("app") or "?"
     if c.get("title"):
         where += f" — {c['title'][:120]}"
     if c.get("url"):
         where += f" ({c['url'][:160]})"
-    who = "Jonathan is at his Mac" if i < ACTIVE_FOR else f"His Mac is idle ({round(i / 60)} min)"
+    who = f"Jonathan is at his {nm}" if i < ACTIVE_FOR else f"His {nm} is idle ({round(i / 60)} min)"
     out = [f"{who}. On its screen ({_ago(age)}): {where}."]
     text = " ".join((c.get("text") or "").split())
     if text:
         n = 2500 if full else 700
-        out.append(f"Text on the Mac's screen (read on the Mac; \"this\"/\"the error\" probably means this): "
+        out.append(f"Text on the {nm}'s screen (read on the {nm}; \"this\"/\"the error\" probably means this): "
                    f"{text[:n]}{'…' if len(text) > n else ''}")
     if full:
-        today = activity_today()
+        today = activity_today(d)
         if today:
-            out.append("Mac today: " + ", ".join(f"{a} {_dur(s)}" for a, s in today[:6]) + ".")
+            out.append(f"{nm} today: " + ", ".join(f"{a} {_dur(s)}" for a, s in today[:6]) + ".")
     return out
 
 
@@ -103,110 +164,123 @@ def _dur(s: float) -> str:
 
 # --- time on the Mac, per app (today) -------------------------------------------------------------------------------------
 def _act_load() -> dict:
+    day = dt.date.today().isoformat()
     try:
         d = json.loads(ACTIVITY.read_text())
-        return d if d.get("day") == dt.date.today().isoformat() else {"day": dt.date.today().isoformat(), "apps": {}}
+        if d.get("day") != day:
+            return {"day": day, "devs": {}}
+        if "apps" in d:  # (the first version: the Mac only)
+            d = {"day": day, "devs": {"mac": d["apps"]}}
+        return d
     except (OSError, ValueError):
-        return {"day": dt.date.today().isoformat(), "apps": {}}
+        return {"day": day, "devs": {}}
 
 
-def _act_add(app_name: str, secs: float) -> None:
+def _act_add(d_id: str, app_name: str, secs: float) -> None:
     if not app_name or secs <= 0:
         return
     with _act_lock:
         d = _act_load()
-        d["apps"][app_name] = d["apps"].get(app_name, 0) + secs
+        apps = d["devs"].setdefault(d_id, {})
+        apps[app_name] = apps.get(app_name, 0) + secs
         try:
             ACTIVITY.write_text(json.dumps(d))
         except OSError:
             pass
 
 
-def activity_today() -> list[tuple[str, float]]:
-    return sorted(_act_load()["apps"].items(), key=lambda kv: -kv[1])
+def activity_today(d: str | None = None) -> list[tuple[str, float]]:
+    d = d or pick() or "mac"
+    return sorted(_act_load()["devs"].get(d, {}).items(), key=lambda kv: -kv[1])
 
 
-_vault_t = [0.0]
+_vault_t: dict[str, float] = {}
 
 
-def _to_vault() -> None:
-    """Today's time on the Mac, in today's daily note (a block of its own, rewritten every 15 minutes)."""
-    if time.time() - _vault_t[0] < 900:
+def _to_vault(d: str) -> None:
+    """Today's time on each computer, in today's daily note (a block of its own, rewritten every 15 minutes)."""
+    if time.time() - _vault_t.get(d, 0) < 900:
         return
-    _vault_t[0] = time.time()
-    today = [(a, s) for a, s in activity_today() if s >= 120]
+    _vault_t[d] = time.time()
+    today = [(a, s) for a, s in activity_today(d) if s >= 120]
     if not today:
         return
+    nm = name(d)
 
     def write():
         try:
             from batsy import vault
 
             p = vault.daily(vault.today())
-            vault.set_block(p, "mac", "\n".join(f"- {a}: {_dur(s)}" for a, s in today[:10]), "On the Mac")
+            vault.set_block(p, d, "\n".join(f"- {a}: {_dur(s)}" for a, s in today[:10]), f"On the {nm}")
         except Exception as e:
-            log.debug("mac vault: %s", e)
+            log.debug("%s vault: %s", d, e)
 
     threading.Thread(target=write, daemon=True, name="mac-vault").start()
 
 
 # --- telling the Mac to do things -----------------------------------------------------------------------------------------
-def send(kind: str, **data) -> bool:
-    """Queue a command for the Mac. False when the app isn't running (nothing is queued then)."""
-    if not online():
+def send(kind: str, to: str | None = None, **data) -> bool:
+    """Queue a command for one computer (`to`, else the one he's using). False when no app is running."""
+    to = to or pick()
+    if not to or not _up(to):
         return False
     with _cond:
         _n[0] += 1
-        _cmds.append({"id": str(_n[0]), "kind": kind, "t": time.time(), **data})
+        _cmds.append({"id": str(_n[0]), "kind": kind, "t": time.time(), "to": to, **data})
         del _cmds[:-30]
         _cond.notify_all()
     return True
 
 
-def notify(title: str, body: str, url: str = "") -> bool:
-    return send("notify", title=title, body=body, url=url)
+def notify(title: str, body: str, url: str = "", to: str | None = None) -> bool:
+    return send("notify", to, title=title, body=body, url=url)
 
 
 def confirm(cid, question: str) -> bool:
-    return send("confirm", cid=cid, question=question)
+    """Yes / No buttons on every computer that's on (whichever he answers on wins)."""
+    return any([send("confirm", d, cid=cid, question=question) for d in devices()])
 
 
-def grab(out: Path, timeout: float = 10) -> str | None:
-    """A screenshot of the Mac, saved to `out` (JPEG). Returns an error string or None."""
-    if not online():
-        return "the Mac app isn't running (open Batsy on the Mac)"
+def grab(out: Path, timeout: float = 10, to: str | None = None) -> str | None:
+    """A screenshot of one of his computers, saved to `out` (JPEG). Returns an error string or None."""
+    to = to or pick()
+    if not to:
+        return "the Batsy app isn't running on the Mac or the PC (open it there)"
     with _cond:
         _n[0] += 1
         sid = f"s{_n[0]}"
     box = {"done": threading.Event(), "data": None}
     _shots[sid] = box
-    send("shot", sid=sid)
+    send("shot", to, sid=sid)
     ok = box["done"].wait(timeout)
     _shots.pop(sid, None)
     if not ok or not box["data"]:
-        return "the Mac didn't send its screen (is Screen Recording allowed for Batsy in System Settings?)"
+        return (f"the {name(to)} didn't send its screen"
+                + (" (is Screen Recording allowed for Batsy in System Settings?)" if to == "mac" else ""))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(box["data"])
     return None
 
 
-def watch(text: str, label: str = "", gone: bool = False) -> str:
-    """Watch the Mac's screen (on the Mac, by its own OCR, every few seconds) until `text` shows up (or goes away)."""
+def watch(text: str, label: str = "", gone: bool = False, to: str | None = None) -> str:
+    """Watch a computer's screen (there, by its own OCR, every few seconds) until `text` shows up (or goes away)."""
+    to = to or pick()
     wid = f"w{int(time.time())}"
-    _watches[wid] = {"text": text, "label": label or text, "gone": gone, "t": time.time()}
-    if not send("watch", wid=wid, text=text, gone=gone):
+    _watches[wid] = {"text": text, "label": label or text, "gone": gone, "t": time.time(), "to": to}
+    if not to or not send("watch", to, wid=wid, text=text, gone=gone):
         _watches.pop(wid, None)
-        return "The Mac app isn't running, so I can't watch its screen."
-    return f"Watching your Mac's screen. I'll tell you when {'“' + text + '” goes away' if gone else '“' + text + '” shows up'}."
+        return "The Batsy app isn't running on the Mac or the PC, so I can't watch its screen."
+    return f"Watching your {name(to)}'s screen. I'll tell you when {'“' + text + '” goes away' if gone else '“' + text + '” shows up'}."
 
 
 # --- asking from the Mac --------------------------------------------------------------------------------------------------
-KIND_SAYS = {"screen": "a screenshot of the user's Mac screen right now",
-             "window": "a screenshot of the window the user is working in on their Mac",
-             "region": "the part of their Mac screen the user just selected",
-             "clipboard": "an image the user copied on their Mac",
-             "photo": "a picture the user sent from their Mac",
-             "file": "a file the user sent from their Mac"}
+KIND_SAYS = {"screen": "a screenshot of the user's {nm} screen right now",
+             "window": "a screenshot of the window the user is working in on their {nm}",
+             "region": "the part of their {nm} screen the user just selected",
+             "clipboard": "an image the user copied on their {nm}",
+             "photo": "a picture the user sent from their {nm}",
+             "file": "a file the user sent from their {nm}"}
 
 
 def _save_image(b64: str, kind: str) -> Path | None:
@@ -229,9 +303,10 @@ def _save_image(b64: str, kind: str) -> Path | None:
     return p
 
 
-def ask(hub, text: str, attach: tuple[Path, str] | None = None, speak: bool = False) -> dict:
-    """A request typed (or spoken, or attached) on the Mac: handled like any other, answered as text on the Mac."""
+def ask(hub, text: str, attach: tuple[Path, str] | None = None, speak: bool = False, dev: str = "mac") -> dict:
+    """A request typed (or spoken, or attached) on the Mac or PC: handled like any other, answered as text there."""
     app = hub.app
+    ASKING[0] = dev  # "this", "my screen": that computer
     text = (text or "").strip()
     if not text and attach:
         text = "What is this? Explain what matters in it." if attach[1] != "file" else "What is this file? Summarise it."
@@ -254,6 +329,7 @@ def ask(hub, text: str, attach: tuple[Path, str] | None = None, speak: bool = Fa
     import threading as _t
 
     if attach is None and hub._handled_locally(text, said.append, speak=speak):
+        ASKING[0] = None
         return {"ok": True, "say": " ".join(said) or "Done."}
     if attach is not None:
         app.brain.attachment = attach  # the brain looks at it first thing (local_brain._ask / brain._ask)
@@ -269,10 +345,11 @@ def ask(hub, text: str, attach: tuple[Path, str] | None = None, speak: bool = Fa
     finally:
         app._reply = old
         app.brain.attachment = None
+        ASKING[0] = None
     return {"ok": True, "say": " ".join(dict.fromkeys(said)) or "Done."}
 
 
-def _transcribe(app, raw: bytes) -> str:
+def _transcribe(app, raw: bytes, nm: str = "Mac") -> str:
     import subprocess
     import tempfile
 
@@ -288,7 +365,7 @@ def _transcribe(app, raw: bytes) -> str:
         return ""
     from batsy import activity
 
-    with activity.work("Your Mac's mic", "voice", "Transcribing what you said on the Mac"):
+    with activity.work(f"Your {nm}'s mic", "voice", f"Transcribing what you said on the {nm}"):
         text = app.stt.transcribe(audio, quiet=True).strip()
     if not text:
         return ""
@@ -326,7 +403,12 @@ def serve(h, hub, method: str) -> bool:
         return True
     q = {k: v[0] for k, v in parse_qs(url.query).items()}
     path = url.path.removeprefix("/api/mac/")
-    STATE["seen"] = time.time()
+    d = re.sub(r"[^a-z0-9_-]", "", (h.headers.get("X-Batsy-Device") or "mac").lower())[:20] or "mac"
+    st = _dev(d)
+    st["seen"] = time.time()
+    if h.headers.get("X-Batsy-Name"):
+        st["name"] = h.headers["X-Batsy-Name"].strip()[:30] or st["name"]
+    q["_dev"] = d
     try:
         if method == "GET":
             r = _get(hub, path, q, h)
@@ -351,19 +433,23 @@ def _get(hub, path: str, q: dict, h) -> dict | None:
     if path == "wait":
         timeout = max(0.0, min(float(q.get("timeout", 25)), 30))
         after = q.get("after", "")
-        STATE["version"] = h.headers.get("X-Batsy-Mac", STATE["version"])
+        d = q["_dev"]
+        st = DEVICES[d]
+        st["version"] = h.headers.get("X-Batsy-Mac", h.headers.get("X-Batsy-Version", st["version"]))
         end = time.time() + timeout
         with _cond:
             while True:
-                fresh = [c for c in _cmds if not after or _num(c["id"]) > _num(after)]
+                fresh = [c for c in _cmds if c.get("to", "mac") == d and (not after or _num(c["id"]) > _num(after))]
                 fresh = [c for c in fresh if time.time() - c["t"] < 120]  # (a screenshot asked 5 min ago is stale)
                 if fresh or time.time() >= end:
                     break
                 _cond.wait(min(5, end - time.time()))
-                STATE["seen"] = time.time()
+                st["seen"] = time.time()
         return {"cmds": fresh, "last": _cmds[-1]["id"] if _cmds else after}
     if path == "state":
-        return {"online": True, "watching": list(_watches.values()), "activity": activity_today()[:8]}
+        d = q["_dev"]
+        return {"online": True, "name": name(d), "watching": [w for w in _watches.values() if w.get("to") == d],
+                "activity": activity_today(d)[:8]}
     return {"error": "no such thing"}
 
 
@@ -385,12 +471,12 @@ def _post(hub, path: str, q: dict, h) -> dict | None:
         return {"ok": bool(box)}
     if path == "voice":
         raw = _raw(h, 20_000_000)
-        text = _transcribe(app, raw)
+        text = _transcribe(app, raw, st["name"])
         log.info("mac mic: %r", text)
         if not text:
             return {"ok": True, "heard": "", "say": "I didn't catch that."}
         app.speaker.unhush()
-        r = ask(hub, text, speak=q.get("speak") == "1")
+        r = ask(hub, text, speak=q.get("speak") == "1", dev=d)
         return {"ok": True, "heard": text, "say": r.get("say", "")}
     if path == "upload":
         name = re.sub(r"[/\\\x00]", "_", q.get("name", "") or f"from-mac-{int(time.time())}").strip(". ") or "file"
@@ -410,20 +496,22 @@ def _post(hub, path: str, q: dict, h) -> dict | None:
         return {"ok": True, "path": str(dst), "say": f"{dst.name} is on the laptop."}
 
     body = h._body()
+    d = q["_dev"]
+    st = DEVICES[d]
     if path == "context":
         c = {k: body.get(k) for k in ("app", "title", "url", "text", "idle", "locked", "display")}
-        prev, prev_t = STATE["ctx"], STATE["ctx_t"]
+        prev, prev_t = st["ctx"], st["ctx_t"]
         if prev and prev.get("app") and not prev.get("locked") and float(prev.get("idle") or 0) < ACTIVE_FOR:
-            _act_add(prev["app"], min(time.time() - prev_t, 120))
-            _to_vault()
+            _act_add(d, prev["app"], min(time.time() - prev_t, 120))
+            _to_vault(d)
         if c.get("text") is None and prev and prev.get("app") == c.get("app") and prev.get("title") == c.get("title"):
             c["text"] = prev.get("text")  # (the Mac only sends the text when it changed)
         c["text"] = (c.get("text") or "")[:6000]
-        STATE["ctx"], STATE["ctx_t"] = c, time.time()
+        st["ctx"], st["ctx_t"] = c, time.time()
         try:  # what "it" means: the window he's in on the Mac, when he's there
             from batsy import focus
 
-            if hasattr(focus, "note_mac"):
+            if d == pick() and hasattr(focus, "note_mac"):
                 focus.note_mac(c)
         except Exception:
             pass
@@ -435,13 +523,13 @@ def _post(hub, path: str, q: dict, h) -> dict | None:
             p = _save_image(str(body["image"]), kind or "photo")
             if p is None:
                 return {"ok": False, "say": "That picture didn't come through."}
-            attach = (p, KIND_SAYS.get(kind, KIND_SAYS["photo"]))
+            attach = (p, KIND_SAYS.get(kind, KIND_SAYS["photo"]).format(nm=st["name"]))
         elif body.get("path"):  # a file uploaded with to=ask a moment ago
             p = Path(str(body["path"])).resolve()
             if ASKED.resolve() not in p.parents or not p.is_file():
                 return {"ok": False, "say": "I can't find that file."}
-            attach = (p, KIND_SAYS["file"] + f" ({p.name})")
-        return ask(hub, str(body.get("text") or ""), attach, speak=bool(body.get("speak")))
+            attach = (p, KIND_SAYS["file"].format(nm=st["name"]) + f" ({p.name})")
+        return ask(hub, str(body.get("text") or ""), attach, speak=bool(body.get("speak")), dev=d)
     if path == "answer":
         yes, cid = bool(body.get("yes")), body.get("cid")
         if cid == "app" or cid is None:
@@ -455,8 +543,8 @@ def _post(hub, path: str, q: dict, h) -> dict | None:
         if body.get("kind") == "watch":
             w = _watches.pop(str(body.get("wid", "")), None)
             label = (w or {}).get("label") or body.get("text") or "what you asked me to watch"
-            said = f"On your Mac: {label} {'is gone' if (w or {}).get('gone') else 'just showed up'}."
-            notify("Batsy", said)
+            said = f"On your {st['name']}: {label} {'is gone' if (w or {}).get('gone') else 'just showed up'}."
+            notify("Batsy", said, to=d)
             app.announce(said, kind="mac")
             return {"ok": True}
         return {"ok": False, "error": "unknown event"}

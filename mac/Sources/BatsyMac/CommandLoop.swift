@@ -176,7 +176,7 @@ final class Speech {
         guard !text.isEmpty else { return }
         synth.stopSpeaking(at: .immediate)
         let u = AVSpeechUtterance(string: text)
-        u.rate = 0.52
+        u.rate = Float(Prefs.speechRate)
         synth.speak(u)
     }
 

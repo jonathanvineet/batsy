@@ -240,7 +240,9 @@ def route(app, p: dict, method: str, path: str, q: dict, b: dict, h):
         raise ValueError(f"Unknown action {a}")
 
     if path == "/api/shop/link" and post:  # an order on the team's site -> its Batsy order (made once)
-        return jobs.order(sync.link(b.get("order") or {}, who)["id"])
+        from batsy.shop import erp
+
+        return jobs.order(erp.link(b.get("order") or {}, who)["id"])
     if path == "/api/shop/sync":
         return {"enabled": sync.enabled()}
 
@@ -375,6 +377,10 @@ def route(app, p: dict, method: str, path: str, q: dict, b: dict, h):
         return {"staff": db.q("SELECT * FROM staff ORDER BY name")}
     if path == "/api/shop/events":
         return {"events": db.events(int(q.get("limit", 100)), q.get("kind", ""))}
+    if path == "/api/shop/erp" and post:  # the same intents the voice tools use: {group, action, args}; receipts back
+        from batsy.shop import erp, ops
+
+        return ops.dispatch(app, erp.person(who, p["role"]), str(b.get("group", "")), str(b.get("action", "")), b.get("args") or {})
     if path == "/api/shop/brain/apply" and post:
         return brain.apply(b.get("action") or {}, who)
     raise ValueError("No such thing.")
@@ -398,6 +404,9 @@ def start(app) -> None:
             time.sleep(60)
 
     threading.Thread(target=rates_loop, daemon=True, name="shop-rates").start()
+    from batsy.shop import social
+
+    social.start(app)  # the Instagram scheduler: approved posts go out when due; uncertain ones are reconciled
 
 
 def ask_route(app, p: dict, b: dict) -> dict:

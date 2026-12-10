@@ -2,25 +2,88 @@ import AppKit
 import AVFoundation
 import Carbon.HIToolbox
 
-/// Hold fn (🌐) and talk; let go and Batsy answers. A tap (under 0.35 s) or fn + another key (fn+arrow, fn+F5…) is
-/// not a request. Needs Accessibility (to see fn in other apps) and the microphone.
-/// Set System Settings → Keyboard → "Press 🌐 key to" → "Do Nothing", or macOS also opens emoji / dictation.
+/// Which key talks to Batsy. The modifier keys work alone (hold right ⌥ and talk); "A shortcut" is any key combo
+/// (Settings → Shortcuts → Talk).
+enum TalkKey: String, CaseIterable, Identifiable {
+    case fn, rightOption, rightCommand, rightControl, rightShift, shortcut, off
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .fn: return "fn (🌐)"
+        case .rightOption: return "Right ⌥ Option"
+        case .rightCommand: return "Right ⌘ Command"
+        case .rightControl: return "Right ⌃ Control"
+        case .rightShift: return "Right ⇧ Shift"
+        case .shortcut: return "A shortcut (set below)"
+        case .off: return "Off"
+        }
+    }
+    var short: String {
+        switch self {
+        case .fn: return "fn"
+        case .rightOption: return "right ⌥"
+        case .rightCommand: return "right ⌘"
+        case .rightControl: return "right ⌃"
+        case .rightShift: return "right ⇧"
+        case .shortcut: return HotAction.talk.shortcut.display
+        case .off: return ""
+        }
+    }
+    fileprivate var codes: [UInt16] {
+        switch self {
+        case .fn: return [UInt16(kVK_Function), 179]
+        case .rightOption: return [UInt16(kVK_RightOption)]
+        case .rightCommand: return [UInt16(kVK_RightCommand)]
+        case .rightControl: return [UInt16(kVK_RightControl)]
+        case .rightShift: return [UInt16(kVK_RightShift)]
+        default: return []
+        }
+    }
+    /// This exact key's bit in the event's flags (the device-dependent bits tell left from right).
+    fileprivate var bit: UInt {
+        switch self {
+        case .fn: return NSEvent.ModifierFlags.function.rawValue
+        case .rightOption: return 0x40
+        case .rightCommand: return 0x10
+        case .rightControl: return 0x2000
+        case .rightShift: return 0x04
+        default: return 0
+        }
+    }
+    fileprivate var family: NSEvent.ModifierFlags {
+        switch self {
+        case .fn: return .function
+        case .rightOption: return .option
+        case .rightCommand: return .command
+        case .rightControl: return .control
+        case .rightShift: return .shift
+        default: return []
+        }
+    }
+}
+
+/// Hold the talk key (fn by default) and talk; let go and Batsy answers. Or, in "press to start, press again to
+/// send" mode, tap it twice. A tap (shorter than Settings' minimum) or the key used with another key (fn+arrow…) is
+/// not a request. Needs Accessibility (to see modifier keys in other apps) and the microphone.
+/// For fn: System Settings → Keyboard → "Press 🌐 key to" → "Do Nothing", or macOS also opens emoji / dictation.
 final class PushToTalk: NSObject, AVAudioRecorderDelegate {
     static let shared = PushToTalk()
 
     private var recorder: AVAudioRecorder?
     private var started = Date.distantPast
-    private var fnDown = false
+    private var keyHeld = false
     private var cancelled = false
     private var meterTimer: Timer?
+    private var limit: DispatchWorkItem?
     private var file: URL { FileManager.default.temporaryDirectory.appendingPathComponent("batsy-ptt.m4a") }
 
     func install() {
         NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] e in self?.flags(e) }
         NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in self?.flags(e); return e }
-        NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] _ in self?.otherKey() }
+        NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in self?.otherKey(e) }
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            if self?.fnDown == true { self?.otherKey() }
+            self?.otherKey(e)
             return e
         }
     }
@@ -32,24 +95,39 @@ final class PushToTalk: NSObject, AVAudioRecorderDelegate {
     }
 
     private func flags(_ e: NSEvent) {
-        guard Prefs.fnTalk, e.keyCode == UInt16(kVK_Function) || e.keyCode == 179 else { return }
-        // fn alone: no other modifier held with it
-        let others: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
-        let down = e.modifierFlags.contains(.function) && e.modifierFlags.intersection(others).isEmpty
-        if down && !fnDown {
-            fnDown = true
+        let k = Prefs.talkKey
+        guard k.codes.contains(e.keyCode) else { return }
+        // the key alone: no other modifier held with it
+        let all: NSEvent.ModifierFlags = [.command, .option, .control, .shift, .function]
+        let down = e.modifierFlags.rawValue & k.bit != 0
+            && e.modifierFlags.intersection(all.subtracting(k.family)).isEmpty
+        if down && !keyHeld { keyDown() } else if !down && keyHeld { keyUp() }
+    }
+
+    /// The talk key went down (a modifier key above, or the talk shortcut: Hotkeys).
+    func keyDown() {
+        guard !keyHeld else { return }
+        keyHeld = true
+        if Prefs.talkToggle && recorder != nil {
+            send(force: true)  // second press: done talking
+        } else {
             start()
-        } else if !down && fnDown {
-            fnDown = false
-            stop()
         }
     }
 
-    private func otherKey() {
-        guard fnDown, recorder != nil else { return }
-        cancelled = true  // fn was a modifier for another key, not "talk"
-        finishRecording()
-        HUD.shared.hide()
+    func keyUp() {
+        guard keyHeld else { return }
+        keyHeld = false
+        if !Prefs.talkToggle { send(force: false) }
+    }
+
+    private func otherKey(_ e: NSEvent) {
+        guard recorder != nil else { return }
+        if e.keyCode == UInt16(kVK_Escape) || keyHeld {
+            cancelled = true  // the talk key was a modifier for another key, not "talk" (or Esc: never mind)
+            finishRecording()
+            HUD.shared.hide()
+        }
     }
 
     private func start() {
@@ -69,9 +147,12 @@ final class PushToTalk: NSObject, AVAudioRecorderDelegate {
         r.record()
         recorder = r
         started = Date()
+        let w = DispatchWorkItem { [weak self] in self?.send(force: true) }  // two minutes at most
+        limit = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: w)
         // shown only once it's clearly a hold, so a tap doesn't flash anything
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self, self.fnDown, self.recorder != nil else { return }
+            guard let self, self.recorder != nil, self.keyHeld || Prefs.talkToggle else { return }
             HUD.shared.listening()
             self.meterTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
                 guard let r = self?.recorder else { return }
@@ -82,17 +163,19 @@ final class PushToTalk: NSObject, AVAudioRecorderDelegate {
     }
 
     private func finishRecording() {
+        limit?.cancel()
+        limit = nil
         meterTimer?.invalidate()
         meterTimer = nil
         recorder?.stop()
         recorder = nil
     }
 
-    private func stop() {
+    private func send(force: Bool) {
         guard recorder != nil else { return }
         let held = Date().timeIntervalSince(started)
         finishRecording()
-        if cancelled || held < 0.35 {
+        if cancelled || held < (force ? 0.5 : Prefs.minHold) {
             HUD.shared.hide()
             return
         }
@@ -113,36 +196,5 @@ final class PushToTalk: NSObject, AVAudioRecorderDelegate {
                 await MainActor.run { HUD.shared.answer(heard: "", say: error.localizedDescription) }
             }
         }
-    }
-}
-
-/// Global shortcuts (Carbon hot keys: they work in every app and need no permission).
-final class Hotkeys {
-    static let shared = Hotkeys()
-    private var actions: [UInt32: () -> Void] = [:]
-    private var refs: [EventHotKeyRef?] = []
-    private var installed = false
-
-    func register(_ key: Int, _ mods: Int, _ action: @escaping () -> Void) {
-        if !installed { install() }
-        let id = UInt32(actions.count + 1)
-        actions[id] = action
-        var ref: EventHotKeyRef?
-        let hk = EventHotKeyID(signature: OSType(0x4254_5359), id: id)  // 'BTSY'
-        RegisterEventHotKey(UInt32(key), UInt32(mods), hk, GetApplicationEventTarget(), 0, &ref)
-        refs.append(ref)
-    }
-
-    private func install() {
-        installed = true
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
-            var hk = EventHotKeyID()
-            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
-                              MemoryLayout<EventHotKeyID>.size, nil, &hk)
-            let id = hk.id
-            DispatchQueue.main.async { Hotkeys.shared.actions[id]?() }
-            return noErr
-        }, 1, &spec, nil, nil)
     }
 }

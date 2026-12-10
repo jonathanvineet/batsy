@@ -48,8 +48,10 @@ final class HUD {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main!
         let f = screen.visibleFrame
-        p.setFrame(NSRect(x: f.midX - size.width / 2, y: f.maxY - size.height - 12, width: size.width,
-                          height: size.height), display: true)
+        let place = Prefs.hudPlace
+        let x = place.hasSuffix("Right") ? f.maxX - size.width - 16 : f.midX - size.width / 2
+        let y = place.hasPrefix("bottom") ? f.minY + 24 : f.maxY - size.height - 12
+        p.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
         p.orderFrontRegardless()
         if let s = autoHide {
             let w = DispatchWorkItem { [weak self] in self?.hide() }
@@ -79,7 +81,7 @@ final class HUD {
         model.mode = .answer
         model.heard = heard
         model.text = say.isEmpty ? "Done." : say
-        present(autoHide: min(30, 5 + Double(say.count) / 18))
+        present(autoHide: min(Prefs.hudSeconds, 5 + Double(say.count) / 18))
     }
 
     func flash(_ text: String, symbol: String = "checkmark.circle") {

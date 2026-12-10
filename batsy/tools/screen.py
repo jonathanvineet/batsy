@@ -117,15 +117,15 @@ def _capture_webcam(out: Path, cfg) -> str | None:
     return None if p.returncode == 0 else p.stderr.strip()[:300]
 
 
-def capture(source: str, out: Path, cfg) -> str | None:
+def capture(source: str, out: Path, cfg, about: str = "") -> str | None:
     """Save one camera frame or screenshot to `out` (downscaled JPEG). Returns an error string or None."""
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         raw = Path(tmp) / ("shot.png" if source == "screen" else "cam.jpg")
-        if source == "mac":  # the Mac's screen, from the Mac app (batsy/macapi.py)
+        if source == "mac":  # his Mac's (or Windows PC's) screen, from the desktop app (batsy/macapi.py)
             from batsy import macapi
 
-            err = macapi.grab(raw)
+            err = macapi.grab(raw, to=macapi.pick(about))
         else:
             err = _capture_screen(raw) if source == "screen" else _capture_webcam(raw, cfg)
         if err:
@@ -163,7 +163,7 @@ def register(reg):
         "look",
         "See one image: source=webcam (the camera's current frame) when the user asks about what's in front of "
         "the camera or what they're holding; source=screen when they ask about the laptop's screen; source=mac for "
-        "their Mac's screen (their main computer). Call only when the "
+        "their main computer's screen (their Mac or Windows PC, through the Batsy desktop app). Call only when the "
         "question needs it, and once per question. detail=high only for reading small text.",
         {
             "source": {"type": "string", "enum": ["screen", "webcam", "mac"]},

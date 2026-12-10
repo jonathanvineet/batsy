@@ -20,14 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.servicesProvider = Services()
         NSUpdateDynamicServices()
 
-        let opt = optionKey, optShift = optionKey | shiftKey
-        Hotkeys.shared.register(kVK_Space, opt) { CommandBar.shared.toggle() }
-        Hotkeys.shared.register(kVK_ANSI_S, optShift) { Task { await CommandBar.shared.attachScreen() } }
-        Hotkeys.shared.register(kVK_ANSI_W, optShift) { Task { await CommandBar.shared.attachWindow() } }
-        Hotkeys.shared.register(kVK_ANSI_A, optShift) { Task { await CommandBar.shared.attachRegion() } }
-        Hotkeys.shared.register(kVK_ANSI_V, optShift) { CommandBar.shared.attachClipboard() }
-        Hotkeys.shared.register(kVK_ANSI_T, optShift) { Task { await AppDelegate.regionToText() } }
-        Hotkeys.shared.register(kVK_Escape, optShift) { Task { await Batsy.shared.stop(); Speech.shared.stop() } }
+        Hotkeys.shared.reload()  // every shortcut, as set in Settings → Shortcuts
 
         PushToTalk.shared.install()
         PushToTalk.askPermissions()
@@ -74,26 +67,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(m)
         }
         menu.addItem(.separator())
-        menu.addItem(action("Ask Batsy…", key: " ", mods: [.option]) { CommandBar.shared.show() })
-        menu.addItem(action("Ask about my screen", key: "s", mods: [.option, .shift]) {
-            Task { await CommandBar.shared.attachScreen() }
-        })
-        menu.addItem(action("Ask about this window", key: "w", mods: [.option, .shift]) {
-            Task { await CommandBar.shared.attachWindow() }
-        })
-        menu.addItem(action("Ask about an area…", key: "a", mods: [.option, .shift]) {
-            Task { await CommandBar.shared.attachRegion() }
-        })
-        menu.addItem(action("Send clipboard to Batsy", key: "v", mods: [.option, .shift]) {
-            CommandBar.shared.attachClipboard()
-        })
+        menu.addItem(hot("Ask Batsy…", .bar))
+        menu.addItem(hot("Ask about my screen", .screen))
+        menu.addItem(hot("Ask about this window", .window))
+        menu.addItem(hot("Ask about an area…", .area))
+        menu.addItem(hot("Send clipboard to Batsy", .clipboard))
         menu.addItem(action("Send a file to the laptop…") { CommandBar.shared.chooseFile() })
-        menu.addItem(action("Copy text from an area", key: "t", mods: [.option, .shift]) {
-            Task { await AppDelegate.regionToText() }
-        })
-        menu.addItem(action("Stop Batsy talking", key: "\u{1b}", mods: [.option, .shift]) {
-            Task { await Batsy.shared.stop(); Speech.shared.stop() }
-        })
+        menu.addItem(hot("Copy text from an area", .text))
+        menu.addItem(hot("Stop Batsy talking", .stop))
         menu.addItem(.separator())
 
         let aware = action(Prefs.ambient ? "Batsy can see what I'm working on" : "Let Batsy see what I'm working on") {
@@ -123,15 +104,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let clip = action("Offer to explain errors I copy") { Prefs.smartClipboard.toggle() }
         clip.state = Prefs.smartClipboard ? .on : .off
         menu.addItem(clip)
-        let fn = action("Hold fn to talk") { Prefs.fnTalk.toggle() }
-        fn.state = Prefs.fnTalk ? .on : .off
-        menu.addItem(fn)
+        let tk = Prefs.talkKey
+        let talk = action(tk == .off ? "Push to talk is off" : (Prefs.talkToggle ? "Press " : "Hold ") + tk.short + " to talk") {
+            Prefs.talkKey = Prefs.talkKey == .off ? .fn : .off
+            Hotkeys.shared.reload()
+        }
+        talk.state = tk == .off ? .off : .on
+        menu.addItem(talk)
         menu.addItem(.separator())
         menu.addItem(action("Open Batsy's website") {
             if let u = try? Batsy.shared.url("/web/") { NSWorkspace.shared.open(u) }
         })
         menu.addItem(action("Settings…", key: ",") { self.openSettings() })
         menu.addItem(action("Quit Batsy", key: "q") { NSApp.terminate(nil) })
+    }
+
+    /// A menu item for a shortcut action, showing its keys as set in Settings.
+    private func hot(_ title: String, _ a: HotAction) -> NSMenuItem {
+        let sc = a.shortcut
+        let i = action(title, key: sc.menuKey, mods: sc.menuMods) { MainActor.assumeIsolated { a.run() } }
+        if !sc.isNone && sc.menuKey.isEmpty { i.title = "\(title)    \(sc.display)" }
+        return i
     }
 
     private func disabled(_ s: some StringProtocol) -> NSMenuItem {
@@ -150,8 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func openSettings() {
         if settings == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
-                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 680),
+                             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
             w.title = "Batsy for Mac"
             w.isReleasedWhenClosed = false
             w.contentView = NSHostingView(rootView: SettingsView())
@@ -207,10 +200,17 @@ final class Services: NSObject {
 
 struct SettingsView: View {
     @State private var host = Prefs.host
+    @State private var deviceName = Prefs.deviceName
     @State private var ambient = Prefs.ambient
-    @State private var fnTalk = Prefs.fnTalk
+    @State private var talkKey = Prefs.talkKey
+    @State private var talkToggle = Prefs.talkToggle
+    @State private var minHold = Prefs.minHold
     @State private var speakMac = Prefs.speakOnMac
     @State private var speakLaptop = Prefs.speakOnLaptop
+    @State private var speechRate = Prefs.speechRate
+    @State private var smartClip = Prefs.smartClipboard
+    @State private var hudPlace = Prefs.hudPlace
+    @State private var hudSeconds = Prefs.hudSeconds
     @State private var excluded = Prefs.excluded.joined(separator: "\n")
     @State private var test = ""
     @State private var atLogin = SMAppService.mainApp.status == .enabled
@@ -219,9 +219,11 @@ struct SettingsView: View {
         Form {
             Section("The laptop") {
                 TextField("Batsy's address", text: $host).onSubmit { Prefs.host = host }
+                TextField("What Batsy calls this Mac", text: $deviceName).onSubmit { Prefs.deviceName = deviceName }
                 HStack {
                     Button("Test connection") {
                         Prefs.host = host
+                        Prefs.deviceName = deviceName
                         test = "Testing…"
                         Task {
                             do {
@@ -233,17 +235,77 @@ struct SettingsView: View {
                     Text(test).font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Section("Talking") {
+                Picker("Talk key", selection: $talkKey) {
+                    ForEach(TalkKey.allCases) { Text($0.title).tag($0) }
+                }
+                .onChange(of: talkKey) { _, v in
+                    Prefs.talkKey = v
+                    Hotkeys.shared.reload()
+                }
+                Picker("How", selection: $talkToggle) {
+                    Text("Hold it while you talk").tag(false)
+                    Text("Press to start, press again to send").tag(true)
+                }
+                .onChange(of: talkToggle) { _, v in Prefs.talkToggle = v }
+                if !talkToggle {
+                    HStack {
+                        Text("Ignore taps shorter than")
+                        Slider(value: $minHold, in: 0.15...1.0, step: 0.05).onChange(of: minHold) { _, v in Prefs.minHold = v }
+                        Text(String(format: "%.2f s", minHold)).monospacedDigit().frame(width: 52)
+                    }
+                }
+                Text("Esc while recording cancels. Using the key with another key (fn+→) isn't talking.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Answers") {
+                Toggle("Read answers aloud on this Mac", isOn: $speakMac).onChange(of: speakMac) { _, v in Prefs.speakOnMac = v }
+                if speakMac {
+                    HStack {
+                        Text("Speed")
+                        Slider(value: $speechRate, in: 0.3...0.65).onChange(of: speechRate) { _, v in Prefs.speechRate = v }
+                        Button("Try") { Speech.shared.say("This is how fast I'll talk.") }
+                    }
+                }
+                Toggle("Also say answers out loud on the laptop", isOn: $speakLaptop)
+                    .onChange(of: speakLaptop) { _, v in Prefs.speakOnLaptop = v }
+                Picker("Answer card", selection: $hudPlace) {
+                    Text("Top").tag("top")
+                    Text("Top right").tag("topRight")
+                    Text("Bottom").tag("bottom")
+                    Text("Bottom right").tag("bottomRight")
+                }
+                .onChange(of: hudPlace) { _, v in
+                    Prefs.hudPlace = v
+                    HUD.shared.flash("The answer card shows up here.", symbol: "rectangle.on.rectangle")
+                }
+                HStack {
+                    Text("Keep long answers up for")
+                    Slider(value: $hudSeconds, in: 8...120, step: 1).onChange(of: hudSeconds) { _, v in Prefs.hudSeconds = v }
+                    Text("\(Int(hudSeconds)) s").monospacedDigit().frame(width: 44)
+                }
+            }
             Section("What Batsy may do") {
                 Toggle("See what I'm working on (app, window, page, text read on this Mac)", isOn: $ambient)
                     .onChange(of: ambient) { _, v in Prefs.ambient = v }
-                Toggle("Hold fn (🌐) to talk", isOn: $fnTalk).onChange(of: fnTalk) { _, v in Prefs.fnTalk = v }
-                Toggle("Read answers aloud on this Mac", isOn: $speakMac).onChange(of: speakMac) { _, v in Prefs.speakOnMac = v }
-                Toggle("Also say answers out loud on the laptop", isOn: $speakLaptop)
-                    .onChange(of: speakLaptop) { _, v in Prefs.speakOnLaptop = v }
+                Toggle("Offer to explain errors I copy", isOn: $smartClip)
+                    .onChange(of: smartClip) { _, v in Prefs.smartClipboard = v }
                 Toggle("Start at login", isOn: $atLogin).onChange(of: atLogin) { _, v in
                     if v { try? SMAppService.mainApp.register() } else { try? SMAppService.mainApp.unregister() }
                 }
             }
+            Section {
+                ForEach(HotAction.allCases) { ShortcutRecorder($0) }
+                HStack {
+                    Text("Click one, then press the new keys. Esc cancels, ⌫ turns it off.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Reset all") {
+                        HotAction.resetAll()
+                        NotificationCenter.default.post(name: .batsyShortcutsChanged, object: nil)
+                    }
+                }
+            } header: { Text("Shortcuts (work in every app)") }
             Section("Never read these apps (bundle IDs, one per line)") {
                 TextEditor(text: $excluded).font(.system(.caption, design: .monospaced)).frame(height: 90)
                     .onChange(of: excluded) { _, v in
@@ -253,18 +315,14 @@ struct SettingsView: View {
             }
             Section("Permissions") {
                 permission("Screen Recording (seeing the screen)", "Privacy_ScreenCapture")
-                permission("Accessibility (the fn key)", "Privacy_Accessibility")
+                permission("Accessibility (the talk key)", "Privacy_Accessibility")
                 permission("Microphone (talking)", "Privacy_Microphone")
                 Text("For fn: System Settings → Keyboard → “Press 🌐 key to” → Do Nothing.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Shortcuts") {
-                Text("⌥Space ask · ⌥⇧S screen · ⌥⇧W window · ⌥⇧A area · ⌥⇧V clipboard · ⌥⇧T copy text from an area · ⌥⇧Esc stop · hold fn talk")
-                    .font(.caption)
-            }
         }
         .formStyle(.grouped)
-        .frame(width: 520, height: 560)
+        .frame(minWidth: 560, minHeight: 680)
     }
 
     private func permission(_ label: String, _ pane: String) -> some View {

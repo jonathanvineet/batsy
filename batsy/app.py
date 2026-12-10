@@ -896,7 +896,7 @@ class Batsy:
             from batsy import macapi
 
             at_mac = macapi.active() and not self.attended()
-            if at_mac and kind != "mac":
+            if at_mac and kind != "mac":  # (on the computer he's using: Mac or Windows PC)
                 macapi.notify("Batsy", text)
         except Exception:
             at_mac = False

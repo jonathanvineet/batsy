@@ -42,7 +42,9 @@ final class Batsy {
         r.httpMethod = method
         r.timeoutInterval = timeout
         r.setValue("BatsyMac/1.0", forHTTPHeaderField: "User-Agent")
-        r.setValue("1.0", forHTTPHeaderField: "X-Batsy-Mac")
+        r.setValue("1.1", forHTTPHeaderField: "X-Batsy-Mac")
+        r.setValue("mac", forHTTPHeaderField: "X-Batsy-Device")
+        r.setValue(Prefs.deviceName.isEmpty ? "Mac" : Prefs.deviceName, forHTTPHeaderField: "X-Batsy-Name")
         if let json {
             r.httpBody = try JSONSerialization.data(withJSONObject: json)
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")

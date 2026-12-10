@@ -117,6 +117,42 @@ def main(argv: list[str]) -> None:
         sync.set_creds(url, key)
         sync.pull_rates(force=True)
         print("Linked to the site. Price list:", json.dumps({k: v for k, v in costing.rates().items() if k != "materials"}))
+    elif cmd == "erp" and len(argv) >= 3:  # batsy shop erp <group> <action> ['{"json": "args"}']
+        from batsy.shop import erp, ops
+
+        r = ops.dispatch(None, erp.person(), argv[1], argv[2], json.loads(argv[3]) if len(argv) > 3 else {})
+        print(erp.spoken(r)[0])
+        print(json.dumps(r.get("record"), indent=1, default=str)[:3000])
+    elif cmd == "reconcile":
+        from batsy.shop import erp, ops
+
+        r = ops.dispatch(None, erp.person(), "reports", "reconcile", {})
+        print(r["say"])
+        for i in r["record"]["issues"]:
+            print(" -", i)
+    elif cmd == "instagram":
+        from batsy.shop import instagram, social
+
+        sub = argv[1] if len(argv) > 1 else "status"
+        env = os.environ
+        if sub == "status":
+            print(json.dumps(instagram.status(), indent=1))
+        elif sub == "login-url":
+            print(instagram.login_url(env["INSTAGRAM_APP_ID"], env["INSTAGRAM_REDIRECT"], "batsy"))
+        elif sub == "code":  # the code Instagram redirected back with; the app secret comes from the environment only
+            print(instagram.exchange_code(env["INSTAGRAM_APP_ID"], env["INSTAGRAM_APP_SECRET"], env["INSTAGRAM_REDIRECT"], argv[2]))
+        elif sub == "token":  # a long-lived token you already have: from INSTAGRAM_TOKEN (never from the command line)
+            me = instagram._call("GET", "me", env["INSTAGRAM_TOKEN"], {"fields": "user_id,username"})
+            instagram.connect(str(me["user_id"]), me.get("username", ""), env["INSTAGRAM_TOKEN"], time.time() + 60 * 86400)
+            print("Connected as", me.get("username"))
+        elif sub == "tick":
+            print(social.tick())
+        else:
+            print("instagram status | login-url | code CODE | token | tick")
+    elif cmd == "supply":
+        from batsy.shop import erp, supplyguard
+
+        print(erp.spoken(supplyguard.status())[0])
     elif cmd == "import-supabase":
         env = argv[argv.index("--env") + 1] if "--env" in argv else None
         print(import_supabase(env))
