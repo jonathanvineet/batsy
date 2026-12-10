@@ -33,6 +33,10 @@ looks for its `[Batsy PD-...]` marker before POSTing, so a lost response can't m
 
 - **Instagram go-live** (Meta app, account, token, a first real post) and **SupplyGuard**: the owner is doing these. The code and tests are in place; steps are under "To make it live".
 
+## Workstation script
+`bash scripts/dreamforge-workstation.sh` (on the workstation): adds Karan and Rehaan as staff, runs `batsy selftest --all`, `batsy shop reconcile`,
+checks the site gateway, reruns the tests, and prints one report. Override `KARAN_LOGIN` / `REHAAN_LOGIN` if their Tailscale logins differ.
+
 ## Coverage matrix
 V = verified by the test suite against fakes. I = implemented, **not verified against the real service**. N = not implemented.
 | Page / family | Batsy tool (group/action) | Roles | V/I/N |

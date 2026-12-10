@@ -710,6 +710,54 @@ class SupplyGuardWiring(Base):
         self.assertEqual(sent[0][1]["data"]["grams"], 33.0)
 
 
+class Identity(Base):
+    """Who is asking, when the request comes through `tailscale serve` (the socket is loopback; Tailscale names the user)."""
+
+    def req(self, **headers):
+        class H:
+            client_address = ("127.0.0.1", 5000)
+        h = H()
+        h.headers = {k.replace("_", "-"): v for k, v in headers.items()}
+        return h
+
+    def setUp(self):
+        super().setUp()
+        from batsy import inbox, phone
+        from batsy.shop import api
+
+        self.api = api
+        self._o = (inbox.my_login, phone.token)
+        inbox.my_login, phone.token = (lambda: "Jonathan@Example.com"), (lambda: "phone-token")
+        self.app.cfg = {"user.name": "Jonathan"}
+        self.key = api.proxy_key()
+
+    def tearDown(self):
+        from batsy import inbox, phone
+
+        inbox.my_login, phone.token = self._o
+        super().tearDown()
+
+    def test_login_header_identifies_admin_staff_and_strangers(self):
+        db.run("INSERT INTO staff (login, name, role, added) VALUES ('karan@x.com', 'Karan', 'staff', 0)")
+        who = lambda login: self.api.identify(self.app, self.req(X_Shop_Proxy=self.key, X_Shop_Client_Login=login))
+        self.assertEqual(who("jonathan@example.com")["role"], "admin")
+        self.assertEqual(who("karan@x.com")["role"], "staff")
+        with self.assertRaises(self.api.Denied) as e:
+            who("stranger@x.com")
+        self.assertEqual(e.exception.login, "stranger@x.com")
+
+    def test_login_header_is_ignored_without_the_proxy_key(self):
+        with self.assertRaises(self.api.Denied):
+            self.api.identify(self.app, self.req(X_Shop_Client_Login="jonathan@example.com"))
+        with self.assertRaises(self.api.Denied):
+            self.api.identify(self.app, self.req(X_Shop_Proxy="wrong", X_Shop_Client_Login="jonathan@example.com"))
+
+    def test_a_proxied_unknown_client_is_refused_not_treated_as_local_admin(self):
+        with self.assertRaises(self.api.Denied):  # what server.mjs sends for loopback + non-local Host + no Tailscale login
+            self.api.identify(self.app, self.req(X_Shop_Proxy=self.key, X_Shop_Client_IP="proxied-unknown"))
+        self.assertEqual(self.api.identify(self.app, self.req(X_Shop_Proxy=self.key))["role"], "admin")  # a browser on the workstation
+
+
 class Tools(Base):
     def test_tools_registered_and_selected_by_words(self):
         from batsy import cortex_tools as T

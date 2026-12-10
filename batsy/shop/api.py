@@ -46,6 +46,19 @@ class Denied(Exception):
         self.code, self.login = code, login
 
 
+def person_for_login(login: str, owner: str) -> dict:
+    """A tailnet login -> who it is: you (admin), a staff member, or refused with their login shown."""
+    from batsy import inbox
+
+    mine = (inbox.my_login() or "").lower()
+    if login and login == mine:
+        return {"login": login, "name": owner, "role": "admin", "device": "tailscale"}
+    s = db.one("SELECT * FROM staff WHERE login = ?", (login,)) if login else None
+    if s:
+        return {"login": login, "name": s["name"] or login, "role": s["role"] or "staff", "device": "tailscale"}
+    raise Denied(403, f"You're {login or 'unknown'} on Tailscale. Ask {owner} to add you to PrintDesk.", login)
+
+
 def identify(app, h) -> dict:
     from batsy import inbox, phone
 
@@ -62,6 +75,9 @@ def identify(app, h) -> dict:
         k = h.headers.get("X-Shop-Proxy", "")
         if not (k and secrets.compare_digest(k, proxy_key())):
             raise Denied(403, "Local requests need PrintDesk's proxy key.")
+        login = h.headers.get("X-Shop-Client-Login", "").strip().lower()
+        if login:  # via `tailscale serve`: Tailscale itself says who it is (PrintDesk passes it on only from loopback)
+            return person_for_login(login, owner)
         ip = h.headers.get("X-Shop-Client-IP", "").strip() or "127.0.0.1"
         try:
             addr = ipaddress.ip_address(ip.split("%")[0])
