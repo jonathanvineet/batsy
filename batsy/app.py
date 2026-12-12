@@ -380,7 +380,11 @@ class Batsy:
                 web.CONFIRMS.answer(cid, yes)          # and the card gave up after 3 minutes: "Okay, I won't call")
                 return True
             return False
-        if req.get("parked") and not req.get("free") and safety.answer(text) is None:
+        if not req.get("free") and (safety.answer(text) is None or len(text.split()) > 5):
+            # (a long sentence is a request even with "please" / "do" / "go" in it: "please preheat the printer")
+            # not a yes or a no ("preheat the printer" while "want me to open it?" waits): you've moved on to
+            # something new, so the waiting question is dropped (a no) and this runs as the new request it is.
+            # (Before, only a parked question was dropped; any other took the request as its answer: "Okay, I won't.")
             # not a yes or a no: you've moved on to something new, so the waiting question is dropped (a no)
             req["answer"] = False
             req["done"].set()

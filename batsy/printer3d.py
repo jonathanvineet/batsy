@@ -358,6 +358,18 @@ class Printer:
 
         if self._streaming() or self.state["printing"]:
             return "The printer is busy."
+        if not start:  # a fresh print (not a resume): the G-code is checked three ways first (batsy/gcodecheck.py)
+            try:
+                from batsy import gcodecheck
+
+                chk = gcodecheck.check(gcode)
+                log.info("gcode check %s: %s %s", gcode.name, chk["passes"], chk["errors"] + chk["warnings"])
+                if not chk["ok"]:
+                    return gcodecheck.summary(chk)
+                if chk["warnings"]:
+                    self.app.phone_event(gcodecheck.summary(chk)) if hasattr(self.app, "phone_event") else None
+            except Exception:
+                log.exception("gcode check")  # the checker failing never blocks a print
         lib = DATA_DIR / "prints"
         lib.mkdir(exist_ok=True)
         keep = lib / gcode.name
@@ -1014,7 +1026,9 @@ STATUS = re.compile(rf"^(?:how'?s|how is|check(?: on)?|what'?s|what is) (?:the |
                     rf"^is (?:the |my )?(?:\w+ )?(?:print|printing) (?:still going|still printing|over)$|"
                     rf"^when (?:will|does|is) (?:the |my )?(?:\w+ )?print (?:be )?(?:done|finish(?:ed)?|end)$")
 PREHEAT = re.compile(rf"^(?:please )?(?:pre ?heat|warm up|heat up|heat)(?: up)? {P}(?: for (?P<mat>pla|petg|abs|tpu))?$")
-COOL = re.compile(rf"^(?:please )?(?:cool down|turn off the heaters? on|cool) {P}$|^cool down$")
+COOL = re.compile(rf"^(?:please )?(?:cool down|turn off the heaters? on|switch off the heaters? on|cool) {P}$|"
+                  rf"^(?:please )?cool {P} down$|"
+                  r"^(?:please )?(?:cool (?:it )?down|turn (?:the heaters? )?off|turn off the heaters?|switch off the heaters?|heaters? off|stop (?:the )?heat(?:ing|ers?))$")
 HOME = re.compile(rf"^(?:please )?home {P}$|^home (?:all )?(?:the )?axes$")
 PRINT = re.compile(r"^(?:please )?(?:print|start printing) (?P<what>it|this|that|the model|.+?)(?: with (?P<proc>[a-z0-9 -]+))?$")
 PAUSE = re.compile(r"^(?:please )?pause (?:the |my )?print(?:ing|er)?$")
@@ -1049,8 +1063,20 @@ def handle(app, n: str) -> str | None:
         m = PREHEAT.match(n)
         if m:
             noz, bed = TEMPS_FOR.get(m["mat"] or "pla")
-            if not app._confirm_now(f"Heat the printer to {noz} and {bed} degrees?"):
-                return "Okay, I won't."
+            if (m["mat"] or "pla") == "pla":  # your filament profile's temperatures (190 / 60), not the generic ones
+                try:
+                    import json
+
+                    from batsy import slicer
+
+                    fil = slicer.flatten(json.loads((slicer.PRINTER / "filament" / f"{slicer.settings()['filament']}.json")
+                                                    .read_text()), "filament")
+                    t = lambda k: int(float(str((fil.get(k) or [0])[0] if isinstance(fil.get(k), list) else fil.get(k))))
+                    noz, bed = t("nozzle_temperature") or noz, t("hot_plate_temp") or bed
+                except Exception:
+                    pass
+            # no "are you sure?": you asked for it, and an asked-out-loud yes / no can't be answered from the phone
+            # (it heard silence, took it as a no: "Okay, I won't." every time, 2026-12-13)
             return pr.preheat(noz, bed)
         if COOL.match(n):
             return pr.cool()

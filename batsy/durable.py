@@ -180,6 +180,77 @@ def snapshot(prune: bool | None = None) -> dict:
     return result
 
 
+# --- the Brain (Obsidian vault): as precious as the databases ------------------------------------------------------
+# Kept four ways: GitHub (Batsy's own git sync, every 10 min, full history), a mirror on the HP every 5 minutes (this),
+# the hourly versioned snapshots, and the HP uses the mirror when it stands in. The mirror never loses anything:
+# a file changed or deleted here is kept on the HP under .versions/<time>/, and a vault that suddenly lost most of its
+# notes (a wipe, a broken disk) is NOT mirrored at all: the HP keeps the good copy and you're told.
+BRAIN_MIRROR = f"{STANDBY}/brain"
+
+
+def brain_path() -> Path:
+    try:
+        from batsy.config import Config
+
+        return Path(Config.load().get("vault.path")).expanduser()
+    except Exception:
+        return WORKSPACE / "Brain"
+
+
+def mirror_brain() -> str:
+    src = brain_path()
+    notes = sum(1 for _ in src.rglob("*.md")) if src.exists() else 0
+    r = subprocess.run(SSH + [f"mkdir -p {BRAIN_MIRROR} && find {BRAIN_MIRROR} -path '*/.versions' -prune -o -name '*.md' -print | wc -l"],
+                       capture_output=True, text=True, timeout=30)
+    if r.returncode != 0:
+        return "the HP isn't reachable: mirrored next time"
+    there = int((r.stdout.strip() or "0").splitlines()[-1])
+    if there >= 10 and notes < there * 0.5:
+        _notify("Batsy didn't mirror your Brain", f"It has {notes} notes here but {there} on the HP: it looks wiped "
+                "or damaged, so the HP keeps the good copy. Nothing was overwritten.")
+        return f"refused: {notes} notes here, {there} on the HP"
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")
+    r = subprocess.run(["rsync", "-a", "--delete", "--backup", f"--backup-dir=.versions/{stamp}",
+                        "--exclude", ".versions", "--exclude", ".trash", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=5",
+                        f"{src}/", f"{HP}:{BRAIN_MIRROR}/"], capture_output=True, text=True, timeout=600)
+    if r.returncode:
+        return "failed: " + r.stderr.strip()[-200:]
+    try:  # the vault's own history must be readable too (it's what GitHub gets)
+        fs = subprocess.run(["git", "-C", str(src), "fsck", "--no-progress", "--connectivity-only"], capture_output=True,
+                            text=True, timeout=120)
+        if fs.returncode:
+            _notify("Batsy's Brain history is damaged", "The notes are safe (mirrored and snapshotted), but its git "
+                    "history needs a look: " + fs.stderr.strip()[-150:])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return f"mirrored {notes} notes"
+
+
+def heal_brain() -> str:
+    """At start: a Brain that's gone or lost most of its notes comes back from the HP's mirror (else GitHub). The
+    damaged one is kept aside, never deleted."""
+    src = brain_path()
+    notes = sum(1 for _ in src.rglob("*.md")) if src.exists() else 0
+    r = subprocess.run(SSH + [f"find {BRAIN_MIRROR} -path '*/.versions' -prune -o -name '*.md' -print 2>/dev/null | wc -l"],
+                       capture_output=True, text=True, timeout=30)
+    there = int((r.stdout.strip() or "0").splitlines()[-1]) if r.returncode == 0 else 0
+    if there < 10 or notes >= there * 0.5:
+        return f"Brain fine ({notes} notes)"
+    if src.exists():
+        aside = DATA_DIR / "damaged" / ("Brain-" + dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        aside.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(aside))
+    src.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run(["rsync", "-a", "--exclude", ".versions", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=5",
+                        f"{HP}:{BRAIN_MIRROR}/", f"{src}/"], capture_output=True, text=True, timeout=600)
+    if r.returncode:
+        subprocess.run(["git", "clone", "-q", "https://github.com/jonathanvineet/brain.git", str(src)],
+                       capture_output=True, timeout=300)
+    _notify("Batsy restored your Brain", f"It had {notes} notes; {there} came back from the HP. "
+            "The damaged copy is kept in Batsy's data folder under damaged/.")
+    return f"Brain restored ({there} notes)"
+
+
 # --- 4. heal: start on good data -------------------------------------------------------------------------------------
 def _check(db: Path) -> bool:
     try:
@@ -304,6 +375,8 @@ def main() -> None:
         print(write_litestream_config())
     elif what == "snapshot":
         print(json.dumps(snapshot(prune="--prune" in sys.argv), indent=1))
+    elif what == "brain":
+        print(mirror_brain())
     elif what == "heal":
         print(heal() or "all databases fine")
     elif what == "reclaim":
