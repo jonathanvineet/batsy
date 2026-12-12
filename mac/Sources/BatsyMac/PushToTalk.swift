@@ -101,7 +101,24 @@ final class PushToTalk: NSObject, AVAudioRecorderDelegate {
         let all: NSEvent.ModifierFlags = [.command, .option, .control, .shift, .function]
         let down = e.modifierFlags.rawValue & k.bit != 0
             && e.modifierFlags.intersection(all.subtracting(k.family)).isEmpty
-        if down && !keyHeld { keyDown() } else if !down && keyHeld { keyUp() }
+        NSLog("Batsy: talk key \(k.rawValue) code=\(e.keyCode) flags=0x\(String(e.modifierFlags.rawValue, radix: 16)) down=\(down) held=\(keyHeld)")
+        if down && !keyHeld {
+            keyDown()
+        } else if !down && keyHeld {
+            // The 🌐 key sends two events (codes 63 and 179) and the second can come without the fn flag while the
+            // key is still held: that used to "let go" at once (mic on, no card, nothing sent). Check the keyboard's
+            // real state a moment later before calling it a release.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                guard let self, self.keyHeld else { return }
+                let live = NSEvent.modifierFlags
+                let stillDown = live.contains(k.family) && (k != .fn || live.contains(.function))
+                if stillDown {
+                    NSLog("Batsy: talk key still held (stray release ignored)")
+                } else {
+                    self.keyUp()
+                }
+            }
+        }
     }
 
     /// The talk key went down (a modifier key above, or the talk shortcut: Hotkeys).
@@ -123,6 +140,7 @@ final class PushToTalk: NSObject, AVAudioRecorderDelegate {
 
     private func otherKey(_ e: NSEvent) {
         guard recorder != nil else { return }
+        if Prefs.talkKey.codes.contains(e.keyCode) { return }  // the 🌐 key's own key event: still just talking
         if e.keyCode == UInt16(kVK_Escape) || keyHeld {
             cancelled = true  // the talk key was a modifier for another key, not "talk" (or Esc: never mind)
             finishRecording()

@@ -462,6 +462,8 @@ def _num(s: str) -> int:
 
 def _post(hub, path: str, q: dict, h) -> dict | None:
     app = hub.app
+    d = q["_dev"]  # which Mac/PC this is: set before every branch (voice used them first, and failed with a 400)
+    st = DEVICES[d]
     if path == "shot":
         data = _raw(h, 25_000_000)
         box = _shots.get(q.get("id", ""))
@@ -496,8 +498,6 @@ def _post(hub, path: str, q: dict, h) -> dict | None:
         return {"ok": True, "path": str(dst), "say": f"{dst.name} is on the laptop."}
 
     body = h._body()
-    d = q["_dev"]
-    st = DEVICES[d]
     if path == "context":
         c = {k: body.get(k) for k in ("app", "title", "url", "text", "idle", "locked", "display")}
         prev, prev_t = st["ctx"], st["ctx_t"]

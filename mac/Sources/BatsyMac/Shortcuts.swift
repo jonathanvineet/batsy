@@ -177,10 +177,28 @@ final class Hotkeys {
     private var refs: [EventHotKeyRef] = []
     private var installed = false
     private var suspended = false
+    /// Shortcuts macOS refused (another app or the system already owns them), as of the last reload.
+    private(set) var taken: [Shortcut] = []
+
+    /// Why a shortcut can't be used, in words (nil when it works). ⌘Space is Spotlight's, so it needs Spotlight's key off first.
+    func problem(_ s: Shortcut) -> String? {
+        guard !s.isNone, taken.contains(s) else { return nil }
+        if s.key == kVK_Space && s.mods == cmdKey {
+            return "macOS Spotlight owns ⌘Space. Turn Spotlight's key off: System Settings → Keyboard → Keyboard Shortcuts → Spotlight → untick “Show Spotlight search”. Come back to Batsy and it works. (Or keep ⌥Space.)"
+        }
+        if s.key == kVK_Space && s.mods == cmdKey | optionKey {
+            return "macOS uses ⌘⌥Space for the Finder search. Turn it off in Keyboard Shortcuts → Spotlight, or pick another."
+        }
+        if s.key == kVK_Space && s.mods == controlKey {
+            return "macOS uses ⌃Space to switch keyboards. Turn it off in Keyboard Shortcuts → Input Sources, or pick another."
+        }
+        return "Another app or macOS already uses \(s.display). Pick other keys."
+    }
 
     /// (Re)register every shortcut from the settings.
     func reload() {
         unregisterAll()
+        taken.removeAll()
         guard !suspended else { return }
         for a in HotAction.allCases where a != .talk {
             register(a.shortcut) { MainActor.assumeIsolated { a.run() } }
@@ -188,6 +206,7 @@ final class Hotkeys {
         if Prefs.talkKey == .shortcut {
             register(HotAction.talk.shortcut, up: { PushToTalk.shared.keyUp() }) { PushToTalk.shared.keyDown() }
         }
+        NotificationCenter.default.post(name: .batsyShortcutsChanged, object: nil)  // Settings rows show what failed
     }
 
     /// While a shortcut is being recorded in Settings, none of them fire.
@@ -204,7 +223,10 @@ final class Hotkeys {
         var ref: EventHotKeyRef?
         let hk = EventHotKeyID(signature: OSType(0x4254_5359), id: id)  // 'BTSY'
         let err = RegisterEventHotKey(UInt32(s.key), UInt32(s.mods), hk, GetApplicationEventTarget(), 0, &ref)
-        if err == noErr, let ref { refs.append(ref) } else { NSLog("Batsy: shortcut \(s.display) is taken (\(err))") }
+        if err == noErr, let ref { refs.append(ref) } else {
+            taken.append(s)
+            NSLog("Batsy: shortcut \(s.display) is taken (\(err))")
+        }
     }
 
     private func unregisterAll() {
@@ -214,6 +236,10 @@ final class Hotkeys {
     }
 
     private func install() {
+        // After you turn Spotlight's key off in System Settings and come back, the shortcut starts working
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            if self?.taken.isEmpty == false { self?.reload() }
+        }
         installed = true
         var specs = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
@@ -238,6 +264,7 @@ struct ShortcutRecorder: View {
     @State private var value: Shortcut
     @State private var recording = false
     @State private var monitor: Any?
+    @State private var refresh = 0  // bumped when the shortcuts were re-registered, so a warning appears or goes
 
     init(_ a: HotAction) {
         action = a
@@ -245,19 +272,28 @@ struct ShortcutRecorder: View {
     }
 
     var body: some View {
-        HStack {
-            Text(action.title)
-            Spacer()
-            Button(recording ? "Press keys…" : value.display) { recording ? stop() : start() }
-                .frame(minWidth: 110)
-                .foregroundStyle(recording ? Color.accentColor : (value.isNone ? .secondary : .primary))
-            Button {
-                HotAction.set(action, action.defaultShortcut)
-                value = action.shortcut
-            } label: { Image(systemName: "arrow.uturn.backward") }
-                .buttonStyle(.borderless).help("Back to \(action.defaultShortcut.display)")
+        let _ = refresh  // re-draw when the shortcuts were re-registered
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(action.title)
+                Spacer()
+                Button(recording ? "Press keys…" : value.display) { recording ? stop() : start() }
+                    .frame(minWidth: 110)
+                    .foregroundStyle(recording ? Color.accentColor : (value.isNone ? .secondary : .primary))
+                Button {
+                    HotAction.set(action, action.defaultShortcut)
+                    value = action.shortcut
+                } label: { Image(systemName: "arrow.uturn.backward") }
+                    .buttonStyle(.borderless).help("Back to \(action.defaultShortcut.display)")
+            }
+            if !recording, let why = Hotkeys.shared.problem(value) {
+                Text("⚠︎ Not working: \(why)").font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .batsyShortcutsChanged)) { _ in value = action.shortcut }
+        .onReceive(NotificationCenter.default.publisher(for: .batsyShortcutsChanged)) { _ in
+            value = action.shortcut
+            refresh += 1
+        }
         .onDisappear { stop() }
     }
 
