@@ -76,7 +76,7 @@ def _protect_data() -> None:
     from batsy import durable
 
     log = logging.getLogger("batsy")
-    for step in (durable.reclaim, durable.heal):
+    for step in (durable.reclaim, durable.heal, durable.heal_brain):
         try:
             step()
         except Exception:

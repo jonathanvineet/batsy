@@ -78,17 +78,25 @@ def options(model: Path) -> tuple[object, list[dict]]:
     for axis in ([1, 0, 0], [0, 1, 0]):
         for ang in (np.pi / 2, np.pi, -np.pi / 2):
             cands.append((trimesh.transformations.rotation_matrix(ang, axis), 0.0))
-    longest = float(max(m.extents))
+    # several separate parts in one file (two trees side by side): upright / side is judged on the biggest part,
+    # not on the whole row (the row's width made two standing trees "on its side", 2026-12-13)
+    try:
+        parts = m.split(only_watertight=False)
+    except Exception:
+        parts = []
+    ref = max(parts, key=lambda b: abs(b.volume)) if len(parts) > 1 else m
+    longest = float(max(ref.extents))
     found, keys = [], []
     for i, (t, prob) in enumerate(cands):
         placed = slicer._placed(m.copy().apply_transform(t))
         cost, support, foot = slicer._cost(placed)
         h = float(placed.extents[2])
+        hs = h if ref is m else float(ref.copy().apply_transform(t).extents[2])  # the shape's own height
         key = (round(h / 1.5), round(foot / 25))  # the same pose turned around Z is the same choice
         if i and key in keys:
             continue
         keys.append(key)
-        shape = ("standing upright" if h >= 0.85 * longest else "lying flat" if h <= 0.4 * longest else "on its side")
+        shape = ("standing upright" if hs >= 0.85 * longest else "lying flat" if hs <= 0.4 * longest else "on its side")
         if foot < 5:
             shape += ", balancing on a point"
         tippy = h > 30 and h > 6 * max(foot, 1) ** 0.5  # tall on a tiny base: it gets knocked over mid-print

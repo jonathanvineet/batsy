@@ -92,6 +92,11 @@ def takeover() -> bool:
             if snap.exists():
                 shutil.copy2(snap, out)
                 log.info("  %s: from the hourly snapshot", rel)
+    # 2b. the Brain from its 5-minute mirror (fresher than the hourly snapshot)
+    mirror = STANDBY / "brain"
+    if mirror.exists() and any(mirror.rglob("*.md")):
+        _run(["rsync", "-a", "--exclude", ".versions", f"{mirror}/", f"{HOME / 'Batsy' / 'Brain'}/"], timeout=600)
+        log.info("  Brain: from the 5-minute mirror")
     # 3. Batsy, here
     _run(["systemctl", "--user", "start", "batsy-standby.service"], timeout=60)
     _notify("The HP is running Batsy", "The laptop stopped answering. The HP took over with the latest data; "
