@@ -173,3 +173,47 @@ body.night #cockpit { opacity: 0 !important; }
   font: 400 2.2vh/1.4 system-ui, sans-serif; color: #9aa0ab; }
 .cv-talk li b { color: #ccc; font-weight: 600; margin-right: .6em; }
 .cv-talk li.batsy b { color: #ffc20e; }
+
+/* --- the media panel (cockpit mode): picture, card, live camera, 3D model; the conversation shrinks under it --- */
+body.media { cursor: default; }
+body.media #cockpit { grid-template-rows: auto minmax(0, 1fr) 21vh auto; }
+body.media footer.cards { display: none; }
+body.media .turn p { font-size: 20px; }
+body.media #wave { height: 34%; }
+.mediaview { position: relative; min-height: 0; display: flex; gap: 2vw; align-items: stretch; justify-content: center;
+  padding: 4px 4%; animation: rise .35s cubic-bezier(.2, .8, .2, 1); }
+.mv-close { position: absolute; top: 0; right: 1.5%; z-index: 3; width: 42px; height: 42px; border-radius: 50%;
+  border: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 18px; cursor: pointer; }
+.mv-close:hover { color: var(--signal); border-color: var(--signal); }
+#mv-pic { flex: 1 1 60%; min-width: 0; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+#mv-pic img { max-width: 100%; max-height: calc(100% - 34px); object-fit: contain; border-radius: 8px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, .6); }
+#mv-pic.live img { box-shadow: 0 0 0 2px rgba(255, 194, 14, .55), 0 30px 80px rgba(0, 0, 0, .6); }
+#mv-pic.looking img { box-shadow: 0 0 0 6px var(--signal), 0 0 60px rgba(255, 194, 14, .35); }
+#mv-pic figcaption { font: 500 18px/1.2 var(--display); letter-spacing: .04em; color: var(--muted); text-align: center; }
+#mv-card { position: relative; flex: 0 1 36%; min-width: 300px; align-self: center; max-height: 100%; overflow: hidden;
+  padding: 26px 30px 26px 36px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); }
+#mv-pic[hidden] + #mv-card { flex-basis: 56%; max-width: 48em; }
+#mv-card::before { content: ""; position: absolute; left: 0; top: 22px; bottom: 22px; width: 4px; background: var(--signal); }
+#mv-card h2 { font: 700 32px/1.05 var(--display); letter-spacing: .01em; color: var(--signal); margin: 0 0 16px; }
+#mv-card .body { font-size: 19px; line-height: 1.5; color: var(--text); }
+#mv-card .body p + p { margin-top: .7em; }
+#mv-card .body ul { padding-left: 1.1em; list-style: disc; }
+#mv-card .body li + li { margin-top: .3em; }
+#mv-card .body li::marker { color: var(--signal); }
+#viewer { position: relative; flex: 1 1 100%; border-radius: 10px; overflow: hidden;
+  background: radial-gradient(120% 90% at 50% 30%, #1a1e27 0%, #0a0c10 70%); box-shadow: inset 0 0 0 1px rgba(255, 194, 14, .28); }
+#viewer canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+#viewer canvas:active { cursor: grabbing; }
+#viewer.measuring canvas { cursor: crosshair; }
+#viewer .hud { position: absolute; left: 22px; top: 18px; pointer-events: none; }
+#viewer .hud .lines { font: 600 20px/1.35 var(--display); letter-spacing: .02em; color: var(--text);
+  font-variant-numeric: tabular-nums; white-space: pre; margin: 0; }
+#viewer .hud .message { margin-top: 6px; font-size: 15px; color: var(--muted); }
+#viewer .hint { position: absolute; left: 0; right: 0; bottom: 14px; text-align: center; font-size: 14px;
+  color: var(--dim); pointer-events: none; }
+#viewer .labels { position: absolute; inset: 0; pointer-events: none; }
+#viewer .labels span { position: absolute; transform: translate(-50%, -50%); padding: 3px 8px; border-radius: 3px;
+  background: rgba(6, 7, 10, .78); font: 600 16px/1 var(--display); letter-spacing: .03em; color: var(--signal);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+#viewer .labels span.measure { color: var(--bg); background: var(--signal); }

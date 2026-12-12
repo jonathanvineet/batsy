@@ -53,10 +53,39 @@ def cmd_run(cfg, args) -> None:
         _crash_reporting()
         from batsy.app import Batsy
 
-        Batsy(cfg, voice=True).run_voice()
+        if cfg.get("voice").get("headless"):  # the HP standing in: no microphone, no screen
+            Batsy(cfg, voice=False).run_headless()
+        else:
+            Batsy(cfg, voice=True).run_voice()
         return
     lock = _single_instance()  # noqa: F841 - held for the life of the process
+    _fh = logging.FileHandler(DATA_DIR / "supervisor.log")
+    _fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.getLogger().addHandler(_fh)
+    logging.getLogger().setLevel(logging.INFO)
+    _protect_data()
+    logging.getLogger().removeHandler(_fh)
     _supervise(args)
+
+
+def _protect_data() -> None:
+    """Before Batsy starts: bring home anything the HP did while it stood in, and repair a damaged database from
+    the HP's live copy (batsy/durable.py). Neither may stop Batsy from starting."""
+    import subprocess
+
+    from batsy import durable
+
+    log = logging.getLogger("batsy")
+    for step in (durable.reclaim, durable.heal):
+        try:
+            step()
+        except Exception:
+            log.exception("data protection: %s", step.__name__)
+    try:
+        durable.write_litestream_config()
+        subprocess.run(["systemctl", "--user", "restart", "batsy-litestream"], capture_output=True, timeout=30)
+    except Exception:
+        log.exception("data protection: litestream")
 
 
 def _crash_reporting() -> None:
@@ -80,6 +109,10 @@ def _supervise(args) -> None:
     import time
 
     log = logging.getLogger("batsy")
+    fh = logging.FileHandler(DATA_DIR / "supervisor.log")  # restarts, failover hand-backs, data repairs
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.getLogger().addHandler(fh)
+    logging.getLogger().setLevel(min(logging.getLogger().level or logging.INFO, logging.INFO))
     argv = [sys.executable, "-m", "batsy"] + (["-v"] if args.verbose else []) + ["run", "--worker"]
     crashes: list[float] = []
     child = None
@@ -95,9 +128,34 @@ def _supervise(args) -> None:
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
+
+    import threading as _t
+
+    handing_back = _t.Lock()  # held while the HP's data comes home: no worker starts meanwhile
+
+    def split_brain_guard():
+        """If the HP took over while this Batsy was hung, two Batsys would write different data. Every minute:
+        if the HP is running Batsy, this one steps down, brings the HP's data home, and starts again."""
+        from batsy import durable
+
+        while True:
+            time.sleep(60)
+            try:
+                if durable.hp_active():
+                    log.warning("the HP is running Batsy: stopping here to take its data back")
+                    with handing_back:
+                        if child and child.poll() is None:
+                            child.terminate()
+                            child.wait(30)
+                        durable.reclaim()
+            except Exception:
+                log.exception("split-brain guard")
+
+    _t.Thread(target=split_brain_guard, daemon=True, name="split-brain-guard").start()
     while True:
-        started = time.time()
-        child = subprocess.Popen(argv)
+        with handing_back:
+            started = time.time()
+            child = subprocess.Popen(argv)
         try:
             code = child.wait()
         except KeyboardInterrupt:
@@ -450,6 +508,9 @@ def cmd_doctor(cfg, args) -> None:
 
 
 def main() -> None:
+    from batsy import durable
+
+    durable.harden()  # every database: WAL + synchronous=FULL (batsy/durable.py)
     if len(sys.argv) > 1 and sys.argv[1] == "print":  # `batsy print info|slice ...`: the print expert's tool
         from batsy import printagent
 

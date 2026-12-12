@@ -27,6 +27,11 @@ def _has_webengine() -> bool:
 
 
 MUTED_CMDS = {"say", "status", "think", "image", "card", "listen", "partial", "level"}
+# overlay.mode = "cockpit": no overlay window at all. Everything it showed goes to the cockpit (batsy/cockpit.py).
+COCKPIT_OPENS = {"think", "say", "heard", "image", "card", "model3d", "camera"}  # (+ a fresh "listen": the wake word)
+COCKPIT_KEEP = {"listen", "think", "say", "heard", "image", "card", "model3d", "camera", "status"}  # no folding away yet
+COCKPIT_DROP = {"origin", "saver", "showcase", "showcase_focus", "showcase_seen", "showcase_stats"}
+COCKPIT_ONLY_VISIBLE = {"level", "partial"}  # ~20 a second: not worth sending to a hidden window
 
 
 class Overlay:
@@ -56,19 +61,28 @@ class Overlay:
         self.origin: dict | None = None
         # what the bubble will show: the latest exchange only (your words + Batsy's reply to them)
         self.convo = {"you": "", "text": "", "image": None, "title": "", "fresh": False, "open": False}
+        # "cockpit" (default): the overlay window is gone; talking, pictures, cards, the camera and 3D models all
+        # show on the cockpit. "overlay": the old full-screen overlay.
+        self.mode = cfg.get("overlay").get("mode") or "cockpit"
+        self.cockpit = None
         want = cfg.get("overlay.renderer") or "auto"
         self.renderer = "web" if want in ("auto", "web") and _has_webengine() else "classic"
         self.safe_gpu = False
         self.deaths: list[float] = []
         self.next_start = 0.0
         if self.enabled:
-            self._start()
+            if self.mode != "cockpit":
+                self._start()
+            else:
+                log.info("overlay off: everything shows on the cockpit")
             if cfg.get("overlay.dock") and os.environ.get("DISPLAY"):
                 self._start_dock()
 
     @property
     def hosts_3d(self) -> bool:
-        """The 3D viewer can live inside this overlay (web renderer only)."""
+        """The 3D viewer can live inside this overlay (web renderer only), or inside the cockpit."""
+        if self.mode == "cockpit":
+            return self.enabled and _has_webengine()
         return self.enabled and self.renderer == "web"
 
     def _start(self) -> None:
@@ -249,6 +263,9 @@ class Overlay:
         elif self.muted and cmd in MUTED_CMDS:
             return  # what the request you cancelled is still sending: it must not reopen the screen
         self._live(cmd, kw)
+        if self.mode == "cockpit":
+            self._to_cockpit(cmd, kw)
+            return
         ck = getattr(self, "cockpit", None)
         if ck is not None and ck.visible:
             from batsy.cockpit import LIVE, MEDIA
@@ -276,6 +293,45 @@ class Overlay:
                 self.proc.stdin.flush()
             except (BrokenPipeError, OSError):
                 self.proc = None
+
+    def _to_cockpit(self, cmd: str, kw: dict) -> None:
+        """Cockpit mode: what the overlay used to show, shown on the cockpit instead."""
+        ck = self.cockpit
+        if ck is None or not self.enabled or cmd in COCKPIT_DROP:
+            return
+        self._track(cmd, kw)
+        if cmd != "saver":
+            self.last_active = time.time()
+        if cmd == "type":  # Super+T: the cockpit never takes the keyboard, so a small box of its own
+            threading.Thread(target=self._type_box, daemon=True, name="type-box").start()
+            return
+        if cmd == "hide":
+            ck.hide_media()
+            return
+        if cmd in COCKPIT_KEEP:
+            ck.keep()
+        if cmd in COCKPIT_OPENS or (cmd == "listen" and kw.get("fresh")):
+            ck.open(force=True, by_batsy=True)
+        if cmd in COCKPIT_ONLY_VISIBLE and not ck.visible:
+            return
+        if cmd in ("image", "card", "camera"):
+            ck.media_shown(cmd, kw)
+        if cmd == "listen" and kw.get("fresh"):
+            ck.media_shown("fresh", kw)
+        ck.send(cmd, **kw)
+        if cmd == "done":
+            ck.linger(float(kw.get("linger") or 6))
+
+    def _type_box(self) -> None:
+        try:
+            r = subprocess.run(["zenity", "--entry", "--title=Batsy", "--text=Type to Batsy:", "--width=520"],
+                               capture_output=True, text=True, timeout=600)
+        except (OSError, subprocess.SubprocessError):
+            return
+        text = r.stdout.strip()
+        if r.returncode == 0 and text and self.on_typed:
+            self.muted = False
+            self.on_typed(text)
 
     def close(self) -> None:
         """Stop the overlay (and the standby bat) on purpose (not counted as a crash)."""

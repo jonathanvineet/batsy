@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Batsy cockpit</title>
 <link rel="stylesheet" href="cockpit.css">
+<script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
 </head>
 <body>
 <!-- Calm on purpose: the clock, the conversation, music and the printer only while they're happening, and one card
@@ -31,6 +32,19 @@ fill="currentColor" stroke="none">
     <div class="pins" id="pins"></div>
     <div class="clock"><time id="hm">--:--</time><span id="date"></span></div>
   </header>
+
+  <!-- what the overlay used to show: a picture, a card, the live camera, the 3D model (cockpit mode) -->
+  <section class="mediaview" id="mediaview" hidden>
+    <button class="mv-close" id="mv-close" title="Close">✕</button>
+    <figure id="mv-pic" hidden><img alt=""><figcaption></figcaption></figure>
+    <article id="mv-card" hidden><h2></h2><div class="body"></div></article>
+    <div id="viewer" hidden>
+      <canvas></canvas>
+      <div class="labels"></div>
+      <div class="hud"><p class="lines"></p><p class="message"></p></div>
+      <p class="hint">Try “rotate it 90 degrees”, “top view”, “cut it in half”, “explode it” or “measure”</p>
+    </div>
+  </section>
 
   <section class="stage idle" id="live">
     <canvas id="wave"></canvas>

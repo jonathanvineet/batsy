@@ -267,7 +267,7 @@ class Batsy:
         self._saver_wake = threading.Event()
         self.overlay.on_saver_exit = self._saver_exited
         self.cockpit = None
-        if self.overlay.enabled and float(cfg.get("overlay.cockpit_seconds") or 0) > 0:
+        if self.overlay.enabled and (float(cfg.get("overlay.cockpit_seconds") or 0) > 0 or self.overlay.mode == "cockpit"):
             from batsy.cockpit import Cockpit
 
             self.cockpit = Cockpit(self)  # everything at a glance after a few seconds without mouse or keyboard
@@ -1611,6 +1611,43 @@ class Batsy:
                 self._reply(said)
                 return True
         return False
+
+    # --- headless: the HP standing in for the laptop (batsy/failover.py) -------------------------------------------
+    def run_headless(self) -> None:
+        """Everything but the microphone: the phone app and website, the company, reminders, nudges, phone calls,
+        the printer. Requests come from the phone, the website and `batsy chat`, and are answered as usual."""
+        for name, start in (("phone calls", lambda: __import__("batsy.phonecall", fromlist=["x"]).start_watch(self)),
+                            ("nudges", lambda: __import__("batsy.nudges", fromlist=["x"]).start(self))):
+            try:
+                start()
+            except Exception as e:
+                log.warning("%s: %s", name, e)
+        ControlServer(self).start()
+        if self.cfg.get("phone.enabled"):
+            self.hub.start()
+            from batsy import web
+
+            try:
+                from batsy.shop import api as shop_api
+
+                shop_api.start(self)
+            except Exception:
+                log.exception("shop unavailable")
+            web.start(self)
+        log.info("running headless (no microphone): %s", lifecycle.started())
+        self.automator.start()
+        while True:
+            try:
+                text = self.typed.get()
+                self._typed_turn = True
+
+                def say(sentence: str) -> None:
+                    self.speaker.say(sentence)
+
+                if not self.local_command(text):
+                    self.run_turn(text, "typed", say, threading.Event(), getattr(self, "_confirm_console", None))
+            except Exception:
+                log.exception("headless turn")
 
     # --- voice loop -------------------------------------------------------
     def run_voice(self) -> None:

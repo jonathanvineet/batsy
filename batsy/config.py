@@ -110,7 +110,8 @@ DEFAULTS = {
         "custom": {},         # presets, see README
     },
     "overlay": {
-        "enabled": True,              # full-screen Batsy view while you talk to it
+        "enabled": True,              # Batsy on screen while you talk to it
+        "mode": "cockpit",            # cockpit: no overlay; talk, pictures, cards, camera, 3D all on the cockpit | overlay
         "linger_seconds": 6,          # stay up this long after a spoken-only answer
         "linger_media_seconds": 30,   # ...or after showing a picture / card
         "live_words": True,           # show your words as you speak (local Vosk, no tokens)
@@ -251,4 +252,11 @@ class Config:
         if cfg_file.exists():
             with open(cfg_file, "rb") as f:
                 data = _merge(DEFAULTS, tomllib.load(f))
+        # this machine's own settings on top (e.g. the HP standing in: config.jonathanlen.toml). Never backed up over.
+        import socket
+
+        own = CONFIG_DIR / f"config.{socket.gethostname()}.toml"
+        if own.exists():
+            with open(own, "rb") as f:
+                data = _merge(data, tomllib.load(f))
         return cls(data)

@@ -2,7 +2,10 @@
 // they're happening; one card that rotates through everything else that has something to say. Data comes from
 // batsy/cockpit.py ({cmd: "data"} every ~2 s while it's open); Batsy live comes as it happens (listen / partial /
 // heard / think / say / speakwave / done).
+import {Viewer} from './viewer.js';
+
 const $ = s => document.querySelector(s);
+const send = ev => console.log('@@batsy ' + JSON.stringify(ev));
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
 const body = document.body;
 
@@ -307,4 +310,92 @@ handlers.call = m => {
   $('#callview').hidden = false;
   clearTimeout(callTimer); callTimer = setTimeout(closeCall, 60000);
 };
-window.batsy = {cmd(m) { try { (handlers[m.cmd] || (() => {}))(m); } catch (e) { console.error('cockpit ' + m.cmd + ': ' + e); } }};
+// --- the media panel: what the overlay used to show (a picture, a card, the live camera, the 3D model) ------------
+const media = {image: null, card: null, camera: false, model: false};
+let viewer = null;
+function getViewer() {
+  if (viewer) return viewer;
+  try {
+    viewer = new Viewer($('#viewer'), send);
+  } catch (e) {  // no WebGL: say so in the frame instead of breaking the cockpit
+    console.warn('3D view unavailable: ' + e.message);
+    const root = $('#viewer'), noop = () => {};
+    root.querySelector('.hud .message').textContent = 'The 3D view needs graphics acceleration, which isn’t working right now.';
+    viewer = {show: on => (root.hidden = !on), setState: async st => { root.querySelector('.hud .lines').textContent = (st.hud || []).join('\n'); },
+              orbit: noop, zoom: noop, frame: noop, snapshot: () => null};
+  }
+  return viewer;
+}
+function layoutMedia() {
+  const on = !!(media.image || media.card || media.camera || media.model);
+  body.classList.toggle('media', on);
+  $('#mediaview').hidden = !on;
+  $('#mv-pic').hidden = !(media.image || media.camera) || (media.model && !media.camera);
+  $('#mv-pic').classList.toggle('live', media.camera);
+  $('#mv-card').hidden = !media.card || media.camera || media.model;
+  if (viewer || media.model) getViewer().show(media.model && !media.camera);
+  if (on) size();
+}
+function showPic(url, caption, live) {
+  const img = new Image();
+  img.src = url;
+  img.decode().then(() => {  // swap only once decoded: no flicker on the live feed
+    $('#mv-pic img').src = url;
+    if (!live) $('#mv-pic figcaption').textContent = caption || '';
+  }).catch(() => {});
+}
+function renderCard(title, text) {
+  $('#mv-card h2').textContent = title || '';
+  const el = $('#mv-card .body');
+  el.replaceChildren();
+  let list = null;
+  for (const raw of String(text || '').split('\n')) {
+    const line = raw.trim();
+    if (!line) { list = null; continue; }
+    const bullet = line.match(/^[-*•]\s+(.*)/);
+    if (bullet) {
+      if (!list) { list = document.createElement('ul'); el.appendChild(list); }
+      const li = document.createElement('li'); li.textContent = bullet[1]; list.appendChild(li);
+    } else {
+      list = null;
+      const p = document.createElement('p'); p.textContent = line; el.appendChild(p);
+    }
+  }
+}
+function clearMedia(camera) {
+  media.image = null; media.card = null; media.model = false;
+  if (camera) { media.camera = false; $('#mv-pic img').removeAttribute('src'); }
+  layoutMedia();
+}
+Object.assign(handlers, {
+  image(m) { media.image = m.url; showPic(m.url, m.caption); layoutMedia(); },
+  card(m) { media.card = [m.title, m.text]; renderCard(m.title, m.text); layoutMedia(); },
+  camera(m) {
+    media.camera = !!m.on;
+    if (media.camera) { media.card = null; $('#mv-pic figcaption').textContent = 'Live camera. Ask me what I see.'; }
+    else { media.image = null; $('#mv-pic img').removeAttribute('src'); }
+    layoutMedia();
+  },
+  frame(m) { if (media.camera) showPic(m.url, '', true); },
+  camera_caption(m) {
+    $('#mv-pic').classList.toggle('looking', !!m.looking);
+    $('#mv-pic figcaption').textContent = m.looking ? 'Looking…' : 'Live camera. Ask me what I see.';
+  },
+  model3d(m) { media.model = !!m.on; if (media.model) { media.image = null; media.card = null; } layoutMedia(); },
+  model_state(m) { getViewer().setState(m).catch(e => console.error('3d', e)); },
+  model_orbit(m) { getViewer().orbit(m.azimuth, m.elevation); },
+  model_zoom(m) { getViewer().zoom(m.factor); },
+  media_clear(m) { clearMedia(!!m.camera); },
+});
+{  // a fresh "Batsy": last turn's picture and card make way (a live camera or model stays)
+  const h = handlers.listen;
+  handlers.listen = m => { if (m && m.fresh) { media.image = null; media.card = null; layoutMedia(); } h(m); };
+}
+$('#mv-close').addEventListener('click', () => { clearMedia(true); send({event: 'media_closed'}); });
+{  // the 3D view draws on its own clock, only while a model is up
+  let last = performance.now();
+  const loop = now => { requestAnimationFrame(loop); if (viewer && media.model) viewer.frame((now - last) / 1000, now); last = now; };
+  requestAnimationFrame(loop);
+}
+
+window.batsy = {get viewer() { return getViewer(); }, cmd(m) { try { (handlers[m.cmd] || (() => {}))(m); } catch (e) { console.error('cockpit ' + m.cmd + ': ' + e); } }};

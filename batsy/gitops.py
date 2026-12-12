@@ -136,6 +136,22 @@ def run(app, path: Path, push: bool) -> None:
         _run(app, path, push, job)
 
 
+_failed = {"t": 0.0, "path": "", "push": False}  # the last commit / push that failed: "try again" reruns it
+RETRY = re.compile(r"^(?:ok(?:ay)?,? |please |batsy,? )?(?:try (?:it |that )?again|retry|do (?:it|that) again|again|"
+                   r"one more time|commit (?:it )?again|push (?:it )?again)(?: please| now)?$")
+
+
+def _fail(app, path: Path, push: bool, text: str) -> None:
+    _failed.update(t=time.time(), path=str(path), push=push)
+    app.announce(text)
+    try:  # in the conversation: the brain sees it if you say something else about it
+        from batsy.memory_store import get_store
+
+        get_store().add_exchange("alert", "", text + " (Say try again to rerun it.)", [])
+    except Exception:
+        pass
+
+
 def _run(app, path: Path, push: bool, job) -> None:
     """Stage, write the message, commit, push: on a thread (the local model takes a moment)."""
     _last["path"] = str(path)
@@ -161,7 +177,7 @@ def _run(app, path: Path, push: bool, job) -> None:
         job.step(f"Committing: {first}")
         code, out = _commit(path, msg)
         if code:
-            app.announce(f"The commit failed: {out[-200:]}")
+            _fail(app, path, push, f"The commit of {name} failed: {out[-200:]}")
             return
     if push:
         job.step("Pushing to GitHub")
@@ -185,7 +201,7 @@ def _run(app, path: Path, push: bool, job) -> None:
                 app.announce("Someone else had pushed first. I pulled their changes in and I'm pushing again.")
             code, out = _git(path, "push", "-q", "origin", "HEAD", timeout=180)
         if code:
-            app.announce(f"Committed, but the push failed: {out[-200:]}")
+            _fail(app, path, True, f"Committed {name}, but the push failed: {out[-200:]}")
             return
         job.result("Committed and pushed" if status else "Pushed")
         app.announce(f"Committed and pushed {name}." if status else f"Pushed {name}.")
@@ -297,6 +313,11 @@ def handle(app, n: str) -> str | None:
     said = _answer(app, n)
     if said:
         return said
+    if RETRY.match(n.strip(" .!?")) and time.time() - _failed["t"] < 600 and _failed["path"]:
+        path, push = Path(_failed["path"]), _failed["push"]
+        _failed["t"] = 0.0
+        threading.Thread(target=run, args=(app, path, push), daemon=True, name="git").start()
+        return f"Trying again: {'committing and pushing' if push else 'committing'} {path.name}."
     m = UNDO.match(n)
     if m:
         path = find_repo(m.group("what") or "it")

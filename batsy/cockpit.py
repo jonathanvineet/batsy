@@ -10,8 +10,12 @@ What it shows (batsy/ui/cockpit.html):
   Widgets         printer, music, research, today's to-dos, recent files, Claude usage
 
 Opening and closing follow GNOME's idle time (asked once a second, four times a second while it's open).
-While it's open, Batsy's live conversation is drawn here instead of popping the overlay up over it; pictures, cards
-and the 3D view close it and use the overlay as usual.
+While it's open, Batsy's live conversation is drawn here instead of popping the overlay up over it.
+
+With overlay.mode = "cockpit" (the default) there is no overlay at all: saying "Batsy" opens the cockpit, and
+pictures, cards, the live camera and the 3D viewer show in its media panel. A touch closes the cockpit as always,
+except while something is pinned there (a 3D model, the camera, a picture or card): then the mouse is yours to orbit
+or look, and the panel's close button, "close it", or the usual linger time folds it away.
 """
 import json
 import logging
@@ -31,7 +35,13 @@ MEDIA = {"image", "card", "model3d", "camera", "showcase", "saver", "frame", "me
 class Cockpit:
     def __init__(self, app):
         self.app = app
-        self.after_ms = int(float(app.cfg.get("overlay.cockpit_seconds") or 5) * 1000)
+        secs = float(app.cfg.get("overlay.cockpit_seconds") or 0)
+        self.idle_open = secs > 0  # opens by itself when you leave the laptop alone (0: only when Batsy needs it)
+        self.after_ms = int((secs or 5) * 1000)
+        self.opened_at = 0.0
+        self.by_batsy = False  # opened for a conversation / something to show, not because you stepped away
+        self.media: dict = {}  # what the media panel shows: image, card, camera, model
+        self._linger: threading.Timer | None = None
         self.proc: subprocess.Popen | None = None
         self.lock = threading.Lock()
         self.visible = False
@@ -51,13 +61,103 @@ class Cockpit:
                 plat = self.app.cfg.get("overlay").get("qt_platform") if hasattr(self.app, "cfg") else ""
                 if plat:  # the same as the overlay (XWayland): otherwise it opened underneath it
                     env["QT_QPA_PLATFORM"] = plat
+                if plat and getattr(self.app.overlay, "safe_gpu", False):
+                    env["BATSY_SAFE_GPU"] = "1"
+                from batsy.config import DATA_DIR
+
+                err = open(DATA_DIR / "cockpit.log", "ab")
                 self.proc = subprocess.Popen([sys.executable, "-m", "batsy.cockpit_window"], stdin=subprocess.PIPE,
-                                             stdout=subprocess.DEVNULL, text=True, env=env)
+                                             stdout=subprocess.PIPE, stderr=err, text=True, bufsize=1, env=env)
+                err.close()
+                threading.Thread(target=self._events, args=(self.proc,), daemon=True, name="cockpit-events").start()
             try:
                 self.proc.stdin.write(json.dumps({"cmd": cmd, **kw}) + "\n")
                 self.proc.stdin.flush()
             except (BrokenPipeError, OSError):
                 self.proc = None
+
+    def _events(self, proc) -> None:
+        """What the window tells us: a 3D model shown / closed, a click-to-measure, the media panel closed."""
+        for line in proc.stdout:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            try:
+                kind = ev.get("event")
+                if kind == "model":
+                    if ev.get("on"):
+                        self.media["model"] = True
+                        self.keep()
+                        self.open(force=True, by_batsy=True)
+                    else:
+                        self.media.pop("model", None)
+                elif kind == "measured":
+                    cb = getattr(self.app.overlay, "on_viewer_event", None)
+                    if cb:
+                        cb(ev)
+                elif kind == "media_closed":  # the close button on the panel
+                    self.media.clear()
+                    self._fold_if_busy_elsewhere()
+            except Exception:
+                log.exception("cockpit event %s", ev)
+
+    # --- the media panel (cockpit mode: everything the overlay used to show) -----------------------------------------
+    def media_shown(self, cmd: str, kw: dict) -> None:
+        if cmd == "fresh":  # the wake word: last turn's picture and card go (a live camera or model stays)
+            self.media.pop("image", None)
+            self.media.pop("card", None)
+        elif cmd == "camera":
+            if kw.get("on"):
+                self.media["camera"] = True
+            else:
+                self.media.pop("camera", None)
+        else:
+            self.media[cmd] = True
+
+    def pinned(self) -> bool:
+        return bool(self.media)
+
+    def keep(self) -> None:
+        """Batsy is busy again: don't fold away."""
+        if self._linger:
+            self._linger.cancel()
+            self._linger = None
+
+    def linger(self, secs: float) -> None:
+        """A turn ended: stay up a moment (longer with a picture, a few minutes with a model or the camera), then
+        let the media go and, if you're using the laptop, get out of the way."""
+        self.keep()
+        if self.media.get("model") or self.media.get("camera"):
+            secs = max(secs, 180)
+        elif self.media:
+            secs = max(secs, float(self.app.cfg.get("overlay.linger_media_seconds") or 30))
+        self._linger = threading.Timer(secs, self._linger_end)
+        self._linger.daemon = True
+        self._linger.start()
+
+    def _linger_end(self) -> None:
+        live = getattr(self.app.overlay, "live", {}) or {}
+        if live.get("state") not in ("idle", None):
+            return  # talking again: that turn's own "done" sets a new timer
+        self.hide_media()
+
+    def hide_media(self, camera: bool = False) -> None:
+        """Picture, card and model off the panel (the live camera stays until it's closed, unless camera=True)."""
+        cam = self.media.get("camera") and not camera
+        self.media = {"camera": True} if cam else {}
+        self.send("media_clear", camera=not cam)
+        self._fold_if_busy_elsewhere()
+
+    def _fold_if_busy_elsewhere(self) -> None:
+        """Opened for Batsy while you were using the laptop: close again. (Away from it, it's just the cockpit.)"""
+        if not self.visible or not self.by_batsy or self.pinned():
+            return
+        from batsy import idle
+
+        ms = idle.idle_ms()
+        if ms is None or ms < self.after_ms or not self.idle_open:
+            self.close()
 
     def good_night(self) -> None:
         """Good night: the cockpit goes to night mode (black, a dim clock) and stays up over the desktop. Closing it
@@ -83,13 +183,16 @@ class Cockpit:
         self.send("night", on=False)
         log.info("cockpit: night mode over (%s)", why)
 
-    def open(self, force: bool = False) -> None:
+    def open(self, force: bool = False, by_batsy: bool = False) -> None:
         if self.visible or not (force or self._allowed()):
             return
-        try:  # you've stepped away: whatever the overlay was showing makes way for the cockpit
-            self.app.overlay.hide()
-        except Exception:
-            pass
+        self.by_batsy = by_batsy
+        self.opened_at = time.time()
+        if getattr(self.app.overlay, "mode", "") != "cockpit":
+            try:  # you've stepped away: whatever the overlay was showing makes way for the cockpit
+                self.app.overlay.hide()
+            except Exception:
+                pass
         self.send("data", **payload(self.app))  # the picture first, then the window: no blank frame
         live = dict(getattr(self.app.overlay, "live", {}) or {})
         self.send("state", state=live.get("state", "idle"), you=live.get("you", ""), said=live.get("said", ""))
@@ -132,6 +235,11 @@ class Cockpit:
     def close(self) -> None:
         if not self.visible:
             return
+        self.keep()
+        self.by_batsy = False
+        if self.media and not self.media.get("camera"):
+            self.media = {}
+            self.send("media_clear", camera=True)
         self.visible = False
         self.send("hide")
         log.info("cockpit closed")
@@ -140,7 +248,8 @@ class Cockpit:
         """Not over a video, a presentation or a call (something holding the screen awake), not while the overlay is
         showing you a picture / card / 3D model, and not when the screen is locked."""
         ov = self.app.overlay
-        if getattr(ov, "has_media", False) and time.time() - getattr(ov, "last_active", 0) < 120:
+        if getattr(ov, "mode", "") != "cockpit" and getattr(ov, "has_media", False) and \
+                time.time() - getattr(ov, "last_active", 0) < 120:
             return False
         if getattr(self.app, "saver_on", False):
             return False
@@ -174,10 +283,15 @@ class Cockpit:
             if getattr(self, "night", False) and time.time() >= self.asleep_until:
                 self.end_night("morning")  # 7 am: the normal cockpit (the camera's welcome doubles as good morning)
             if ms is not None:
-                if ms < 1000:
+                touched_since_open = time.time() - ms / 1000 > self.opened_at + 0.5
+                if ms < 1000 and touched_since_open:
                     self.end_night("you touched the laptop")
-                    self.close()
-                elif ms >= self.after_ms or getattr(self, "night", False):
+                    if self.visible and not self.pinned():  # a model / camera / picture keeps the mouse for itself
+                        live = getattr(self.app.overlay, "live", {}) or {}
+                        if self.by_batsy and live.get("state") not in ("idle", None):
+                            self.app.overlay.muted = True  # this request mustn't pop it back up
+                        self.close()
+                elif (self.idle_open and ms >= self.after_ms) or getattr(self, "night", False):
                     self.open(force=getattr(self, "night", False))
             time.sleep(0.25 if self.visible else 1.0)
 
