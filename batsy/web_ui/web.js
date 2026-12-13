@@ -166,6 +166,16 @@ loaders.printer = async () => {
         ${x.loaded ? '' : `<button data-spool="${x.id}" data-do="load" class="small-btn">Mark loaded</button>`}
         <button data-spool="${x.id}" data-do="empty" class="small-btn danger">Empty</button></div></div>`).join('')
     : '<span class="dim">No spools. Say “I bought 2 white PLA spools”.</span>';
+  // what is being sliced right now: its name, the step, how long it has been going (and how long it took last time)
+  const sl = await api('/api/slicing').catch(() => null);
+  $('#slicing').hidden = !(sl && sl.model);
+  if (sl && sl.model) {
+    const e = sl.elapsed || 0, usual = sl.last_secs || 0;
+    const pct = usual ? Math.min(95, Math.round(100 * e / usual)) : 0;
+    $('#slicing-body').innerHTML = `<div class="title">${esc(sl.model)}</div>
+      <div class="dim">${esc(sl.phase || 'Slicing')} · ${e < 60 ? e + ' s' : dur(e)} so far${usual ? ' · took about ' + dur(usual) + ' last time' : ''}</div>
+      <div class="meter2"><b style="width:${usual ? pct : 100}%;${usual ? '' : 'opacity:.35'}"></b></div>`;
+  }
   // the current slice: picture, numbers, 3D, print
   const cur = await api('/api/slice').catch(() => null);
   if (cur && cur.t !== sliceT) {

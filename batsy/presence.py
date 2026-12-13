@@ -21,6 +21,7 @@ from batsy.config import DATA_DIR, MODELS_DIR
 
 log = logging.getLogger("batsy.presence")
 PRIVATE = DATA_DIR / "private_mode"
+PAUSED = DATA_DIR / "recognition_paused"   # the camera looks at something else (the printer): no faces, no signs, no "away"
 GESTURES = MODELS_DIR / "faces" / "gesture_recognizer.task"
 AWAY_AFTER = 600          # s without seeing him: he's away
 SEEN_FILE = DATA_DIR / "last_seen"   # the last time the camera saw him (a restart keeps it)
@@ -33,6 +34,13 @@ def frame_path():
     from batsy.camera_view import RUN_DIR
 
     return RUN_DIR / "batsy-presence.jpg"
+
+
+def printer_cam() -> bool:
+    """The camera is watching the printer (a timelapse is running, or people-recognition is paused): fixed exposure, full size."""
+    from batsy import timelapse
+
+    return bool(timelapse.active()) or PAUSED.exists()
 
 
 def private() -> bool:
@@ -94,8 +102,16 @@ class Presence(threading.Thread):
 
         dev = self.app.cfg.get("camera.device")
         cap = cv2.VideoCapture(int(dev if dev is not None else find_camera(self.app.cfg.get("camera.name"))), cv2.CAP_V4L2)
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 360)
+        from batsy import timelapse
+
+        self.tl_mode = printer_cam()  # watching the printer: the camera's best picture, and the camera's own JPEGs untouched
+        if self.tl_mode:  # 1920x1080 as MJPEG (30 a second); CONVERT_RGB off = the camera's JPEG bytes as they come
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)
+            cap.set(cv2.CAP_PROP_FPS, 30)
+        ph = int(self.app.cfg.get("camera.printer_height") or 1080)  # 1080: stills for content (this camera gives ~15 a second there); 720: 30 a second
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, round(ph * 16 / 9) if self.tl_mode else 640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, ph if self.tl_mode else 360)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.dev = f"/dev/video{int(dev if dev is not None else find_camera(self.app.cfg.get('camera.name')))}"
         self.gain_level = 0
@@ -104,6 +120,16 @@ class Presence(threading.Thread):
         # and 50 Hz mains (India) so lamps don't flicker
         subprocess_set(["v4l2-ctl", "-d", self.dev, "--set-ctrl=gain=0,backlight_compensation=3,brightness=0,contrast=32,"
                         "saturation=53,sharpness=3,gamma=106,power_line_frequency=1"], capture_output=True)
+        if self.tl_mode:
+            # a fixed, lower exposure and white balance for the whole film: the automatic ones brighten and dim as the
+            # head and the light move, and the film flickers (and the white wall behind the printer burns out)
+            exp = int(self.app.cfg.get("camera.timelapse_exposure") or 300)  # units of 0.1 ms: 300 = 30 ms, three 50 Hz cycles: no flicker, keeps 30 fps; was (60 was too dark, 150 a bit dim)
+            subprocess_set(["v4l2-ctl", "-d", self.dev, f"--set-ctrl=auto_exposure=1,exposure_time_absolute={exp},"
+                            "white_balance_automatic=1,backlight_compensation=0,sharpness=4"],
+                           capture_output=True)
+        else:
+            subprocess_set(["v4l2-ctl", "-d", self.dev, "--set-ctrl=auto_exposure=3,white_balance_automatic=1"],
+                           capture_output=True)
         return cap
 
     def _tune(self, raw) -> None:
@@ -180,9 +206,57 @@ class Presence(threading.Thread):
                     cap = self._open()
                     for _ in range(3):
                         cap.read()
-                cap.grab()  # skip the frame waiting in the queue: always the newest (a queued one was a look behind)
-                ok, img = cap.read()
-                if ok:
+                if not getattr(self, "tl_mode", False):
+                    cap.grab()  # skip the frame waiting in the queue: always the newest (a queued one was a look behind)
+                ok, img = cap.read()  # (a timelapse camera runs flat out at its 30 pictures a second: the live card is video)
+                live = None
+                if ok and getattr(self, "tl_mode", False):
+                    from batsy import livecam, timelapse
+
+                    livecam.heartbeat()
+                    fc = getattr(self, "fcount", None)
+                    if fc is None or time.time() - fc[0] > 20:  # how many pictures the camera really gives a second
+                        if fc:
+                            log.info("camera: %.1f pictures/s (%dx%d)", fc[1] / (time.time() - fc[0]), cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                        fc = self.fcount = [time.time(), 0]
+                    fc[1] += 1
+                    timelapse.tick(self.app)
+                    if printer_cam() != self.tl_mode:
+                        cap.release()  # a timelapse began or ended, or recognition was switched: reopen the right way
+                        cap = None
+                        continue
+                    timelapse.capture(img)  # the camera's own JPEG goes to disk as it is (no decode, no second compression)
+                    raw = img.ndim == 2  # (1, N) bytes: the JPEG itself
+                    dec = (lambda flag: cv2.imdecode(img, flag)) if raw else None
+                    now = time.time()
+                    small = None
+                    if livecam.viewers > 0:  # somebody is watching: half-size decode (the JPEG decoder's cheap mode), one encode, to all
+                        half = dec(cv2.IMREAD_REDUCED_COLOR_2) if raw else cv2.resize(img, (960, 540), interpolation=cv2.INTER_AREA)
+                        if half is not None:
+                            okj, buf = cv2.imencode(".jpg", half, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                            if okj:
+                                livecam.publish(buf.tobytes())
+                            small = cv2.resize(half, (640, 360), interpolation=cv2.INTER_AREA)
+                    gap = 0.13 if (self.here and not PAUSED.exists() and self._gesture_model() is not None) else 0.5
+                    if now - getattr(self, "pres_t", 0) < gap:
+                        continue  # nothing else is needed from this picture
+                    self.pres_t = now
+                    if small is None:
+                        half = dec(cv2.IMREAD_REDUCED_COLOR_2) if raw else cv2.resize(img, (960, 540), interpolation=cv2.INTER_AREA)
+                        if half is None:
+                            continue
+                        small = cv2.resize(half, (640, 360), interpolation=cv2.INTER_AREA)
+                    img = small
+                elif ok:
+                    from batsy import timelapse
+
+                    timelapse.tick(self.app)
+                    if printer_cam() != getattr(self, "tl_mode", False):
+                        cap.release()  # a timelapse began or recognition was paused: reopen at the right size
+                        cap = None
+                        continue
+                    if img.shape[1] > 640:
+                        img = cv2.resize(img, (640, 360), interpolation=cv2.INTER_AREA)
                     self._tune(img)  # (the raw picture: how bright the room really is)
                     img = enhance(img)
                 if not ok:
@@ -192,6 +266,11 @@ class Presence(threading.Thread):
                     continue
                 cv2.imwrite(str(frame_path()), img, [cv2.IMWRITE_JPEG_QUALITY, 80])
                 self.n = getattr(self, "n", 0) + 1
+                if PAUSED.exists():  # recognition paused: no faces, no signs, and he isn't "away" meanwhile
+                    self.last_seen = time.time()
+                    if not getattr(self, "tl_mode", False):
+                        time.sleep(0.5)
+                    continue
                 signs = self.here and self._gesture_model() is not None
                 if not signs or self.n % 4 == 0:  # is he still here: ~2 checks a second is plenty (it was every look,
                     if self.here and self.n % 16:  # 132% CPU on a laptop at 96°); who it is only now and then
@@ -203,7 +282,8 @@ class Presence(threading.Thread):
                     self._presence(me)
                 if signs:
                     self._signs(img)  # hand signs on every look (~25 ms each): a clear sign counts at once
-                time.sleep(0.08 if signs else 0.5)  # ~8 looks a second: a clear sign counts within ~0.13 s
+                if not getattr(self, "tl_mode", False):  # (printer-camera mode paces itself: the camera's 30 a second)
+                    time.sleep(0.08 if signs else 0.5)  # ~8 looks a second: a clear sign counts within ~0.13 s
             except Exception:
                 log.exception("presence")
                 time.sleep(5)
@@ -452,12 +532,22 @@ def leaving(app, n: str) -> str:
     return said
 
 
+PAUSE_REC = re.compile(r"^(?:please )?(?:pause|stop|turn off|switch off|disable)(?: the| my)? (?:human |face |people |person )?(?:recog(?:nition|nise|nize|nizing)?|face detection|faces)(?: (?:for now|now))?$")
+RESUME_REC = re.compile(r"^(?:please )?(?:resume|start|turn on|switch on|enable|continue)(?: the| my)? (?:human |face |people |person )?(?:recog(?:nition|nise|nize|nizing)?|face detection|faces)(?: again)?$")
+
+
 def handle(app, n: str) -> str | None:
     if LEAVING.match(n):
         return leaving(app, n)
     if ON.match(n):
         PRIVATE.touch()
         return "Private mode. I've let go of the camera until you say you can watch again."
+    if PAUSE_REC.match(n):
+        PAUSED.touch()
+        return "Okay, I've paused recognising people and hand signs. The camera keeps running."
+    if RESUME_REC.match(n):
+        PAUSED.unlink(missing_ok=True)
+        return "Okay, I'm recognising people again."
     if OFF.match(n):
         PRIVATE.unlink(missing_ok=True)
         return "Okay, I can see again."

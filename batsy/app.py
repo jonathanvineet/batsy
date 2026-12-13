@@ -1016,6 +1016,7 @@ class Batsy:
             spoke.append(name)
 
         n, t0 = _norm(text), time.time()
+        self.turn_text = n  # what was asked, for tools (the AI shortens a preset's name: "fast-belts" -> "fast")
         self.last_turn = t0
         first: list[float] = []
         say_ = say
@@ -1221,7 +1222,7 @@ class Batsy:
             self._route = "instant"  # "open what Rehaan sent": his files (a learned "open an app" skill took it before)
             return True
         if re.fullmatch(r"(?:please )?(?:open|show|start|turn on|switch on)(?: me)?(?: the| my)? (?:camera|webcam|cam)"
-                        r"(?: window| feed)?(?: please)?", n):  # the camera window (it opened a "camera stand" file)
+                        r"(?: window| feed)?(?: on (?:the )?screen)?(?: for (?:testing|a test|a sec|now))?(?: please)?", n):  # the camera window (it opened a "camera stand" file)
             said = screen.open_camera(self.cfg)
             self._route = "instant"
             self._reply("Camera's on." if said.endswith("open.") else said)
@@ -1355,6 +1356,14 @@ class Batsy:
         if said:
             self._route = "instant"
             self._took("print")
+            self._reply(said)
+            return True
+        from batsy import timelapse
+
+        said = timelapse.handle(self, n)  # "start a timelapse" / "stop the timelapse": the print film
+        if said:
+            self._route = "instant"
+            self._took("timelapse")
             self._reply(said)
             return True
         from batsy import gitops

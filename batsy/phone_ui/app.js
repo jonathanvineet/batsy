@@ -1734,6 +1734,23 @@ $('#viewer-search').addEventListener('input', e => {
 
 // --- refresh: every 3 s while the app is open --------------------------------------------------------------
 let busy = false;
+let camBusy = false;
+function camStream() {   // the camera card as video: a multipart stream, every picture as it is taken
+  const img = $('#cam-img'), tok = store.get('token', ''); if (!img || !tok || img.dataset.on) return;
+  img.dataset.on = '1';
+  img.onerror = () => setTimeout(() => { img.src = '/api/camera/stream?token=' + encodeURIComponent(tok) + '&v=' + Date.now(); }, 2000);
+  img.src = '/api/camera/stream?token=' + encodeURIComponent(tok) + '&v=' + Date.now();
+}
+async function camUpdate() {   // the tag and the timelapse count
+  if (camBusy || !$('#cam-img')) return; camBusy = true;
+  try {
+    camStream();
+    const c = await api('/api/camera').catch(() => null);
+    if (!c || !c.live) { $('#cam-tag').textContent = c && c.private ? 'private' : 'off'; $('#cam-note').textContent = c && c.private ? 'Private mode: the camera is let go.' : 'The camera is off or in use by another window.'; return; }
+    $('#cam-tag').textContent = c.timelapse ? '● timelapse' : 'live';
+    $('#cam-note').textContent = c.timelapse ? `Timelapse of ${c.timelapse.name}: ${c.timelapse.frames} pictures so far` : 'Live view.';
+  } finally { camBusy = false; }
+}
 async function refresh() {
   if (busy || document.hidden) return;
   busy = true;
@@ -1745,6 +1762,7 @@ async function refresh() {
     takePreview(s.model_preview);
     drawSpools(s.filament);
     if (Date.now() - (window.prAt || 0) > 9000) { window.prAt = Date.now(); loadPrinter(s); } else drawPrinter(s.printer);
+    camUpdate();
   } catch (e) {
     if (String(e.message).startsWith('Not paired')) toast(e.message);
   } finally { busy = false; }

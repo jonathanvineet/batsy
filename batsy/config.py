@@ -154,6 +154,8 @@ DEFAULTS = {
         "name": "lenovo",       # matched against the V4L2 device name; first camera if none match
         "device": None,         # force /dev/videoN by number
         "snapshot_edge": 768,   # px sent to Claude per webcam look (~450 tokens)
+        "printer_height": 1080,    # the printer camera's picture height: 1080 (content, ~15 pictures/s) or 720 (30 pictures/s)
+        "timelapse_exposure": 300,  # the timelapse's fixed exposure (x 0.1 ms): 300 = 30 ms (three 50 Hz light cycles: no flicker; the longest that keeps 30 pictures a second); lower = darker
         "screen_edge": 1280,    # px per screenshot (readable text, ~1200 tokens)
     },
     "voice": {
@@ -175,6 +177,7 @@ DEFAULTS = {
         "output": "alsa_output.pci-0000_00_1f.3.analog-stereo",  # Batsy speaks here (the laptop), music goes to Bluetooth
         "speaker_model": "wespeaker_en_voxceleb_resnet34_LM.onnx",  # after "learn my voice", only you trigger Batsy
         "speaker_match": 0.5,
+        "mic_gain": 0,                # 0 = automatic (voice/ears.py: the webcam mic is ~10x quieter); a number fixes it
         "mute_when_away": True,       # the camera can't see him: no voice on Batsy's own initiative until it does
         "mute_after_unseen": 120,     # s not seen before that
         "speaker_match_wake": 0.5,  # (0.75 refused Jonathan 8 times in 14 on the USB mic: the wake word spotter already

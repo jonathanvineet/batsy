@@ -67,6 +67,23 @@ def orders_edit(app, actor, ref: str = "", **f):
     return receipt("completed", f"Updated {o['code']}: {', '.join(fields) or 'nothing'}.", record=_brief(db.get("orders", o["id"])))
 
 
+def orders_group(app, actor, refs: list | None = None, customer: str = "", title: str = "", price: float | None = None, **_):
+    """Several orders into one (their parts together), for one customer, at one agreed price."""
+    picked = []
+    for r in refs or []:
+        o, bad = erp.pick(str(r))
+        if bad:
+            return bad
+        picked.append(o)
+    if len(picked) < 2:
+        return receipt("failed", "Name two or more orders to group.")
+    if price is not None and actor["role"] != "admin":
+        raise Denied("Only the admin can set prices.")
+    keep = picked[0]["id"]
+    jobs.group_orders(keep, [o["id"] for o in picked[1:]], actor["name"], customer, title, price)
+    return receipt("completed", f"Grouped {len(picked)} orders into {db.get('orders', keep)['code']}.", record=_brief(db.get("orders", keep)))
+
+
 def orders_link(app, actor, erp_row: dict | None = None, erp_id: str = "", **_):
     """An ERP order into Batsy. Fetches the row when only the id is given; safe to repeat."""
     row = erp_row
@@ -542,7 +559,7 @@ def admin_reconcile(app, actor, **_):
 
 # =========================================================================================================== door
 GROUPS = {
-    "orders": {"find": orders_find, "create": orders_create, "edit": orders_edit, "link": orders_link, "status": orders_status,
+    "orders": {"find": orders_find, "create": orders_create, "edit": orders_edit, "group": orders_group, "link": orders_link, "status": orders_status,
                "deliver": orders_deliver, "cancel": orders_cancel, "delete": orders_delete, "balance": orders_balance,
                "pay": orders_pay, "collect": orders_collect},
     "quote": {"manual": quote_manual, "model": quote_model, "options": quote_options, "status": quote_status,

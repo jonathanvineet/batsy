@@ -286,7 +286,10 @@ def t_slice(app, model: str = "", preset: str = "", size_mm: float = 0, copies: 
         if size_mm:
             ms[0], _ = slicer.resize(ms[0], float(size_mm), "mm", None)
         ms = ms * max(1, min(12, int(copies or 1)))
-        name, pfile = slicer._process_file(proc)
+        said = f"{preset} {tweaks} {getattr(app, 'turn_text', '')}".lower().replace("-", "")  # the AI shortened "fast-belts" to "fast": the longest preset named wins
+        longer = next((x for x in sorted(slicer.processes(), key=len, reverse=True)
+                       if re.search(rf"\b{slicer._name_re(x)}\b", said)), None)
+        name, pfile = slicer._process_file(longer or proc)
         base = {**slicer.flatten(__import__("json").loads(pfile.read_text()), "process")}
         overrides, _notes = slicer.plan(tweaks, base) if tweaks else ({}, [])
     except Exception as e:

@@ -79,3 +79,22 @@
   (only if ADVANCED_PAUSE is enabled), M20 list SD, M23 select, M24 start/resume, M25 pause, M26 S position, M27 progress,
   M28/M29 write file to SD, M30 delete, M117 message on screen, M201 / M203 / M204 / M205 limits, M112 emergency stop.
 - Live tuning during a print: M220 speed %, M221 flow %, M104 temperature, M106 fan. Everything else needs a re-slice.
+
+## Speed, acceleration and jerk: what really sets print time (learned 2026-12-13, the knitted snowman)
+- A move's top speed is only reached if it is long enough: distance to accelerate = v² / (2a). At a = 1000 mm/s² a 60 mm/s move
+  needs 1.8 mm; a 0.35 mm segment never gets above sqrt(2 a d) = 26 mm/s. So on detailed models (hundreds of thousands of tiny
+  segments: the knit texture, fuzzy skin, organic shapes) print time is set by ACCELERATION and JERK, not by the speeds you set.
+  Faster speed settings change nothing there. The snowman: 48 min at the set speeds, 125 min estimated at accel 1500 / jerk 5-10.
+- Marlin 1.1.6 uses CLASSIC JERK: the speed it may keep through a corner is the jerk (mm/s) divided by how sharp the corner is.
+  Jerk 5 on the outer wall (the "nicee" preset) means ~5 mm/s through every knit stitch. Raising jerk (and acceleration) is what
+  speeds detailed prints up. Too much -> ringing/ghosting after corners, rounded corners, layer shifts, skipped steps (a stepper that
+  loses steps = a layer shift: the thing the G-code check can't see).
+- Safe on this Ender-5 Pro after the belt tension (2026-12-13): accel 3000 (outer wall 2000, top surface 2000, first layer 500),
+  jerk 14 default / outer 9 / inner 12 (travel 15), M201 max 3000 X/Y. The snowman went 2 h 5 min -> 1 h 31 min with these.
+  If ringing shows on corners: outer wall accel back to 1500, outer jerk 6. If layer shifts: back to 1500 / 10 and re-tension belts.
+- Not the lever: extruder flow. PLA on this hotend melts ~12 mm³/s (the check's limit); accel/jerk don't change it.
+- Klipper-only settings (accel_to_decel_factor) do nothing on Marlin.
+- Backups of the old values: ~/.local/share/batsy/printer/*.before-accel (copies in /tmp are lost on reboot).
+
+## Layer shift at accel 3000 (2026-12-13)
+The Ender-5 Pro shifted layers around layer 18-20 of the snowman at acceleration 3000, jerk 14/9/12, travel 200 mm/s. Safe values are accel 1500, jerk 10 (outer 5), travel 150 mm/s. gcodecheck now refuses accel above 2000. Backups of the 3000 values: *.accel3000.json.bak.

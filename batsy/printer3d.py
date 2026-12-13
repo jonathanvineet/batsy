@@ -1156,7 +1156,10 @@ def _print(app, pr: Printer, what: str, proc: str | None) -> str | None:
     if not pr.state["connected"]:
         return "The printer isn't connected. Switch it on and plug in the USB cable."
     if pr.state["printing"] or pr.state["uploading"] is not None:
-        return "The printer is busy with another print."
+        cur = str(pr.state.get("job") or "").split(" · ")[0].strip()
+        if cur and cur.lower() in (model.name if hasattr(model, "name") else str(model)).lower():
+            return f"{cur} is already printing: {round(pr.state.get('progress') or 0)}% done."
+        return f"The printer is busy printing {cur}." if cur else "The printer is busy with another print."
     last = getattr(app, "slice_last", None) or {}
     use_last = last.get("model") == str(model) and not proc and last.get("result")
     try:

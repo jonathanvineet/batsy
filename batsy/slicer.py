@@ -137,6 +137,12 @@ def settings() -> dict:
         return {}
 
 
+def _name_re(name: str) -> str:
+    """A preset's name as a pattern that also matches how it's said or typed: "fast-belts" = "fast belts" = "fastbelts" (the request is normalised with hyphens removed)
+    (the hyphen was missed when spoken, so "slice it with fast belts" quietly used the default preset, 2026-12-13)."""
+    return r"[-_ ]*".join(re.escape(w) for w in re.split(r"[-_ ]+", name.lower()) if w)
+
+
 def processes() -> list[str]:
     return sorted(p.stem for p in (PRINTER / "process").glob("*.json")) if PRINTER.exists() else []
 
@@ -320,6 +326,14 @@ def plan(text: str, base: dict) -> tuple[dict, list[str]]:
     t = re.sub(r"\b(0?\.\d{1,2})\s*(?:mm\s*)?(?:light|lite|late|lair|leyer|liar|lay)\b", r"\1 layer", t)  # misheard
     t = re.sub(r"\b(?:fudgy|fussy|fuzzie|fozzy|fuzz|foggy)\b", "fuzzy", t)
     o: dict = {}
+    mz = re.search(r"\b(?:support )?top z(?: distance| gap)? (?:of |to |is |at )?(\d*\.?\d+)", t)
+    if mz:
+        o["support_top_z_distance"] = mz.group(1)
+    mx = re.search(r"\b(?:support )?(?:x ?y|xy|horizontal)(?: distance| gap)? (?:of |to |is |at )?(\d*\.?\d+)", t)
+    if mx:
+        o["support_object_xy_distance"] = mx.group(1)
+    if mz or mx:  # the numbers belong to the support, not to the layer height
+        t = re.sub(r"\b(?:support )?(?:top z|x ?y|xy|horizontal)(?: distance| gap)? (?:of |to |is |at )?\d*\.?\d+", " ", t)
     has = lambda *ws: any(re.search(rf"\b{w}\b", t) for w in ws)  # noqa: E731
     fast, quality = has("fast", "faster", "quick", "quickly", "speed", "draft", "rush"), \
         has("quality", "fine", "finer", "detail", "detailed", "smooth", "smoother", "nice", "pretty", "clean")
@@ -375,8 +389,12 @@ def plan(text: str, base: dict) -> tuple[dict, list[str]]:
         o["layer_height"] = str(max(0.06, min(0.32, float(m.group(1) or m.group(2)))))
     if has(f"{NEG}supports?", "supports? off"):
         o["enable_support"] = "0"
-    elif has("supports?", "with supports?", "add supports?"):
+    elif has("supports?", "with supports?", "add supports?") and "support_on_build_plate_only" not in o:
         o["enable_support"], o["support_type"] = "1", "tree(auto)"
+    if has("(?:supports?|support) (?:only )?(?:on|from|in) (?:the )?(?:bed|build ?plate|plate)(?: only)?", "(?:bed|build ?plate|plate) only supports?",
+           "supports? (?:in|on) bed only", "supports? only (?:on|in|from) (?:the )?(?:bed|build ?plate|plate)"):
+        o["enable_support"], o["support_on_build_plate_only"] = "1", "1"  # from the bed up: never on the model's surface
+        o.setdefault("support_type", "normal(auto)")
     if has(f"{NEG}brim", "brim off"):
         o["brim_type"] = "no_brim"
     elif has("brim"):
@@ -396,7 +414,8 @@ def plan(text: str, base: dict) -> tuple[dict, list[str]]:
              "sparse_infill_pattern": "infill pattern", "top_shell_layers": "top layers", "bottom_shell_layers": "bottom layers",
              "outer_wall_speed": "outer wall speed", "inner_wall_speed": "inner wall speed",
              "sparse_infill_speed": "infill speed", "enable_support": "supports", "brim_type": "brim", "ironing_type": "ironing",
-             "fuzzy_skin": "fuzzy skin"}
+             "fuzzy_skin": "fuzzy skin", "support_on_build_plate_only": "supports on the bed only",
+             "support_top_z_distance": "support top z distance", "support_object_xy_distance": "support xy distance"}
     notes = []
     for k, v in o.items():
         was_v = base.get(k, "")
@@ -411,7 +430,7 @@ def plan(text: str, base: dict) -> tuple[dict, list[str]]:
     return o, notes
 
 
-SAFE_KEYS = {"layer_height", "wall_loops", "sparse_infill_density", "sparse_infill_pattern", "top_shell_layers",
+SAFE_KEYS = {"support_on_build_plate_only", "layer_height", "wall_loops", "sparse_infill_density", "sparse_infill_pattern", "top_shell_layers",
              "bottom_shell_layers", "outer_wall_speed", "inner_wall_speed", "sparse_infill_speed",
              "internal_solid_infill_speed", "enable_support", "support_type", "brim_type", "brim_width", "ironing_type",
              "seam_position", "infill_wall_overlap", "wall_generator", "top_surface_pattern", "only_one_wall_top",
@@ -466,7 +485,9 @@ def _process_file(name: str | None) -> tuple[str, Path]:
         raise ValueError("I don't have any print profiles. Send me your printer bundle first.")
     # "nicee (custom)": the result of a slice says how it was tuned; the preset is still "nicee"
     want = re.sub(r"\s*\([^)]*\)\s*$", "", (name or settings().get("default") or DEFAULT_PROCESS)).lower()
-    pick = next((n for n in names if n.lower() == want), None) or next((n for n in names if want in n.lower()), None)
+    k = lambda x: re.sub(r"[-_ ]+", "", x.lower())  # noqa: E731  ("fast belts" = "fast-belts" = "fastbelts")
+    pick = next((n for n in names if n.lower() == want), None) or next((n for n in names if k(n) == k(want)), None) \
+        or next((n for n in names if want in n.lower()), None)
     if not pick:
         raise ValueError(f"I don't have a profile called {name}. I have {', '.join(names)}.")
     return pick, PRINTER / "process" / f"{pick}.json"
@@ -652,8 +673,56 @@ def usable(models: list[Path]) -> list[Path]:
     return out
 
 
+SLICING = DATA_DIR / "slicing.json"  # what is being sliced right now, for the app's progress card
+
+
+def _progress(**kw) -> None:
+    try:
+        cur = json.loads(SLICING.read_text()) if SLICING.exists() else {}
+        SLICING.write_text(json.dumps({**cur, **kw}))
+    except (OSError, ValueError):
+        pass
+
+
+def slicing_now() -> dict | None:
+    """{model, process, started, phase, last_secs} while a slice runs (a stale file, a crash, is ignored after 40 min)."""
+    try:
+        d = json.loads(SLICING.read_text())
+    except (OSError, ValueError):
+        return None
+    if time.time() - d.get("started", 0) > 2400 or not d.get("model"):
+        return None
+    return {**d, "elapsed": int(time.time() - d["started"])}
+
+
 def slice_model(model: Path, process: str | None = None, overrides: dict | None = None, label: str = "",
                 filament_overrides: dict | None = None, others: list[Path] | None = None) -> dict:
+    """Same as _slice_model, with the slicing shown in the app (name, phase, how long it has been going)."""
+    names = plate_name([model, *(others or [])])
+    last = None
+    try:
+        last = json.loads((DATA_DIR / "slice_times.json").read_text()).get(names)
+    except (OSError, ValueError):
+        pass
+    SLICING.write_text(json.dumps({"model": names, "process": process or "", "started": time.time(),
+                                   "phase": "Getting it ready", "last_secs": last}))
+    t0 = time.time()
+    try:
+        r = _slice_model(model, process, overrides, label, filament_overrides, others)
+        try:
+            f = DATA_DIR / "slice_times.json"
+            d = json.loads(f.read_text()) if f.exists() else {}
+            d[names] = int(time.time() - t0)
+            f.write_text(json.dumps(d))
+        except (OSError, ValueError):
+            pass
+        return r
+    finally:
+        SLICING.unlink(missing_ok=True)
+
+
+def _slice_model(model: Path, process: str | None = None, overrides: dict | None = None, label: str = "",
+                 filament_overrides: dict | None = None, others: list[Path] | None = None) -> dict:
     """Slice model (and `others` with it, all arranged on one plate) with your printer and the process (default
     "nicee"), plus any tweaks on top. Returns {"gcode", "time", "grams", ...}."""
     from batsy import activity
@@ -815,6 +884,7 @@ def _on_hp(orca_args: list[str], work: Path, models: list[Path]):
             args.append(a.replace(str(work), f"$HOME/{remote}"))
         q = " ".join(f'"{x}"' if x.startswith("$HOME") else shlex.quote(x) for x in args)
         log.info("slicing on the HP")
+        _progress(phase="Slicing on the HP")
         p = ssh(f"nice -n 10 flatpak run com.orcaslicer.OrcaSlicer --datadir $HOME/batsy-slice/orca-data {q}", timeout=1800)
         back = subprocess.run(["scp", "-q", *SSH[1:], f"{host}:{remote}/*.gcode", str(work) + "/"], capture_output=True,
                               timeout=300)
@@ -1144,7 +1214,7 @@ def handle(app, n: str, model_override: Path | None = None, keep_last: bool = Fa
     if n.startswith("make") and not (last or model):
         return None  # "make it louder": not about printing
     names = processes()
-    proc = next((x for x in sorted(names, key=len, reverse=True) if re.search(rf"\b{re.escape(x.lower())}\b", n)), None)
+    proc = next((x for x in sorted(names, key=len, reverse=True) if re.search(rf"\b{_name_re(x)}\b", n)), None)
     relative = (n.startswith("make") or again or keep_last) and last  # "make it stronger", "slice it again without X",
     # or choosing a new position for the last slice (keep_last): on top of the last slice's settings
     base_name = proc or (last["process"] if relative else None) or settings().get("default", DEFAULT_PROCESS)
@@ -1171,7 +1241,7 @@ def handle(app, n: str, model_override: Path | None = None, keep_last: bool = Fa
     base = {**flatten(json.loads(pfile.read_text()), "process"), **((last or {}).get("overrides", {}) if relative else {})}
     wish = re.sub(r"^(?:please )?(?:re ?slice|slice|make|print)\s*(?:it|this|that|the model)?\s*(?:again\s*)?", "", n)
     if proc:  # "with fast" picked the preset called fast: that's not also a wish to go faster
-        wish = re.sub(rf"\s*(?:with|using|on|in|from)?\s*(?:the )?(?:my )?{re.escape(proc.lower())}(?: preset| profile| settings)?\b",
+        wish = re.sub(rf"\s*(?:with|using|on|in|from)?\s*(?:the )?(?:my )?{_name_re(proc)}(?: preset| profile| settings)?\b",
                       " ", wish).strip(" ,")
     overrides, notes = plan(wish, base)
     use_claude = not overrides and len(wish.split()) >= 3 and not SLICE.fullmatch(n)
@@ -1397,7 +1467,7 @@ def _placed(m):
     return m
 
 
-def _cost(m) -> tuple[float, float, float]:
+def _cost(m, outer=None) -> tuple[float, float, float]:
     """(how bad, support needed, footprint mm²) for a mesh already on the bed. Support ~ overhang area x its height
     above the bed (works for hollow shells too, whose inside faces point down whichever way up); a tiny footprint
     (standing on spikes) wobbles and gets knocked."""
@@ -1405,7 +1475,13 @@ def _cost(m) -> tuple[float, float, float]:
 
     n, a, c = m.face_normals, m.area_faces, m.triangles_center
     down = (n[:, 2] < -0.707) & (c[:, 2] > 0.5)
-    support = float((a[down] * -n[down, 2] * c[down, 2]).sum())
+    w = (a * -n[:, 2] * c[:, 2])
+    if outer is not None and len(outer) == len(a):
+        # a thin shell (a mask, a helmet): supports touching its OUTSIDE leave marks on the face you'll look at, supports
+        # inside the hollow cost only plastic (and can't be seen). So the outside counts 5x, the inside 0.4x.
+        support = float(w[down & outer].sum() * 5 + w[down & ~outer].sum() * 0.4)
+    else:
+        support = float(w[down].sum())
     v = m.vertices[m.vertices[:, 2] < 0.6][:, :2]
     try:
         foot = float(ConvexHull(v).volume) if len(v) >= 3 else 0.0  # (a 2-D hull's "volume" is its area)
@@ -1426,7 +1502,14 @@ def prepare(model: Path, force: bool = False) -> tuple[Path, str | None]:
         m = trimesh.load(str(model), force="mesh")
         if not len(m.faces) or len(m.faces) > 600000:
             return model, None
-        c0, s0, f0 = _cost(_placed(m))
+        outer = None  # a thin shell (a mask): supports on its outside count 5x (see plate.options)
+        try:
+            hull = m.convex_hull
+            if m.volume < 0.25 * hull.volume:
+                outer = ((m.triangles_center - hull.centroid) * m.face_normals).sum(1) > 0
+        except Exception:
+            outer = None
+        c0, s0, f0 = _cost(_placed(m), outer)
         tries = []
         for axis in ([1, 0, 0], [0, 1, 0]):  # the six ways up of its box...
             for ang in (np.pi / 2, np.pi, -np.pi / 2):
@@ -1436,7 +1519,14 @@ def prepare(model: Path, force: bool = False) -> tuple[Path, str | None]:
             tries += list(poses[:10])
         except Exception:
             pass
-        (c1, s1, f1), t = min(((_cost(_placed(m.copy().apply_transform(t))), t) for t in tries), key=lambda x: x[0][0])
+        def _scored(t):
+            placed = _placed(m.copy().apply_transform(t))
+            c, sp, fo = _cost(placed, outer)
+            if outer is not None and placed.extents[2] > 100:  # a tall thin shell wobbles and prints 3x longer
+                c *= 1 + (placed.extents[2] - 100) / 80
+            return (c, sp, fo)
+
+        (c1, s1, f1), t = min(((_scored(t), t) for t in tries), key=lambda x: x[0][0])
         if not (c1 < 0.6 * c0 or (f0 < 20 and f1 >= 40 and c1 < c0)):
             return model, "It's already about the best way up." if force else None
         m.apply_transform(t)

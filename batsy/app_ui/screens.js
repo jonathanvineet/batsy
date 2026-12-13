@@ -1,11 +1,13 @@
 'use strict';
 // Batsy's app: Print, Company, Calls, Files, Settings and More. (Core, Home and Chat are in app.js.) Each screen paints its last
 // answer at once and then replaces it with the fresh one.
+const lastGood = {};
 fetchers.print = async () => {
-  const [st, sl, cur, plate] = await Promise.all([api('/api/status'), api('/api/slices').catch(() => ({slices: []})), api('/api/slice').catch(() => null), api('/api/plate').catch(() => null)]);
-  return {st, sl, cur, plate};
+  const [st, sl, cur, plate, sg] = await Promise.all([api('/api/status'), api('/api/slices').catch(() => lastGood.sl || {slices: []}), api('/api/slice').catch(() => lastGood.cur || null), api('/api/plate').catch(() => null), api('/api/slicing').catch(() => null)]);
+  lastGood.sl = sl; if (cur) lastGood.cur = cur;   // a slow answer must not blank the cards for a poll
+  return {st, sl, cur, plate, sg};
 };
-fetchers.company = async () => { const [ov, od] = await Promise.all([api('/api/shop/overview'), api('/api/shop/orders?limit=200')]); return {ov, od}; };
+fetchers.company = async () => { const [ov, od, qu] = await Promise.all([api('/api/shop/overview'), api('/api/shop/orders?limit=200'), api('/api/shop/queue').catch(() => ({queue: []}))]); return {ov, od, qu: qu.queue || []}; };
 fetchers.calls = () => api('/api/calls');
 fetchers.files = async () => (await api('/api/files')).files || [];
 const same = (v, d) => { const sig = sigOf(d); if (v.dataset.sig === sig) return true; v.dataset.sig = sig; return false; };
@@ -20,6 +22,33 @@ async function plateDo(body) {
 function openFrame(src) {
   const f = document.createElement('div'); f.className = 'frame'; f.innerHTML = `<iframe src="${src}" title="3D view"></iframe>`; document.body.appendChild(f);
   const on = e => { if (e.data && e.data.closeSlice) { f.remove(); removeEventListener('message', on); } }; addEventListener('message', on);
+}
+function slicingCard(g) {   // what is being sliced right now: its name, the step, how long it has been going
+  if (!g || !g.model) return '';
+  const e = g.elapsed || 0, usual = g.last_secs || 0, pct = usual ? Math.min(95, Math.round(100 * e / usual)) : 0;
+  const t = x => x < 60 ? x + ' s' : dur(x);
+  return `<section class="card need" aria-labelledby="h-sg"><header><h2 id="h-sg">Slicing ${esc(g.model)}</h2><span class="tag">${esc(t(e))}</span></header>
+    <p class="dim small">${esc(g.phase || 'Slicing')}${g.process ? ' · ' + esc(g.process) : ''}${usual ? ' · took about ' + esc(t(usual)) + ' last time' : ''}</p>
+    <div class="bar" style="height:8px;border-radius:4px;background:#2a2c31;overflow:hidden"><div style="height:100%;width:${usual ? pct : 100}%;background:#ffc20e;opacity:${usual ? 1 : .35}"></div></div></section>`;
+}
+function cameraCard() {   // the printer camera as live video (a multipart stream: every picture as it is taken), and the timelapse count
+  return `<section class="card" id="cam-card" aria-labelledby="h-cam"><header><h2 id="h-cam">Camera</h2><span class="tag" id="cam-tag">…</span></header>
+    <img id="cam-img" class="slice-img" alt="Live view of the printer" src="/api/camera/stream?token=${encodeURIComponent(token)}&v=${Date.now()}"
+      onerror="setTimeout(() => { this.src = '/api/camera/stream?token=' + encodeURIComponent(token) + '&v=' + Date.now(); }, 2000)"
+      style="width:100%;border-radius:10px;background:#111;min-height:120px">
+    <p class="dim small" id="cam-note" style="margin-top:8px"></p></section>`;
+}
+let camBusy = false, camRun = null;
+async function camUpdate() {   // the tag and the timelapse count (the picture itself is the stream)
+  if (camBusy) return; camBusy = true;
+  try {
+    const c = await api('/api/camera').catch(() => null);
+    const tag = $('#cam-tag'), note = $('#cam-note');
+    if (!tag) return;
+    if (!c || !c.live) { tag.textContent = c && c.private ? 'private' : 'off'; if (note) note.textContent = c && c.private ? 'Private mode: the camera is let go.' : 'The camera is off or in use by another window.'; return; }
+    tag.textContent = c.timelapse ? '● timelapse' : 'live'; tag.className = 'tag ' + (c.timelapse ? 'bad' : 'good');
+    if (note) note.textContent = c.timelapse ? `Timelapse of ${c.timelapse.name}: ${c.timelapse.frames} pictures so far` : 'Live view.';
+  } finally { camBusy = false; }
 }
 function plateCard(pl) {
   if (!pl) return '';
@@ -38,27 +67,36 @@ function modelCard(mp) {
     <div class="kv" style="margin-top:12px"><div><span>Size</span><b>${i.x} × ${i.y} × ${i.z}</b></div><div><span>Weight</span><b>${i.grams ? '≈ ' + Math.round(i.grams) + ' g' : '–'}</b></div></div>
     <div class="row wrap" style="margin-top:12px"><button class="btn primary grow" data-cmd="Slice it">Slice it</button></div></section>`;
 }
-function sliceCard(cur) {
+function printBtn(cur, p) {   // the Print button only when the printer is free: no "is the bed clear?" for a print that is already running
+  if (p && (p.printing || p.paused)) {
+    const mine = (p.job || '').split(' · ')[0].trim().toLowerCase() === (cur.title || '').split(' · ')[0].trim().toLowerCase();
+    return `<button class="btn grow" disabled style="opacity:.75">${mine ? 'Printing this now' : 'Printer is busy'}</button>`;
+  }
+  return `<button class="btn primary grow" data-print>${ico('print')} Print</button>`;
+}
+function sliceCard(cur, p = {}) {
   if (!cur || !cur.t) return `<section class="card"><header><h2>Sliced</h2></header><p class="empty">Nothing sliced yet.</p></section>`;
   const meta = [cur.time, cur.grams ? Math.round(cur.grams) + '\u00a0g' : '', cur.metres ? cur.metres + '\u00a0m' : ''].filter(Boolean).join(' · ');
   return `<section class="card" aria-labelledby="h-sc"><header><h2 id="h-sc">Sliced</h2><span class="dim small">${esc(meta)}</span></header>
     <img class="slice-img" alt="Preview of the sliced model" data-img="/api/slice/preview?t=${cur.t}"><p><b>${esc(cur.title)}</b></p>
-    <div class="row wrap" style="margin-top:12px"><button class="btn primary grow" data-print>${ico('print')} Print</button><button class="btn grow" data-slice3d>3D toolpaths</button><button class="btn grow" data-start="again">Position</button></div></section>`;
+    <div class="row wrap" style="margin-top:12px">${printBtn(cur, p)}<button class="btn grow" data-slice3d>3D toolpaths</button><button class="btn grow" data-start="again">Position</button></div></section>`;
 }
 function drawPrint(v, d) {
   if (!mine(v, 'print')) return;
-  if (same(v, [d.st.printer, d.sl, d.cur, d.plate, d.st.filament, d.st.model_preview && d.st.model_preview.t])) return;
+  if (same(v, [d.st.printer, d.sl, d.cur, d.plate, d.sg, d.st.filament, d.st.model_preview && d.st.model_preview.t])) return;
   const {st, sl, cur, plate} = d, p = st.printer || {}, fil = st.filament && st.filament.loaded, y = window.scrollY;
-  const pl = plateCard(plate);
+  const pl = slicingCard(d.sg) + plateCard(plate);
+  const keepCam = $('#cam-img');   // the live stream element survives every redraw: a new one would reconnect (and blink black)
   v.innerHTML = `<div class="printgrid">${pl ? `<div class="full">${pl}</div>` : ''}
-    <div>${printerCard(p)}${modelCard(st.model_preview)}
+    <div>${printerCard(p)}${cameraCard()}${modelCard(st.model_preview)}
       <section class="card" aria-labelledby="h-pc"><header><h2 id="h-pc">Controls</h2></header>
         <div class="row wrap"><button class="btn" style="flex:1 1 45%" data-cmd="Preheat the printer for PLA">Preheat PLA</button><button class="btn" style="flex:1 1 45%" data-cmd="Home the printer">Home axes</button><button class="btn" style="flex:1 1 45%" data-cmd="Turn the printer motors off">Motors off</button><button class="btn" style="flex:1 1 45%" data-cmd="Cool the printer down">Cool down</button></div>
         <p class="dim small" style="margin-top:10px">These go through Batsy, so it asks before moving or heating anything.</p></section>
       ${fil ? `<section class="card"><header><h2>Filament</h2></header><p><b>${esc(fil.colour)} ${esc(fil.material)}</b> · ${Math.round(fil.left_g)} g left</p></section>` : ''}</div>
-    <div>${sliceCard(cur)}
+    <div>${sliceCard(cur, p)}
       <section class="card" aria-labelledby="h-sl"><header><h2 id="h-sl">Recently sliced</h2></header>
         ${sl.slices.length ? `<ul class="list">${sl.slices.slice(0, 12).map(x => `<li><button class="recent" data-key="${esc(x.key)}"><img class="thumb" alt="" data-img="/api/slices/preview?key=${encodeURIComponent(x.key)}"><span class="grow"><b>${esc(x.name)}</b><br><small class="dim">${esc(x.preset || '')} · ${esc(x.time)} · ${x.grams} g</small></span></button></li>`).join('')}</ul>` : '<p class="empty">Nothing sliced yet.</p>'}</section></div></div>`;
+  const freshCam = $('#cam-img'); if (keepCam && freshCam) freshCam.replaceWith(keepCam);
   hydrate(v); window.scrollTo(0, y);
   v.onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
@@ -76,21 +114,53 @@ function drawPrint(v, d) {
 }
 screens.print = {
   title: 'Print',
-  render(v, my) { return paint(v, my, 'print', drawPrint, 4); },
+  async render(v, my) { screens.print.enter(); await paint(v, my, 'print', drawPrint, 4); camUpdate(); },
   async refresh() { drawPrint($('#view'), await load('print')); },
+  enter() {   // the camera card as video: one picture after another as fast as they arrive (~10 a second)
+    const my = camRun = {}; (async () => { while (camRun === my) { if (!document.hidden && $('#cam-img')) await camUpdate().catch(() => {}); await new Promise(r => setTimeout(r, 3000)); } })(); },
+  leave() { camRun = null; },
 };
 
 // --- COMPANY ----------------------------------------------------------------------------------------------------------------
 const STAGES = [['quote', 'Quote'], ['confirmed', 'Confirmed'], ['printing', 'Printing'], ['ready', 'Ready'], ['delivered', 'Delivered']];
+const realcost = o => (o.parts || []).reduce((a, p) => a + ((p.cost && p.cost.manufacturing) || 0), 0);
+const ocost = o => (o.quote && o.quote.formula) ? (o.quote.manufacturing || 0) : realcost(o);   // your formula: ₹1.5/g + ₹2/h is the cost, the 50% on top is the profit
+const oprofit = o => (o.price_override ?? o.price ?? 0) - ocost(o);
 const cname = o => (o.customer && o.customer.name) || (typeof o.customer === 'string' ? o.customer : '') || 'No customer';
-function drawCompany(v, {ov, od}) {
+
+const PARTSTAT = {sliced: 'Sliced, ready', slicing: 'Slicing…', estimating: 'Measuring…', estimated: 'Estimated', new: 'New', failed: 'Can’t read', manual: 'Your numbers'};
+const JOBTAG = {printing: ['Printing now', 'accent'], ready: ['Ready', 'good'], waiting: ['Waiting', ''], slicing: ['Slicing…', 'warn'], failed: ['Failed', 'bad']};
+function queueCard(qu) {
+  if (!qu.length) return `<section class="card"><header><h2>Print queue</h2></header><p class="empty">Nothing queued. Confirm an order and its parts line up here.</p></section>`;
+  const total = qu.reduce((a, j) => a + (j.left_hours || 0), 0), end = new Date(Date.now() + total * 3600e3);
+  const hm = h => h >= 24 ? Math.floor(h / 24) + ' d ' + Math.round(h % 24) + ' h' : h >= 1 ? Math.floor(h) + ' h ' + Math.round((h % 1) * 60) + ' min' : Math.round(h * 60) + ' min';
+  const idle = !qu.some(j => j.status === 'printing');
+  const rows = qu.map((j, i) => {
+    const [tag, cls] = JOBTAG[j.status] || [j.status, ''], now = j.status === 'printing';
+    return `<li class="qrow ${now ? 'now' : ''}"><span class="qn">${now ? '▶' : i + 1}</span>
+      <div class="grow"><b>${esc(j.part || '')}</b> <span class="dim small">${j.copies > 1 ? `copy ${Math.min(j.copies, (j.done_copies || 0) + 1)} of ${j.copies}` : ''}</span>
+        <p class="dim small">${esc(j.order_code || '')}${j.customer ? ' · ' + esc(j.customer) : ''}${j.due ? ' · due ' + esc(String(j.due).slice(0, 10)) : ''} · ${hm(j.left_hours || 0)}${now ? '' : ' · starts in ' + hm(j.starts_in_h || 0)}</p></div>
+      <span class="tag ${cls}">${tag}</span>
+      ${now ? '' : `<span class="qbtns">${i > (qu[0].status === 'printing' ? 1 : 0) ? `<button class="btn small" data-qm="${j.id}" data-w="up" aria-label="Move up">↑</button>` : ''}${i < qu.length - 1 ? `<button class="btn small" data-qm="${j.id}" data-w="down" aria-label="Move down">↓</button>` : ''}${idle && j.status === 'ready' ? `<button class="btn small primary" data-qp="${j.id}" data-n="${esc(j.part || '')}">Print</button>` : ''}<button class="btn small danger" data-qc="${j.id}" data-n="${esc(j.part || '')}" aria-label="Remove from queue">✕</button></span>`}</li>`;
+  }).join('');
+  return `<section class="card"><header><h2>Print queue</h2><span class="dim small">${qu.length} job${qu.length > 1 ? 's' : ''} · ${hm(total)} · done around ${end.toLocaleString([], {weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit'})}</span></header><ul class="list qlist">${rows}</ul></section>`;
+}
+function projCard(orders) {
+  const open = orders.filter(o => ['quote', 'confirmed', 'printing', 'ready'].includes(o.status));
+  if (!open.length) return '';
+  const rev = open.reduce((a, o) => a + (o.price_override ?? o.price ?? 0), 0), cost = open.reduce((a, o) => a + ocost(o), 0), paid = open.reduce((a, o) => a + (o.paid || 0), 0);
+  return `<section class="card"><header><h2>Open orders: what they should make</h2><span class="dim small">${open.length} order${open.length > 1 ? 's' : ''}</span></header>
+    <div class="money"><div><span>Price agreed</span><b>${inr(rev)}</b></div><div><span>Cost to make</span><b>${inr(cost)}</b></div><div><span>Projected profit</span><b class="${rev - cost < 0 ? 'bad' : 'good'}">${inr(rev - cost)}</b></div><div><span>Margin</span><b>${rev ? Math.round(100 * (rev - cost) / rev) + '%' : '–'}</b></div></div>
+    <p class="dim small">Cost = your formula (₹/gram and ₹/hour) on each part’s sliced grams and hours; the 50% on top is the profit. Paid so far ${inr(paid)}; still owed ${inr(Math.max(0, rev - paid))}.</p></section>`;
+}
+function drawCompany(v, {ov, od, qu = []}) {
   if (!mine(v, 'company')) return;
   const view = store.get('cview', 'stage');
-  if (same(v, [ov.month, ov.today, view, od.orders.map(o => [o.id, o.status, o.price, o.price_override, o.paid, o.title, cname(o)])])) return;
+  if (same(v, [ov.month, ov.today, view, qu.map(j => [j.id, j.status, j.position, j.done_copies, j.copies, j.sliced]), od.orders.map(o => [o.id, o.status, o.price, o.price_override, o.paid, o.title, cname(o)])])) return;
   const m = ov.month || {}, by = {};
   for (const o of od.orders) (by[o.status] = by[o.status] || []).push(o);
   const money = o => o.price_override ?? o.price ?? 0;
-  const card = o => `<li><button class="ord" data-o="${o.id}"><span class="t"><b>${esc(o.code)}</b> ${esc(o.title)}</span><span class="dim small">${esc(cname(o))} · ${inr(money(o))}${o.due ? ' · due ' + esc(String(o.due).slice(0, 10)) : ''}</span></button></li>`;
+  const card = o => `<li><button class="ord" data-o="${o.id}"><span class="t"><b>${esc(o.code)}</b> ${esc(o.title)}</span><span class="dim small">${esc(cname(o))} · ${inr(money(o))}${ocost(o) ? ` · <span class="${oprofit(o) < 0 ? 'bad' : 'good'}">profit ${inr(oprofit(o))}</span>` : ''}${o.due ? ' · due ' + esc(String(o.due).slice(0, 10)) : ''}</span></button></li>`;
   const col = ([k, label]) => `<section class="col" aria-label="${label}"><h3>${label} · ${(by[k] || []).length}</h3><ul>${(by[k] || []).slice(0, k === 'delivered' ? 8 : 30).map(card).join('') || '<li class="faint small">none</li>'}</ul></section>`;
   const people = {};
   for (const o of od.orders) if (o.status !== 'cancelled') (people[cname(o)] = people[cname(o)] || []).push(o);
@@ -104,17 +174,45 @@ function drawCompany(v, {ov, od}) {
   v.innerHTML = `<div class="stack"><section class="card"><header><h2>Last 30 days</h2><span class="dim small">${m.runs || 0} prints · ${m.print_hours || 0} h</span></header>
     <div class="money"><div><span>Revenue</span><b>${inr(m.revenue)}</b></div><div><span>Print cost</span><b>${inr(m.print_cost)}</b></div><div><span>Profit</span><b class="${m.profit < 0 ? 'bad' : 'good'}">${inr(m.profit)}</b></div><div><span>Owed to you</span><b>${inr(m.owed)}</b></div></div>
     <p class="dim small">${esc(ov.today || '')}</p></section>
+    ${projCard(od.orders)}
+    ${queueCard(qu)}
+    <div class="row wrap"><button class="btn primary grow" data-new>+ New order</button></div>
     <div class="seg" role="group" aria-label="Group orders"><button class="chip" data-view="stage" aria-pressed="${view === 'stage'}">By stage</button><button class="chip" data-view="person" aria-pressed="${view === 'person'}">By person</button></div>
     ${view === 'person' ? `<div class="people">${Object.entries(people).sort((a, b) => b[1].length - a[1].length).map(person).join('')}</div>` : `<div class="board">${STAGES.map(col).join('')}</div>`}</div>`;
   v.onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.view) { store.set('cview', b.dataset.view); delete v.dataset.sig; return drawCompany(v, {ov, od}); }
+    if (b.dataset.view) { store.set('cview', b.dataset.view); delete v.dataset.sig; return drawCompany(v, {ov, od, qu}); }
     if (b.dataset.delall) {
       if (!await confirmSheet(`Deliver ${b.dataset.who}’s ready orders?`, 'They are marked delivered. Edit an order afterwards if the price changed.', 'Deliver')) return;
       try { for (const id of b.dataset.delall.split(',')) await api('/api/shop/order', {id: +id, action: 'deliver'}); toast('Delivered.'); delete v.dataset.sig; drawCompany(v, await load('company')); } catch (err) { toast(err.message); }
       return;
     }
+    const redo = async () => { delete v.dataset.sig; drawCompany(v, await load('company')); };
+    if (b.dataset.qm) {
+      const ids = qu.map(j => j.id), i = ids.indexOf(+b.dataset.qm), k = b.dataset.w === 'up' ? i - 1 : i + 1;
+      if (i < 0 || k < 0 || k >= ids.length) return; [ids[i], ids[k]] = [ids[k], ids[i]];
+      try { await api('/api/shop/queue', {action: 'reorder', ids}); await redo(); } catch (err) { toast(err.message); } return;
+    }
+    if (b.dataset.qc) { if (!await confirmSheet(`Take ${b.dataset.n} off the queue?`, 'It stays in its order; confirm again to requeue.', 'Remove', true)) return; try { await api('/api/shop/queue', {action: 'cancel', id: +b.dataset.qc}); await redo(); } catch (err) { toast(err.message); } return; }
+    if (b.dataset.qp) { if (!await confirmSheet(`Print ${b.dataset.n}?`, 'Is the bed clear?', 'Print')) return; try { toast((await busy('Starting the print', b.dataset.n, api('/api/shop/queue', {action: 'print', id: +b.dataset.qp}, 60000))).say); await redo(); } catch (err) { toast(err.message); } return; }
+    if (b.dataset.new !== undefined) return newOrder();
     if (b.dataset.o) openOrder(+b.dataset.o);
+  };
+}
+function newOrder() {
+  const s = sheet(`<h2>New order</h2><form id="nform"><div class="fields">
+    <label class="field full"><span>Customer</span><input type="text" name="cname" placeholder="Name" autocomplete="off"></label>
+    <label class="field"><span>Phone</span><input type="tel" name="cphone" placeholder="optional"></label>
+    <label class="field"><span>Due</span><input type="text" name="due" placeholder="2026-12-20"></label>
+    <label class="field full"><span>What is it?</span><input type="text" name="title" placeholder="e.g. Face shell and horns"></label></div>
+    <div class="row wrap" style="margin-top:14px"><button class="btn primary grow" type="submit">Create</button><button class="btn grow" type="button" data-x>Close</button></div></form>`);
+  s.onclick = e => { if (e.target.closest('[data-x]')) closeSheet(); };
+  $('#nform', s).onsubmit = async e => {
+    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target).entries());
+    try {
+      const o = await api('/api/shop/orders', {customer: f.cname ? {name: f.cname, phone: f.cphone} : null, title: f.title, due: f.due});
+      closeSheet(); toast('Created ' + o.code + '.'); delete $('#view').dataset.sig; drawCompany($('#view'), await load('company')); openOrder(o.id);
+    } catch (err) { toast(err.message); }
   };
 }
 screens.company = {
@@ -122,29 +220,73 @@ screens.company = {
   render(v, my) { return paint(v, my, 'company', drawCompany, 3); },
   async refresh() { drawCompany($('#view'), await load('company')); },
 };
+function moneyBlock(o, price) {
+  const cost = ocost(o), charge = price ?? 0, profit = charge - cost, q = o.quote || {};
+  const lines = (o.parts || []).map(p => p.cost ? `<tr><td>${p.qty || 1}× ${esc(p.name || '')}</td><td>${Math.round(p.cost.grams)} g</td><td>${(p.cost.hours || 0).toFixed(1)} h</td><td>${inr(p.cost.manufacturing)}</td></tr>` : '').join('');
+  const L = q.lines || [], sum = k => L.reduce((a, x) => a + (x[k] || 0), 0), pc = k => (o.parts || []).reduce((a, p) => a + ((p.cost && p.cost[k]) || 0), 0);
+  const row = (a, b, cls = '') => `<tr class="${cls}"><td>${a}</td><td align="right">${b}</td></tr>`;
+  const split = L.length ? `<details open style="margin-top:10px"><summary><b>Split up</b></summary>
+    <table class="dim" style="width:100%;margin-top:6px">${row(`Filament (${Math.round(L.reduce((a, x) => a + (x.grams || 0), 0))} g × ₹${(q.formula || '').match(/₹([\d.]+)\/g/)?.[1] || '1.5'})`, inr(sum('material')))}
+      ${row(`Printing time (${L.reduce((a, x) => a + (x.hours || 0), 0).toFixed(1)} h × ₹${(q.formula || '').match(/\+ ₹([\d.]+)\/h/)?.[1] || '2'})`, inr(sum('machine')))}
+      ${row('<b>Cost (your formula)</b>', '<b>' + inr(cost) + '</b>')}
+      ${row('Profit', `<span class="${profit < 0 ? 'bad' : 'good'}">${inr(profit)}</span>`)}
+      ${row('<b>Agreed price</b>', '<b>' + inr(charge) + '</b>')}
+      ${q.price ? row(`<span class="small">Formula alone would quote (${q.margin_pct}% profit)</span>`, `<span class="small">${inr(q.price)}</span>`) : ''}</table>
+    <p class="dim small" style="margin:10px 0 4px">What it really costs to run</p>
+    <table class="dim" style="width:100%">${row('Filament (your spool price)', inr(pc('material')))}${row('Machine wear', inr(pc('machine')))}${row('Power', inr(pc('power')))}${row('Maintenance, risk, labour buffers', inr(pc('buffers')))}${pc('design') ? row('Design work', inr(pc('design'))) : ''}${row('<b>Real cost</b>', '<b>' + inr(realcost(o)) + '</b>')}${row('Left after real cost', `<span class="${charge - realcost(o) < 0 ? 'bad' : 'good'}">${inr(charge - realcost(o))}</span>`)}</table></details>` : '';
+  return `<div class="card" style="margin-top:14px;background:#ffffff08"><b>Money</b>
+    <div class="money" style="margin:10px 0"><div><span>Price</span><b>${inr(charge)}</b></div><div><span>Cost to make</span><b>${inr(cost)}</b></div><div><span>Profit</span><b class="${profit < 0 ? 'bad' : 'good'}">${inr(profit)}</b></div><div><span>Margin</span><b>${charge ? Math.round(100 * profit / charge) + '%' : '–'}</b></div></div>
+    ${lines ? `<table class="dim small" style="width:100%"><tr><th align="left">Part</th><th align="left">Filament</th><th align="left">Time</th><th align="left">Real cost</th></tr>${lines}</table>` : ''}
+    ${split}
+    ${q.price ? `<p class="dim small" style="margin-top:8px">Your formula quotes ${inr(q.price)} (${q.margin_pct}% over ${inr(q.manufacturing)}). Paid ${inr(o.paid || 0)} · owed ${inr(Math.max(0, charge - (o.paid || 0)))}.</p>` : ''}
+    <p class="dim small">${q.formula ? `Cost = your formula (${esc(q.formula.split(' + ')[0].replace(/[()]/g, ''))}) on each part’s sliced grams and hours; the ${q.margin_pct}% on top is the profit. ` : ''}Counting machine wear, power and buffers too, it would cost ${inr(realcost(o))}${charge ? ` (${charge - realcost(o) < 0 ? 'a loss of ' + inr(realcost(o) - charge) : 'profit ' + inr(charge - realcost(o))})` : ''}.</p></div>`;
+}
 async function openOrder(id) {
   const o = await api('/api/shop/order?id=' + id);
-  const parts = (o.parts || []).map(p => `<li><b>${p.qty || 1}×</b><span>${esc(p.name || p.file || 'part')}</span><span class="dim small">${esc(p.material || '')}</span></li>`).join('');
+  const parts = (o.parts || []).map(p => `<li><b>${p.qty || 1}×</b><span class="grow">${esc(p.name || p.file || 'part')}</span><span class="dim small">${esc(PARTSTAT[p.status] || p.status || '')}</span>${['quote', 'confirmed'].includes(o.status) ? `<button class="btn small danger" type="button" data-rmpart="${p.id}">Remove</button>` : ''}</li>`).join('');
   const price = o.price_override ?? o.price, due = o.due ? String(o.due).slice(0, 10) : '';
   const s = sheet(`<h2>${esc(o.code)}</h2><p class="dim">${esc((o.customer && o.customer.name) || '')} · cost ${inr(o.spent)}</p>
     <form id="oform"><div class="fields"><label class="field full"><span>Title</span><input type="text" name="title" value="${esc(o.title)}"></label>
+      <label class="field"><span>Customer</span><input type="text" name="cname" value="${esc((o.customer && o.customer.name) || '')}" placeholder="Name"></label>
+      <label class="field"><span>Phone</span><input type="tel" name="cphone" value="${esc((o.customer && o.customer.phone) || '')}"></label>
       <label class="field"><span>Price (₹)</span><input type="number" inputmode="decimal" name="price_override" value="${price ?? ''}"></label>
       <label class="field"><span>Paid so far (₹)</span><input type="number" inputmode="decimal" name="paid" value="${o.paid || 0}"></label>
       <label class="field"><span>Stage</span><select name="status">${['quote', 'confirmed', 'printing', 'ready', 'delivered', 'cancelled'].map(x => `<option ${x === o.status ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
       <label class="field"><span>Due</span><input type="text" name="due" placeholder="2026-12-20" value="${esc(due)}"></label>
       <label class="field full"><span>Notes</span><textarea name="notes" rows="2">${esc(o.notes || '')}</textarea></label></div>
     ${parts ? `<ul class="parts">${parts}</ul>` : ''}
-    <div class="row wrap" style="margin-top:14px"><button class="btn primary grow" type="submit">Save</button>${o.status === 'ready' ? '<button class="btn good grow" type="button" data-a="deliver">Delivered</button>' : ''}<button class="btn grow" type="button" data-x>Close</button></div></form>`);
+    ${moneyBlock(o, price)}
+    <div class="row wrap" style="margin-top:12px"><label class="btn grow" style="text-align:center;cursor:pointer">+ Add a model file<input id="ofile" type="file" accept=".stl,.3mf,.obj,.step,.stp" multiple hidden></label><button class="btn grow" type="button" data-a="manual">+ Add by grams and hours</button></div>
+    <div class="row wrap" style="margin-top:14px">${o.status === 'quote' ? '<button class="btn good grow" type="button" data-a="confirm">Confirm and queue</button>' : ''}<button class="btn primary grow" type="submit">Save</button>${o.status === 'ready' ? '<button class="btn good grow" type="button" data-a="deliver">Delivered</button>' : ''}</div>
+    <div class="row wrap" style="margin-top:10px">${!['cancelled', 'delivered'].includes(o.status) ? '<button class="btn grow" type="button" data-a="cancel">Cancel order</button>' : ''}<button class="btn danger grow" type="button" data-a="delete">Delete</button><button class="btn grow" type="button" data-x>Close</button></div></form>`);
   const refresh = () => { delete $('#view').dataset.sig; load('company').then(d => drawCompany($('#view'), d)); };
   $('#oform', s).onsubmit = async e => {
     e.preventDefault(); const f = new FormData(e.target), body = {id, action: 'edit'};
+    const cn = f.get('cname'), cp = f.get('cphone'); f.delete('cname'); f.delete('cphone');
+    if (cn !== ((o.customer && o.customer.name) || '') || cp !== ((o.customer && o.customer.phone) || '')) body.customer = {name: cn, phone: cp};
     for (const [k, v] of f.entries()) { const cur = k === 'price_override' ? price : k === 'due' ? due : o[k]; if (String(v) !== String(cur ?? '')) body[k] = ['price_override', 'paid'].includes(k) ? (v === '' ? null : +v) : v; }
     if (Object.keys(body).length === 2) return closeSheet();
     try { await api('/api/shop/order', body); closeSheet(); toast('Saved.'); refresh(); } catch (err) { toast(err.message); }
   };
+  $('#ofile', s).onchange = async e => {
+    const files = [...e.target.files]; if (!files.length) return; toast('Uploading ' + files.length + ' file' + (files.length > 1 ? 's' : '') + '…');
+    try {
+      for (const f of files) { const r = await fetch(`/api/shop/upload?order=${id}&name=${encodeURIComponent(f.name)}`, {method: 'POST', headers: {Authorization: 'Bearer ' + token}, body: f}); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Upload failed'); }
+      closeSheet(); toast('Added. Batsy is slicing it for the quote.'); refresh(); openOrder(id);
+    } catch (err) { toast(err.message); }
+  };
   s.onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.x !== undefined) return closeSheet();
+    const reload = async (msg) => { closeSheet(); toast(msg); refresh(); openOrder(id); };
+    if (b.dataset.rmpart) { if (!await confirmSheet('Remove this part?', 'It leaves the order.', 'Remove', true)) return; try { await api('/api/shop/part', {id: +b.dataset.rmpart, action: 'remove'}); return reload('Removed.'); } catch (err) { toast(err.message); } return; }
+    if (b.dataset.a === 'confirm') { try { await api('/api/shop/order', {id, action: 'confirm'}); closeSheet(); toast('Confirmed: its parts are in the queue.'); refresh(); } catch (err) { toast(err.message); } return; }
+    if (b.dataset.a === 'cancel') { if (!await confirmSheet(`Cancel ${o.code}?`, 'Queued parts are taken off the queue. A print already running keeps going.', 'Cancel order', true)) return; try { await api('/api/shop/order', {id, action: 'cancel'}); closeSheet(); toast('Cancelled.'); refresh(); } catch (err) { toast(err.message); } return; }
+    if (b.dataset.a === 'delete') { if (!await confirmSheet(`Delete ${o.code}?`, 'The order, its parts and queue entries are removed for good.', 'Delete', true)) return; try { await api('/api/shop/order', {id, action: 'delete'}); closeSheet(); toast('Deleted.'); refresh(); } catch (err) { toast(err.message); } return; }
+    if (b.dataset.a === 'manual') {
+      const t = prompt('Part name, grams, hours (e.g. Bracket, 40, 2.5)'); if (!t) return; const [name, g, h] = t.split(',').map(x => x.trim());
+      try { await api('/api/shop/part', {action: 'manual', order: id, name, grams: +g || 0, hours: +h || 0}); return reload('Added.'); } catch (err) { toast(err.message); } return;
+    }
     if (b.dataset.a === 'deliver') try { await api('/api/shop/order', {id, action: 'deliver'}); closeSheet(); toast('Marked as delivered.'); refresh(); } catch (err) { toast(err.message); }
   };
 }

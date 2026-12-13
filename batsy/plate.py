@@ -86,10 +86,20 @@ def options(model: Path) -> tuple[object, list[dict]]:
         parts = []
     ref = max(parts, key=lambda b: abs(b.volume)) if len(parts) > 1 else m
     longest = float(max(ref.extents))
+    # a thin shell (a mask, a helmet; its volume is under a quarter of its hull's): which side is the OUTSIDE? The faces
+    # that point away from the middle of the hull. The picture you look at must not get support marks (taught 2026-12-13
+    # on the horned face mask: dome up, rim on the bed, supports only inside the hollow)
+    outer = None
+    try:
+        hull = m.convex_hull
+        if m.volume < 0.25 * hull.volume:
+            outer = ((m.triangles_center - hull.centroid) * m.face_normals).sum(1) > 0
+    except Exception:
+        outer = None
     found, keys = [], []
     for i, (t, prob) in enumerate(cands):
         placed = slicer._placed(m.copy().apply_transform(t))
-        cost, support, foot = slicer._cost(placed)
+        cost, support, foot = slicer._cost(placed, outer)
         h = float(placed.extents[2])
         hs = h if ref is m else float(ref.copy().apply_transform(t).extents[2])  # the shape's own height
         key = (round(h / 1.5), round(foot / 25))  # the same pose turned around Z is the same choice
@@ -121,7 +131,17 @@ def options(model: Path) -> tuple[object, list[dict]]:
                       + (f", on {o['foot']:.0f} mm²" if o["foot"] >= 5 else "")
                       + ("" if o["first"] else f", {less}% less support" if less >= 0 else
                          f", {-less}% more support" if less > -100 else ", needs more support"))
-    best = min(range(len(opts)), key=lambda k: (opts[k]["tippy"], opts[k]["cost"] * (0.6 if opts[k]["prob"] >= 0.1 else 1.0)))
+    def _score(o):
+        c = o["cost"] * (0.6 if o["prob"] >= 0.1 else 1.0)
+        if outer is not None and o["height"] > 100:  # a tall thin shell wobbles at the top and prints 3x longer (235 mm face)
+            c *= 1 + (o["height"] - 100) / 80
+        return (o["tippy"], c)
+
+    best = min(range(len(opts)), key=lambda k: _score(opts[k]))
+    # the file as sent already stands on a real flat base (a horn cut flat at the root): the designer set it up to print
+    # that way, so it stays unless another way is far cheaper (the "natural pose" bonus had laid a horn on its side)
+    if opts[0]["foot"] >= 1000 and not opts[0]["tippy"] and opts[0]["cost"] <= 1.7 * opts[best]["cost"]:
+        best = 0
     opts[best]["best"] = True
     return m, opts
 

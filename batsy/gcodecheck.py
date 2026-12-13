@@ -70,8 +70,16 @@ def check_settings(st: dict) -> tuple[list, list]:
     if (_num(st.get("z_hop")) or 0) > 0.2:
         warn.append(f"z-hop {st.get('z_hop')} mm: lifts on every travel pull strings on this printer")
     acc = _num(st.get("default_acceleration"))
-    if acc is not None and acc > 3000:
-        err.append(f"acceleration {acc}: more than the Ender-5 Pro's frame and belts take (layer shifts)")
+    try:
+        from batsy.config import Config
+
+        limit = float(Config.load().get("printer.max_accel") or 2000)  # [printer] max_accel in config.toml: his call
+    except Exception:
+        limit = 2000
+    if acc is not None and acc > limit:
+        err.append(f"acceleration {acc}: more than the Ender-5 Pro's frame and belts take: it shifted a print at 3000 (layer shifts)")
+    elif acc is not None and acc > 2000:
+        warn.append(f"acceleration {acc}: it shifted a print at 3000; watch the first layers")
     mvs = _num(st.get("filament_max_volumetric_speed"))
     if mvs is not None and mvs > MELT_LIMIT * 1.2:
         warn.append(f"filament melt limit set to {mvs} mm3/s: the stock hotend does about {MELT_LIMIT:g}")

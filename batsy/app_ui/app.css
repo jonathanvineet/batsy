@@ -266,3 +266,12 @@ form.free { display: flex; gap: 8px; margin-top: 8px; } form.free input { flex: 
 #ptr .arc { stroke: var(--accent); stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: calc(100 - var(--k) * 75); }
 #ptr.spin svg { animation: ptrspin .8s linear infinite; } #ptr.spin .arc { stroke-dashoffset: 72; }
 @keyframes ptrspin { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+
+.qlist{list-style:none;margin:0;padding:0}
+.qrow{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--line,#ffffff14)}
+.qrow:first-child{border-top:0}
+.qrow.now{background:linear-gradient(90deg,#ffc10714,transparent);border-radius:12px;padding:12px}
+.qn{min-width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:#ffffff14;font:700 .85rem var(--display,inherit)}
+.qrow.now .qn{background:#ffc107;color:#000}
+.qbtns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.tag.good{color:#4ade80}.tag.bad{color:#f87171}

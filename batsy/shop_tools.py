@@ -34,11 +34,14 @@ COMMON = {"action": _s("what to do"), "ref": _s("which order/product/post: a nam
           "when": _s("a time like 'friday 6pm'"), "confirm": {"type": "boolean"}, "extra": _s("JSON of any other fields")}
 
 
-@tool("erp_orders", "DreamForge orders. action: find|create|edit|link|status|deliver|cancel|delete|balance|pay|collect|confirm. pay RECORDS a payment received; collect needs a payment provider. Dangerous steps ask for confirm first.",
+@tool("erp_orders", "DreamForge orders. action: find|create|edit|group|link|status|deliver|cancel|delete|balance|pay|collect|confirm. group = merge several orders into one for one customer (ref = the order codes or names, comma-separated; text = customer name; extra = title; amount = one agreed price for the lot). pay RECORDS a payment received; collect needs a payment provider. Dangerous steps ask for confirm first.",
       COMMON, ("action",), tags=WORDS, acts=True, needs=WORDS)
 def t_orders(app, action: str, ref: str = "", text: str = "", amount: float = 0, when: str = "", confirm: bool = False, extra: str = "", **kw):
     m = {"find": {}, "create": {"customer": ref, "title": text, "due": when}, "edit": {"notes": text} if text else {},
          "pay": {"amount": amount}, "status": {"status": text}}.get(action, {})
+    if action == "group":
+        m = {"refs": [r.strip() for r in ref.split(",") if r.strip()], "customer": text, "title": extra, "price": amount or None}
+        return _run(app, "orders", action, {"confirm": confirm}, **m)
     return _run(app, "orders", action, {"ref": ref, "confirm": confirm, "extra": extra}, **m)
 
 

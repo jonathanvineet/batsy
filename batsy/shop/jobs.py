@@ -97,7 +97,34 @@ def edit_order(oid: int, who: str, **f) -> dict:
         c = f["customer"]
         if o.get("customer_id"):
             db.update("customers", o["customer_id"], **{k: c[k] for k in ("name", "phone", "email", "notes") if k in c})
+        elif str(c.get("name") or "").strip():  # the order had nobody: this is the customer (an existing one by name, else new)
+            hit = db.one("SELECT id FROM customers WHERE lower(name) = lower(?)", (c["name"].strip(),))
+            cid = hit["id"] if hit else db.insert("customers", name=c["name"].strip()[:120], phone=str(c.get("phone") or ""), created=time.time())
+            db.update("orders", oid, customer_id=cid, updated=time.time())
     return order(oid)
+
+
+def group_orders(keep: int, others: list[int], who: str, customer: str = "", title: str = "", price: float | None = None) -> dict:
+    """Several quotes become one: the parts of `others` move into order `keep`, the emptied orders are removed,
+    and the customer, the title and one agreed price for the whole lot are set."""
+    for oid in others:
+        if oid != keep:
+            for p in db.q("SELECT id FROM parts WHERE order_id = ?", (oid,)):
+                db.update("parts", p["id"], order_id=keep)
+            db.run("DELETE FROM orders WHERE id = ?", (oid,))
+            db.event(who, "order_group", f"order {oid} merged into {db.get('orders', keep)['code']}", f"order:{keep}")
+    f = {}
+    if title:
+        f["title"] = title
+    if price is not None:
+        f["price_override"] = price
+    edit_order(keep, who, **f)
+    if customer:
+        o = db.get("orders", keep)
+        hit = db.one("SELECT id FROM customers WHERE lower(name) = lower(?)", (customer.strip(),))
+        cid = hit["id"] if hit else db.insert("customers", name=customer.strip()[:120], created=time.time())
+        db.update("orders", keep, customer_id=cid, updated=time.time())
+    return order(keep)
 
 
 def part_view(p: dict, money: bool = True) -> dict:
@@ -127,12 +154,18 @@ def set_part(part_id: int, who: str, options: dict | None = None, qty: int | Non
     if qty is not None:
         upd["qty"] = max(1, int(qty))
     db.update("parts", part_id, **upd)
+    reslice = options is not None  # only the settings change how it slices: a count of copies doesn't
     quote.estimate(part_id)
-    quote.queue_slice(part_id)
+    if reslice:
+        quote.queue_slice(part_id)
     for j in db.q("SELECT * FROM jobs WHERE part_id = ? AND status IN ('waiting','ready','failed')", (part_id,)):
         cp = upd.get("qty", j["copies"])
         pp = int((upd.get("options") or {}).get("per_plate") or j["per_plate"])
-        db.update("jobs", j["id"], copies=cp, per_plate=min(pp, cp), gcode_key=None, updated=time.time())
+        db.update("jobs", j["id"], copies=cp, per_plate=min(pp, cp), **({"gcode_key": None} if reslice else {}), updated=time.time())
+    if not reslice:
+        if p.get("slice"):
+            db.update("parts", part_id, status="sliced")  # the slice it had still stands
+        quote.reprice(p["order_id"])
     db.event(who, "part_edit", f"{p['name']}: {options or {}} qty={qty}", f"part:{part_id}")
     return part_view(db.get("parts", part_id))
 
@@ -405,9 +438,44 @@ def watch(app) -> None:
     threading.Thread(target=loop, daemon=True, name="shop-watch").start()
 
 
+def adopt(who: str = "Batsy") -> dict | None:
+    """A print started from the app or by voice (not from the queue) that matches a part of an open order: that
+    order is confirmed, its parts queued, and this print becomes the running job of that part."""
+    st = _stream_status()
+    if st.get("state") != "printing" or not st.get("gcode") or not st.get("started"):
+        return None
+    have = db.one("SELECT id, job_id FROM runs WHERE gcode = ? AND abs(started - ?) < 180", (st["gcode"], st["started"]))
+    if have and have["job_id"]:
+        return None  # already tracked as a job
+    name = str(st.get("job") or "").lower()
+    for part in db.q("SELECT p.*, o.status AS ostatus FROM parts p JOIN orders o ON o.id = p.order_id "
+                     "WHERE o.status IN ('quote', 'confirmed') ORDER BY p.id"):
+        pn = (part["name"] or "").strip().lower()
+        if len(pn) < 4 or pn not in name:
+            continue
+        if part["ostatus"] == "quote":
+            confirm(part["order_id"], who)
+        j = db.one("SELECT * FROM jobs WHERE part_id = ? AND status IN ('waiting', 'ready') ORDER BY id LIMIT 1", (part["id"],))
+        if not j:
+            continue
+        if have:  # the print was already recorded as a loose run: it becomes this job's
+            rid = have["id"]
+            db.update("runs", rid, job_id=j["id"], order_id=j["order_id"], plate_copies=j["per_plate"] or 1)
+        else:
+            rid = db.insert("runs", job_id=j["id"], order_id=j["order_id"], plate_copies=j["per_plate"] or 1,
+                            gcode=st["gcode"], started=st["started"], outcome="printing")
+        db.update("jobs", j["id"], status="printing", updated=time.time())
+        db.update("orders", j["order_id"], status="printing", updated=time.time())
+        db.event(who, "print", f"Printing {part['name']} (started outside the queue, now tracked)", f"run:{rid}")
+        sync.later(j["order_id"])
+        return {"run": rid, "job": j["id"]}
+    return None
+
+
 def check(app=None) -> None:
     r = db.one("SELECT * FROM runs WHERE outcome = 'printing' ORDER BY id DESC LIMIT 1")
     if not r:
+        adopt()
         return
     st = _stream_status()
     ours = st and st.get("gcode") == r["gcode"] and abs((st.get("started") or 0) - r["started"]) < 180

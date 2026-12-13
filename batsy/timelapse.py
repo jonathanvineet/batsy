@@ -1,0 +1,156 @@
+"""Timelapse of the 3D print, taken by the camera Batsy already holds (the presence watcher).
+
+One frame every INTERVAL seconds while the printer is printing (a 2-hour print is ~900 frames, a 30 s film), at
+1280x720 (the watcher drops to 640x360 for the faces and signs as before). When the print ends the frames become
+~/Batsy/timelapse/<job>.mp4 (ffmpeg, H.264, 60 fps) and the folder of pictures is removed.
+  "start a timelapse" · "stop the timelapse" · "timelapse status": by hand; it also starts and stops by itself.
+"""
+import json
+import logging
+import re
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from batsy.config import DATA_DIR
+
+log = logging.getLogger("batsy.timelapse")
+ROOT = Path.home() / "Batsy" / "timelapse"
+STATE = DATA_DIR / "timelapse.json"
+INTERVAL = 5          # s between frames (a 13-hour print: ~9,000 pictures = 2.5 minutes at 60 fps)
+FPS = 60
+IDLE_STOP = 90        # s of "not printing" before a timelapse started by a print is finished (a poll blip isn't the end)
+_lock = threading.Lock()
+_last = {"t": 0.0, "idle": 0.0, "tick": 0.0}
+
+
+_seen = {"t": 0.0, "v": None}
+
+
+def active() -> dict | None:
+    if time.time() - _seen["t"] < 0.5:  # the camera loop asks 30 times a second: the file is read twice a second
+        return _seen["v"]
+    try:
+        v = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        v = None
+    _seen.update(t=time.time(), v=v)
+    return v
+
+
+def _slug(job: str) -> str:
+    s = re.sub(r"[^A-Za-z0-9._ -]+", "", job or "print").strip()[:60] or "print"
+    return f"{s} {time.strftime('%Y-%m-%d %H%M')}"
+
+
+def start(job: str, manual: bool = False) -> str:
+    with _lock:
+        if active():
+            return "A timelapse is already running."
+        name = _slug(job)
+        d = ROOT / name
+        d.mkdir(parents=True, exist_ok=True)
+        _seen["t"] = 0.0
+        STATE.write_text(json.dumps({"dir": str(d), "name": name, "job": job, "manual": manual, "started": time.time()}))
+        _last.update(t=0.0, idle=0.0)
+    log.info("timelapse started: %s", d)
+    return f"Timelapse started for {job}: a picture every {INTERVAL} seconds."
+
+
+def capture(frame) -> None:
+    """Called by the camera watcher with every full-size picture; keeps one per INTERVAL."""
+    st = active()
+    now = time.time()
+    if not st or now - _last["t"] < INTERVAL:
+        return
+    import cv2
+
+    d = Path(st["dir"])
+    n = len(list(d.glob("f*.jpg"))) + 1
+    if getattr(frame, "ndim", 0) == 2 and frame.shape[0] == 1:  # the camera's own JPEG bytes: written as they are
+        frame.tofile(str(d / f"f{n:05d}.jpg"))
+        _last["t"] = now
+    elif cv2.imwrite(str(d / f"f{n:05d}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 97]):
+        _last["t"] = now
+
+
+def frames() -> int:
+    st = active()
+    return len(list(Path(st["dir"]).glob("f*.jpg"))) if st else 0
+
+
+def stop(wait: bool = False) -> str:
+    with _lock:
+        st = active()
+        if not st:
+            return "No timelapse is running."
+        STATE.unlink(missing_ok=True)
+        _seen["t"] = 0.0
+    d = Path(st["dir"])
+    n = len(list(d.glob("f*.jpg")))
+    if n < 10:
+        shutil.rmtree(d, ignore_errors=True)
+        return f"The timelapse had only {n} pictures, so I made no video."
+    out = ROOT / f"{st['name']}.mp4"
+
+    def build():
+        r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS), "-i", str(d / "f%05d.jpg"),
+                            "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p",
+                            "-movflags", "+faststart", str(out)], capture_output=True, text=True)
+        if r.returncode == 0 and out.exists():
+            shutil.rmtree(d, ignore_errors=True)
+            log.info("timelapse ready: %s", out)
+        else:
+            log.warning("timelapse build failed (pictures kept in %s): %s", d, r.stderr[-300:])
+
+    if wait:
+        build()
+    else:
+        threading.Thread(target=build, daemon=True, name="timelapse-build").start()
+    return f"Timelapse finished: {n} pictures, about {n // FPS + 1} seconds of film, saved as {out.name} in Batsy/timelapse."
+
+
+def tick(app) -> None:
+    """Every few seconds from the camera watcher: a print starts, a timelapse starts; it ends, the film is made."""
+    now = time.time()
+    if now - _last["tick"] < 5:
+        return
+    _last["tick"] = now
+    pr = getattr(app, "printer3d", None)
+    if pr is None:
+        return
+    printing = bool(pr.state.get("printing"))
+    st = active()
+    if printing and not st:
+        start(pr.state.get("job") or "print")
+    elif st and not st.get("manual"):
+        if printing:
+            _last["idle"] = 0.0
+        else:
+            _last["idle"] = _last["idle"] or now
+            if now - _last["idle"] > IDLE_STOP:
+                _last["idle"] = 0.0
+                stop()
+
+
+STARTW = re.compile(r"^(?:please )?(?:start|begin|take|record|make|film)(?: me)?(?: a| the)? time ?lapse(?: video)?(?: of (?:the |this )?(?:print|printer))?$")
+STOPW = re.compile(r"^(?:please )?(?:stop|end|finish|save|done with)(?: the| my)? time ?lapse(?: video)?$")
+STATUSW = re.compile(r"^(?:how is|how's|status of|where is|what about)(?: the| my)? time ?lapse(?: going)?$|^time ?lapse status$")
+
+
+def handle(app, n: str) -> str | None:
+    if STARTW.match(n):
+        pr = getattr(app, "printer3d", None)
+        job = (pr.state.get("job") if pr else None) or "print"
+        return start(job, manual=not (pr and pr.state.get("printing")))
+    if STOPW.match(n):
+        return stop()
+    if STATUSW.match(n):
+        st = active()
+        if not st:
+            return "No timelapse is running."
+        c = frames()
+        return f"The timelapse of {st['job']} has {c} pictures so far, about {c // FPS + 1} seconds of film."
+    return None

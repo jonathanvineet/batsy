@@ -41,6 +41,8 @@ class Ears:
         if hasattr(self.model, "find_word"):  # vosk >= 0.3.45; older versions just log a warning
             grammar = [w for w in grammar if all(self.model.find_word(x) >= 0 for x in w.split())]
         self.wake = KaldiRecognizer(self.model, RATE, json.dumps(grammar + ["[unk]"]))
+        self._peaks: collections.deque = collections.deque(maxlen=60)  # recent speech peaks (the auto mic gain)
+        self._gain = 6.0  # a start that suits the webcam; it follows from there
         self.cancel = threading.Event()  # "stop" while recording: end the recording now
         self.spotter = None  # the dedicated "Batsy" keyword spotter (batsy/voice/wake.py); Vosk is the fallback
         self.wake_source = None  # which fired last: "personal", "kws" (answer at once) or "vosk" (check first)
@@ -80,9 +82,29 @@ class Ears:
             device=self.cfg.get("voice.input_device"), callback=self._callback,
         )
 
+    def _gain_for(self, a: np.ndarray) -> float:
+        """Automatic mic gain. The Lenovo webcam's microphone is ~10x quieter than the laptop's was (your "Batsy" peaks
+        at ~1,500 instead of ~17,000, 2026-12-13): the wake word came late, the voiceprint scored you 0.4-0.5 and
+        commands went unheard. The gain follows how loud you really are (the 90th percentile of recent speech peaks)
+        and aims at 9,000; a loud mic stays at 1 (it only ever amplifies), and silence never raises it."""
+        fixed = self.cfg.get("voice.mic_gain")
+        if fixed:
+            return float(fixed)
+        peak = float(np.abs(a).max()) if a.size else 0.0
+        if peak > 500:  # speech-like, not the room
+            self._peaks.append(peak)
+            if len(self._peaks) >= 10:
+                target = 9000.0 / float(np.percentile(self._peaks, 90))
+                self._gain += (min(max(target, 1.0), 12.0) - self._gain) * 0.05  # slowly: no pumping
+        return self._gain
+
     def _callback(self, indata, frames, time_info, status):
         self.last_frame = time.monotonic()
         frame = bytes(indata)
+        a = np.frombuffer(frame, np.int16)
+        g = self._gain_for(a)
+        if g > 1.02:
+            frame = np.clip(a.astype(np.float32) * g, -32768, 32767).astype(np.int16).tobytes()
         self.q.put(frame)
         for tap in self.taps:
             try:

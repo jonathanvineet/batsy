@@ -825,16 +825,24 @@ class Hub:
         """The recently sliced, newest first: the "Recently sliced" card."""
         from batsy import slicer
 
+        hit = getattr(self, "_slices_cache", None)
+        if hit and hit[0] == n and time.time() - hit[1] < 5:  # the page asks every few seconds; the folder scan and reading each G-code are slow
+            return hit[2]
+        est_cache = self.__dict__.setdefault("_est_cache", {})
         out = []
         for i, paths in enumerate(self._slice_files()[:n]):
             gcode = paths.with_name(paths.name.removesuffix(".paths.json") + ".gcode")
             if not gcode.exists():
                 continue
-            est = slicer._estimates(gcode)
+            sig = (str(gcode), gcode.stat().st_mtime, gcode.stat().st_size)
+            if sig not in est_cache:
+                est_cache[sig] = slicer._estimates(gcode)  # a finished G-code never changes: read it once
+            est = est_cache[sig]
             name, _, preset = gcode.stem.rpartition(" - ")
             out.append({"id": i, "key": paths.name, "name": (name or gcode.stem).removesuffix(" turned").replace("_", " "),
                         "preset": preset, "t": int(paths.stat().st_mtime), "time": est.get("time"),
                         "grams": est.get("grams"), "who": paths.parent.parent.name})
+        self._slices_cache = (n, time.time(), out)
         return out
 
     def slice_select(self, key: str) -> dict:
@@ -1003,6 +1011,10 @@ def _handler(hub: Hub):
 
         def _authed(self) -> bool:
             got = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+            if not got and self.path.startswith("/api/camera/stream?"):  # an <img> can't send a header: the live camera
+                from urllib.parse import parse_qs, urlsplit
+
+                got = (parse_qs(urlsplit(self.path).query).get("token") or [""])[0].strip()
             if got and secrets.compare_digest(got, token()):
                 return True
             if not got:  # no token: you on your own Tailscale login (the Mac app) needs no pairing, like the website
@@ -1210,6 +1222,70 @@ def _handler(hub: Hub):
                     return self._send(200, body=png.read_bytes(), ctype="image/png") if png and png.exists() \
                         else self._send(404, {})
                 return self._send(200, {"slices": hub.slices(40)})  # all of them: the card scrolls
+            if self.path.startswith("/api/camera/stream"):  # the camera as video: every new picture, as it is taken
+                from batsy import livecam, presence
+                from batsy.camera_view import FRAME_PATH
+
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                livecam.add(1)
+                last, last_m, t_end = 0, 0.0, time.time() + 3600
+                try:
+                    while time.time() < t_end and not presence.private():
+                        if livecam.alive():  # the camera loop hands each picture over as it takes it
+                            data, last = livecam.wait_new(last, 1.0)
+                            if not data:
+                                continue
+                        else:  # the camera loop is in its ordinary mode: its newest picture file, a few a second
+                            have = [f for f in (FRAME_PATH, presence.frame_path()) if f.exists()]
+                            f = max(have, key=lambda x: x.stat().st_mtime) if have else None
+                            m = f.stat().st_mtime if f else 0
+                            if f is None or m == last_m:
+                                time.sleep(0.05)
+                                continue
+                            last_m = m
+                            try:
+                                data = f.read_bytes()
+                            except OSError:
+                                continue
+                        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(data) + data + b"\r\n")
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                finally:
+                    livecam.add(-1)
+                self.close_connection = True
+                return
+            if self.path.startswith("/api/camera/frame"):  # the printer camera's newest picture (the printer page's card)
+                from batsy import presence
+                from batsy.camera_view import FRAME_PATH
+
+                have = [f for f in (FRAME_PATH, presence.frame_path()) if f.exists() and time.time() - f.stat().st_mtime < 30]
+                if presence.private() or not have:
+                    return self._send(404, {"error": "camera off"})
+                try:
+                    return self._send(200, body=max(have, key=lambda f: f.stat().st_mtime).read_bytes(), ctype="image/jpeg")
+                except OSError:
+                    return self._send(404, {"error": "camera busy"})
+            if self.path == "/api/camera":  # is it live, and is a timelapse running
+                from batsy import presence, timelapse
+                from batsy.camera_view import FRAME_PATH
+
+                from batsy import livecam
+
+                live = livecam.alive() or any(f.exists() and time.time() - f.stat().st_mtime < 30
+                                              for f in (FRAME_PATH, presence.frame_path()))
+                st = timelapse.active()
+                return self._send(200, {"live": live and not presence.private(), "private": presence.private(),
+                                        "paused": presence.PAUSED.exists(),
+                                        "timelapse": {"name": st["job"], "frames": timelapse.frames(),
+                                                      "since": int(st["started"])} if st else None})
+            if self.path == "/api/slicing":  # what is being sliced right now (the printer page's progress card)
+                from batsy import slicer
+
+                return self._send(200, slicer.slicing_now() or {})
             if self.path.startswith("/api/slice"):
                 last = hub.last_slice()
                 if self.path.startswith("/api/slice/paths"):
