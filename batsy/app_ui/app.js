@@ -236,23 +236,28 @@ addEventListener('hashchange', route);
 const greet = () => { const h = new Date().getHours(); return h < 5 ? 'Still up' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : h < 22 ? 'Good evening' : 'Good night'; };
 const STATE = {idle: 'Ready', listening: 'Listening…', thinking: 'Thinking…', speaking: 'Speaking…'};
 let homeSig = '';
-function printerCard(p) {
-  if (!p || !p.connected) return `<section class="card" aria-labelledby="h-pr"><header><h2 id="h-pr">3D printer</h2><span class="tag">offline</span></header><p class="empty">Not connected.</p></section>`;
-  const on = p.printing || p.paused, pct = Math.round(p.progress || 0), left = p.remaining_s;
-  const job = (p.job || '').split(' · ')[0], wave = '<path d="M0 30 Q 75 0 150 30 T 300 30 T 450 30 T 600 30 T 750 30 T 900 30 T 1050 30 T 1200 30 V 60 H 0 Z"/>';
-  return `<section class="card pw ${p.paused ? 'paused' : ''}" aria-labelledby="h-pr">
-    <div class="pw-liquid" style="height:${on ? Math.max(4, pct) : 0}%"><svg class="pw-wave back" viewBox="0 0 1200 60" preserveAspectRatio="none">${wave}</svg><svg class="pw-wave front" viewBox="0 0 1200 60" preserveAspectRatio="none">${wave}</svg><div class="pw-body"></div></div>
-    <header><h2 id="h-pr">3D printer</h2><span class="tag ${p.paused ? 'warn' : on ? 'accent' : ''}">${p.paused ? 'Paused' : on ? 'Printing' : 'Idle'}</span></header>
-    ${on ? `<div class="row" style="align-items:flex-end"><span class="big pw-pct" role="img" aria-label="${pct} percent">${pct}%</span><div class="grow">${left ? `<p style="font:700 1.4rem/1.1 var(--display)">${dur(left)} left</p><p class="small" style="opacity:.8">done around ${clock(Date.now() / 1000 + left)}</p>` : ''}</div></div>
-      <p style="margin-top:12px"><b style="font-size:1.1rem">${esc(job)}</b>${p.info && p.info.profile ? ` <span class="small" style="opacity:.8">· ${esc(p.info.profile)}</span>` : ''}</p>` : '<p class="dim">Nothing printing right now.</p>'}
-    <div class="kv" style="margin-top:12px"><div><span>Nozzle</span><b>${Math.round(p.hotend)}°<small> / ${Math.round(p.hotend_target)}°</small></b></div>
-      <div><span>Bed</span><b>${Math.round(p.bed)}°<small> / ${Math.round(p.bed_target)}°</small></b></div></div>
-    ${on ? `<div class="row wrap" style="margin-top:12px"><button class="btn grow" data-pr="${p.paused ? 'resume' : 'pause'}">${ico(p.paused ? 'play' : 'pause')} ${p.paused ? 'Resume' : 'Pause'}</button>
-      <button class="btn danger grow" data-pr="cancel">${ico('stop')} Stop print</button></div>` : ''}</section>`;
+function printerCard(p, shop) {
+  if (!p || !p.connected) return `<section class="card pc" aria-labelledby="h-pr"><h2 id="h-pr" class="lab">PRINTER</h2><p class="empty">Not connected.</p></section>`;
+  const on = p.printing || p.paused, pct = Math.round(p.progress || 0), left = p.remaining_s, sp = shop && shop.printing;
+  const job = (p.job || '').split(' · ')[0].replace(/^\d+\s+/, '');
+  const done = left ? new Date(Date.now() + left * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}) : '';
+  const d = sp && sp.due ? new Date(sp.due + 'T00:00') : null, days = d ? Math.ceil((d - Date.now()) / 864e5) : null;
+  const row = (k, v) => `<div class="r"><span>${k}</span><b>${v}</b></div>`;
+  return `<section class="card pc ${p.paused ? 'paused' : ''}" aria-labelledby="h-pr">
+    <h2 id="h-pr" class="lab">${p.paused ? 'PAUSED' : on ? 'PRINTING' : 'PRINTER IDLE'}</h2>
+    ${on ? `<div class="huge" role="img" aria-label="${pct} percent">${pct}<small>%</small></div>
+      <div class="track" aria-hidden="true"><i style="width:${Math.max(pct, 1)}%"></i></div>
+      <div class="job">${esc(job)}</div>
+      ${sp ? `<div class="for"><b>${esc(sp.customer || '')}</b>${sp.copies > 1 ? `, copy ${sp.copy} of ${sp.copies}` : ''}${d ? ` · <span class="${days <= 2 ? 'hot' : ''}">due ${d.toLocaleDateString([], {day: 'numeric', month: 'short'})}</span>` : ''}</div>` : ''}`
+      : '<p class="dim" style="margin:6px 0 10px">Nothing printing right now.</p>'}
+    <div class="rows">${on && left ? row('Time left', dur(left)) + row('Done at', done) : ''}
+      ${row('Nozzle', `${Math.round(p.hotend)}°<u> / ${Math.round(p.hotend_target)}°</u>`)}${row('Bed', `${Math.round(p.bed)}°<u> / ${Math.round(p.bed_target)}°</u>`)}</div>
+    ${on ? `<div class="row wrap" style="margin-top:14px"><button class="btn grow" data-pr="${p.paused ? 'resume' : 'pause'}">${ico(p.paused ? 'play' : 'pause')} ${p.paused ? 'Resume' : 'Pause'}</button>
+      <button class="btn danger grow" data-pr="cancel">${ico('stop')} Stop</button></div>` : ''}</section>`;
 }
 function musicCard(m) {
   if (!m || !m.title) return '';
-  return `<section class="card" aria-labelledby="h-mu"><header><h2 id="h-mu">Now playing</h2><span class="tag">${m.playing ? 'playing' : 'paused'}</span></header>
+  return `<section class="card" aria-labelledby="h-mu"><h2 id="h-mu" class="lab">NOW PLAYING</h2>
     <div class="row">${m.art ? `<img src="${esc(m.art)}" alt="" width="72" height="72" style="border-radius:12px;flex:none">` : ''}
     <div class="grow"><b>${esc(m.title)}</b><p class="dim">${esc(m.artist || '')}</p>
     ${m.duration_ms ? `<div class="bar" style="margin-top:8px" aria-hidden="true"><i style="width:${Math.min(100, 100 * m.progress_ms / m.duration_ms)}%"></i></div>` : ''}</div></div>
@@ -264,12 +269,12 @@ function needCard(n, plate) {
   const items = [];
   for (const a of n.asks) items.push(`<li style="flex-wrap:wrap"><div class="grow"><b>Batsy asks</b><p>${esc(a.question)}</p></div>${a.free ? '' : askBtns(a)}${a.free ? `<div style="flex-basis:100%">${askBtns(a)}</div>` : ''}</li>`);
   if (plate && plate.asking) items.push(`<li><div class="grow"><b>How should the ${esc(plate.asking.model)} sit?</b><p class="dim">Pick a position to slice it.</p></div><a class="btn small primary" href="#print">Choose</a></li>`);
-  if (n.unheard.length) items.push(`<li><div class="grow"><b>Said while you were away</b>${n.unheard.slice(0, 3).map(u => `<p class="dim">${esc(u.text)}</p>`).join('')}</div><button class="btn small" data-heard>Got it</button></li>`);
+  if (n.unheard.length) items.push(`<li><div class="grow"><b>Said while you were away</b>${n.unheard.slice(0, 1).map(u => `<p class="dim">${esc(u.text)}</p>`).join('')}${n.unheard.length > 1 ? `<p class="faint small">and ${n.unheard.length - 1} more</p>` : ''}</div><button class="btn small" data-heard>Got it</button></li>`);
   for (const c of n.calls) items.push(`<li><div class="grow"><b>Calling ${esc(nice(c.name))} at ${clock(c.t)}</b><p class="dim">${esc(c.purpose)}</p></div><button class="btn small danger" data-cancelcall="${c.t}">Cancel</button></li>`);
   for (const f of n.followups) items.push(`<li><div class="grow"><b>${esc(nice(f.name))} is waiting for an answer</b><p class="dim">${esc(f.question)}</p></div><a class="btn small" href="#chat">Reply</a></li>`);
   if (n.ready.length) items.push(`<li><div class="grow"><b>${n.ready.length} order${n.ready.length > 1 ? 's' : ''} ready to deliver</b><p class="dim">${esc(n.ready.map(r => r.title).join(', '))}</p></div><a class="btn small" href="#company">Open</a></li>`);
   if (n.deadline) items.push(`<li><div class="grow"><b>${esc(n.deadline.name)}</b><p class="dim">${esc(n.deadline.what)} · ${when(n.deadline.when)} · in ${Math.floor(n.deadline.left_s / 86400)} days</p></div></li>`);
-  return items.length ? `<section class="card ${n.asks.length ? 'need' : ''}" aria-labelledby="h-need"><header><h2 id="h-need">Needs you</h2></header><ul class="list">${items.join('')}</ul></section>` : '';
+  return items.length ? `<section class="card ${n.asks.length ? 'need' : ''}" aria-labelledby="h-need"><h2 id="h-need" class="lab">NEEDS YOU</h2><ul class="list">${items.join('')}</ul></section>` : '';
 }
 fetchers.home = async () => {
   const [st, nd, shop, plate, light, me] = await Promise.all([api('/api/status'), api('/api/needs'), api('/api/shop/overview').catch(() => null), api('/api/plate').catch(() => null), api('/api/home').catch(() => null), store.get('name') ? null : fetch('/api/web/me').then(r => r.json()).catch(() => null)]);
@@ -286,23 +291,23 @@ function tiles(light, b) {
     ${t('', 'data-stop', 'stop', 'Stop', 'Batsy')}</div>`;
 }
 function homeHtml({st, nd, shop, plate, light}) {
-  const b = st.batsy || {}, m = shop && shop.month ? shop.month : null;
-  const machines = (st.machines || []).filter(x => x.online).map(x => `<li><b class="grow">${esc(x.name)}</b><span class="dim small">CPU ${Math.round(x.cpu)}% · RAM ${Math.round(x.ram)}%</span><span class="tag ${x.temp >= 85 ? 'bad' : x.temp >= 75 ? 'warn' : ''}">${x.temp != null ? Math.round(x.temp) + '°' : '—'}</span></li>`).join('');
+  const b = st.batsy || {}, m = shop && shop.month ? shop.month : null, p = st.printer || {};
+  const on = p.printing || p.paused;
+  const machines = (st.machines || []).filter(x => x.online).map(x => `<li><b class="grow">${esc(x.name)}</b><span class="dim small">CPU ${Math.round(x.cpu)}% · RAM ${Math.round(x.ram)}%</span></li>`).join('');
   const fil = st.filament && st.filament.loaded;
-  const coming = (b.coming || []).slice(0, 6).map(x => `<li><span class="grow">${esc(x.text)}</span><span class="dim small">${esc(x.when || '')}</span></li>`).join('');
-  return `<div class="stack">
-    <section class="hero" aria-label="Batsy"><h1>${greet()}, ${esc(store.get('name', 'Jonathan'))}.</h1>
-      <p class="state"><span class="dot ${b.state && b.state !== 'idle' ? 'on pulse' : 'on'}"></span> ${STATE[b.state] || 'Ready'}${b.voice_muted ? ' <span class="tag warn">voice muted</span>' : ''}</p>
-      ${tiles(light, b)}</section>
-    <div class="cols">
-      <div class="c c1"><div class="o1">${needCard(nd, plate)}</div>
-        <section class="card o5" aria-labelledby="h-up"><header><h2 id="h-up">Coming up</h2></header>${coming ? `<ul class="list">${coming}</ul>` : '<p class="empty">Nothing on the list.</p>'}</section></div>
-      <div class="c c2"><div class="o2">${printerCard(st.printer)}</div><div class="o3">${musicCard(st.spotify)}</div></div>
-      <div class="c c3"><section class="card o4" aria-labelledby="h-co"><header><h2 id="h-co">Company</h2><a href="#company" class="small">Open</a></header>
-        ${m ? `<div class="kv"><div><span>Profit, 30 days</span><b class="${m.profit < 0 ? 'bad' : 'good'}">${inr(m.profit)}</b></div><div><span>Owed to you</span><b>${inr(m.owed)}</b></div></div>` : '<p class="empty">No numbers yet.</p>'}
-        <p class="dim" style="margin-top:10px">${nd.ready.length ? nd.ready.length + ' ready to deliver' : 'Nothing waiting to be delivered'}</p></section>
-      <section class="card o6" aria-labelledby="h-ma"><header><h2 id="h-ma">Machines</h2></header>${machines ? `<ul class="list">${machines}</ul>` : '<p class="empty">No machines online.</p>'}
-        ${fil ? `<p class="dim small" style="margin-top:10px">Filament: ${esc(fil.colour)} ${esc(fil.material)}, ${Math.round(fil.left_g)} g left</p>` : ''}</section></div>
+  const coming = (b.coming || []).slice(0, 5).map(x => `<li><span class="grow">${esc(x.text)}</span><span class="dim small">${esc(x.when || '')}</span></li>`).join('');
+  const need = needCard(nd, plate);
+  const music = musicCard(st.spotify);
+  return `<div class="stack home2">
+    <header class="hello"><div><p class="lab">${greet().toUpperCase()}</p><h1>${esc(store.get('name', 'Jonathan'))}</h1>
+      <p class="state"><span class="dot ${b.state && b.state !== 'idle' ? 'on pulse' : 'on'}"></span> ${STATE[b.state] || 'Ready'}${b.voice_muted ? ' <span class="tag warn">voice muted</span>' : ''}</p></div>
+      ${tiles(light, b)}</header>
+    ${need}
+    <div class="h2cols">
+      <div class="h2main">${printerCard(p, shop)}${m ? `<a class="card strip" href="#company"><div><span>Profit · 30 d</span><b class="${m.profit < 0 ? 'bad' : 'good'}">${inr(m.profit)}</b></div><div><span>Owed to you</span><b>${inr(m.owed)}</b></div><div><span>Ready</span><b>${nd.ready.length}</b></div></a>` : ''}</div>
+      <div class="h2side">${music}<section class="card" aria-labelledby="h-up"><h2 id="h-up" class="lab">COMING UP</h2>${coming ? `<ul class="list">${coming}</ul>` : '<p class="empty">Nothing on the list.</p>'}</section>
+        <details class="card"><summary><h2 class="lab" style="display:inline">SYSTEM</h2> <span class="dim small">${(st.machines || []).filter(x => x.online).length} online${fil ? ' · ' + esc(fil.colour) + ' ' + Math.round(fil.left_g) + ' g' : ''}</span></summary>
+          ${machines ? `<ul class="list" style="margin-top:10px">${machines}</ul>` : '<p class="empty">No machines online.</p>'}</details></div>
     </div></div>`;
 }
 function bindHome(v) {
@@ -467,6 +472,7 @@ setInterval(() => { if (current === 'chat' && !document.hidden) chatPoll().catch
 // --- go ---------------------------------------------------------------------------------------------------------------------------
 async function boot() {
   applyPrefs();
+  { const n = store.get('wall', 0) % 3 + 1; store.set('wall', n); document.documentElement.style.setProperty('--wall', `url(/app/wall/${n}.jpg)`); }  // a different picture each time it opens
   if (!(await startAuth())) return;
   setLink(true); buildRail(); dockMagnify();
   const tickClock = () => { const c = $('#clock'); if (c) c.textContent = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}); }; tickClock(); setInterval(tickClock, 15000);

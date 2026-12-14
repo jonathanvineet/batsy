@@ -58,6 +58,13 @@ class Watch:
         h = bad("hot", began and ht >= 150 and hot is not None and hot < ht - HOT_DROP)
         if h >= HOT_ALERT:
             out.append(("heater", f"The hotend has been {ht - hot:.0f} degrees under its {ht:.0f} for {h / 60:.1f} minutes: it isn't heating", h >= HOT_PAUSE))
+        # heater switched OFF in the middle of a print (the board restarted, or a drop and a blind resume): the gcode
+        # wants it hot and nothing is heating it. This is the case the check above cannot see, because there is no target.
+        mid = (ss.get("line") or 0) > 5000 and (ss.get("line") or 0) < (ss.get("total") or 0) - 30000
+        o = bad("off", mid and ht == 0 and hot is not None and hot < 100)
+        if o >= HOT_ALERT:
+            out.append(("heater", f"The hotend is OFF ({hot:.0f} degrees, target 0) in the middle of the print, at line {ss.get('line')}. "
+                                  f"It is moving with a cold nozzle and nothing is coming out. It probably restarted or lost its place", False))
         b = bad("bed", began and bt >= 40 and bed is not None and bed < bt - BED_DROP)
         if b >= BED_ALERT:
             out.append(("bed", f"The bed has been {bt - bed:.0f} degrees under its {bt:.0f} for {b / 60:.0f} minutes", False))

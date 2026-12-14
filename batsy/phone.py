@@ -433,7 +433,8 @@ class Hub:
         if not sp.ready():
             return None
         cached = getattr(self, "_sp", (0, None))
-        if time.time() - cached[0] < 4:
+        # every screen asks for this: one real call per 10 s (30 s while nothing plays), and none while Spotify says wait
+        if time.time() - cached[0] < (10 if cached[1] else 30) or time.time() < getattr(sp, "_blocked_until", 0):
             return cached[1]
         try:
             st = sp._req("GET", "/me/player", params={"additional_types": "episode"}) or {}

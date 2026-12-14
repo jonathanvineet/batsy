@@ -20,6 +20,8 @@ dependencies = [
   "rapidfuzz>=3.0",  # fuzzy names: received files, brain notes
   "pywebpush>=2.0",  # push notifications to the phone app
   "markdown>=3.5",  # the brain's notes, rendered in the phone app
+  "google-auth-oauthlib>=1.2",  # Gmail sign-in
+  "google-api-python-client>=2.100",  # reading the mail
 ]
 
 [project.optional-dependencies]

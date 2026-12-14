@@ -62,16 +62,35 @@ def start(job: str, manual: bool = False) -> str:
 
 
 def _scan(path: str, key) -> None:
-    lines, i = [], 0
+    """Where each layer starts, counted the way the sender counts (G-code lines only, no comments or blanks)."""
+    lines, zs, n, pend = [], [], 0, False
     try:
         with open(path, "rb") as f:
-            for i, ln in enumerate(f, 1):
+            for ln in f:
                 if ln.startswith(b";LAYER_CHANGE"):
-                    lines.append(i)
+                    lines.append(n)
+                    pend = True
+                elif pend and ln.startswith(b";Z:"):
+                    try:
+                        zs.append(float(ln[3:].strip()))
+                    except ValueError:
+                        zs.append(0.0)
+                    pend = False
+                if ln.split(b";", 1)[0].strip():
+                    n += 1
     except OSError:
         pass
-    _layers.update(key=key, lines=lines)
+    _layers.update(key=key, lines=lines, zs=zs)
     log.info("timelapse: %d layers in %s", len(lines), Path(path).name)
+
+
+def info() -> dict | None:
+    """For the cockpit: the layer now, how many there are, and the height now / at the top."""
+    n = _layer_now()
+    zs = _layers.get("zs") or []
+    if not n or not zs:
+        return None
+    return {"n": n, "of": len(zs), "z": round(zs[min(n, len(zs)) - 1], 1), "zmax": round(zs[-1], 1)}
 
 
 def _layer_now() -> int | None:
@@ -173,8 +192,12 @@ def tick(app) -> None:
         return
     printing = bool(pr.state.get("printing"))
     st = active()
+    skip = STATE.with_name("timelapse_skip")
     if printing and not st:
-        start(pr.state.get("job") or "print")
+        job = pr.state.get("job") or "print"
+        if skip.exists() and skip.read_text().strip() == job:
+            return  # "no timelapse for this one": Jonathan said so (the file goes with the next print's name)
+        start(job)
     elif st and not st.get("manual"):
         if printing:
             _last["idle"] = 0.0

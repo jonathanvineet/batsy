@@ -690,6 +690,10 @@ def slice_model(model: Path, process: str | None = None, overrides: dict | None 
                 filament_overrides: dict | None = None, others: list[Path] | None = None) -> dict:
     """Same as _slice_model, with the slicing shown in the app (name, phase, how long it has been going)."""
     names = plate_name([model, *(others or [])])
+    sticky = model_settings(model)  # the fixes kept for this model (the later _slice_model below shadows the one that merged them)
+    if sticky:
+        overrides = {**sticky, **(overrides or {})}
+        label = label or "custom"
     last = None
     try:
         last = json.loads((DATA_DIR / "slice_times.json").read_text()).get(names)

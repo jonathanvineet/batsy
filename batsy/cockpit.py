@@ -255,8 +255,7 @@ class Cockpit:
             return False
         t, inhibited = self._inhibit
         if time.time() - t > 10:
-            inhibited = _gdbus_bool(["--dest", "org.gnome.SessionManager", "--object-path", "/org/gnome/SessionManager",
-                                     "--method", "org.gnome.SessionManager.IsInhibited", "8"])  # 8: idle
+            inhibited = _idle_inhibited()
             if _gdbus_bool(["--dest", "org.gnome.ScreenSaver", "--object-path", "/org/gnome/ScreenSaver",
                             "--method", "org.gnome.ScreenSaver.GetActive"]):
                 inhibited = True  # locked
@@ -322,6 +321,7 @@ class Cockpit:
         d["machines"] = [{**m, "cpu": round((m.get("cpu") or 0) / 10), "ram": round((m.get("ram") or 0) / 10)}
                          for m in d.get("machines") or []]
         pr = dict(d.get("printer") or {})
+        pr.pop("cam", None)  # (a new picture every second is not "something changed")
         for k in ("hotend", "bed", "remaining_s"):
             if pr.get(k) is not None:
                 pr[k] = round(pr[k] / (60 if k == "remaining_s" else 5))
@@ -401,6 +401,21 @@ def payload(app) -> dict:
         out["private"] = presence.private()
     except Exception:
         pass
+    try:  # the wall behind the glass: your own pictures (data/wallpapers), turning slowly; the printer's layer and live picture
+        from batsy import presence, timelapse, webui
+        from batsy.config import DATA_DIR
+
+        out["wallpapers"] = [f"{webui.file_url(f)}?v={int(f.stat().st_mtime)}" for f in sorted((DATA_DIR / "wallpapers").glob("*"))
+                             if f.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")]
+        pr = out.get("printer")
+        if pr:
+            pr["layer"] = timelapse.info()
+            if not out.get("private"):
+                fp = presence.frame_path()
+                if fp.exists() and time.time() - fp.stat().st_mtime < 30:
+                    pr["cam"] = f"{webui.file_url(fp)}?v={int(fp.stat().st_mtime)}"
+    except Exception as e:
+        log.debug("wallpapers/cam: %s", e)
     try:
         from batsy import research
 
@@ -443,6 +458,31 @@ def _nice(name: str, kind: str) -> str:
     n = name.lower()
     return {"workstation": "This laptop", "c": "Mac", "jebas-a50": "Android phone", "iphone-11": "iPhone",
             "jonathans-ipad": "iPad"}.get(n) or name
+
+
+def _idle_inhibited() -> bool:
+    """Something is holding the screen awake (a video, a presentation, a call). Spotify's desktop app takes a "Video Wake
+    Lock" just by being open, so it doesn't count: otherwise the cockpit never opened while music was on."""
+    import re
+
+    def gd(obj: str, method: str) -> str:
+        try:
+            return subprocess.run(["gdbus", "call", "--session", "--dest", "org.gnome.SessionManager", "--object-path", obj,
+                                   "--method", method], capture_output=True, text=True, timeout=3).stdout
+        except Exception:
+            return ""
+
+    for path in re.findall(r"'(/org/gnome/SessionManager/Inhibitor\d+)'", gd("/org/gnome/SessionManager",
+                                                                           "org.gnome.SessionManager.GetInhibitors")):
+        m = "org.gnome.SessionManager.Inhibitor."
+        flags = re.search(r"uint32 (\d+)", gd(path, m + "GetFlags"))
+        if not flags or not int(flags.group(1)) & 8:
+            continue  # not an idle inhibitor
+        who = (gd(path, m + "GetAppId") + gd(path, m + "GetReason")).lower()
+        if "spotify" in who or "idle-inhibit" in who:  # (mutter's own entry for a Wayland client: a video player says so itself)
+            continue
+        return True
+    return False
 
 
 def _gdbus_bool(args: list[str]) -> bool:

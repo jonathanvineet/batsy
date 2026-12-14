@@ -10,12 +10,19 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&
 const body = document.body;
 
 // --- clock ---------------------------------------------------------------------------------------------------------
+// the analog clock: ticks drawn once, hands moved every second
+(() => { let t = ''; for (let i = 0; i < 60; i++) { const a = i * 6 * Math.PI / 180, big = i % 5 === 0, r1 = big ? 146 : 154, r2 = 160;
+  t += `<line x1="${170 + r1 * Math.sin(a)}" y1="${170 - r1 * Math.cos(a)}" x2="${170 + r2 * Math.sin(a)}" y2="${170 - r2 * Math.cos(a)}" class="${big ? 'tb' : 'ts'}"/>`; }
+  $('#ticks').innerHTML = t; })();
+const hand = (id, deg) => $(id).setAttribute('transform', `rotate(${deg} 170 170)`);
 function tick() {
-  const d = new Date();
+  const d = new Date(), s = d.getSeconds() + d.getMilliseconds() / 1000, m = d.getMinutes() + s / 60, h = d.getHours() % 12 + m / 60;
+  hand('#ss', s * 6); hand('#mm', m * 6); hand('#hh', h * 30);
   $('#hm').textContent = $('#n-hm').textContent = d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false});
+  $('#cdate').textContent = d.toLocaleDateString([], {weekday: 'short', day: 'numeric'}).toUpperCase().replace('.', '');
   $('#date').textContent = d.toLocaleDateString([], {weekday: 'long', day: 'numeric', month: 'long'});
 }
-tick(); setInterval(tick, 5000);
+tick(); setInterval(tick, 1000);
 
 const ago = s => s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
 const dur = s => s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
@@ -58,145 +65,103 @@ setInterval(() => {  // after a few quiet minutes the screen goes back to calm
   }
 }, 5000);
 
-// --- the cards ------------------------------------------------------------------------------------------------------
+// --- a ruled sheet: three columns (the print | the clock and the camera | the company and the day) -----------------------
 let data = {};
+const inr = n => '₹' + Math.round(n || 0).toLocaleString('en-IN');
+const hhmm = t => new Date(t).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+const row = (k, v, cls = '') => `<div class="r ${cls}"><span>${k}</span><b>${v}</b></div>`;
+const sq = s => `<i class="sq ${s}"></i>`;  // a flat square: filled = holding, outlined = off, red = wrong
+
+function heat(val, tgt, kind) {  // holding its target: plain. Heating: outlined. Should be hot and isn't: red
+  if (!tgt) return 'off';
+  if (kind === 'hot' && tgt < 150) return 'bad';
+  return Math.abs(val - tgt) <= (kind === 'hot' ? 8 : 4) ? 'ok' : 'warm';
+}
+
+function drawLeft(d) {
+  const p = d.printer || {}, run = p.connected && (p.printing || p.paused), warm = p.connected && ((p.hotend_target || 0) > 0 || (p.bed_target || 0) > 0);
+  const nb = $('#n-print'); nb.hidden = !run;  // the night screen's one glowing line
+  if (run) { nb.classList.toggle('paused', !!p.paused); nb.querySelector('i').style.width = `${clamp(p.progress) || 1}%`; nb.querySelector('span').textContent = `${Math.round(p.progress || 0)}%`; }
+  body.classList.toggle('printing', !!run);
+  const sn = heat(p.hotend, p.hotend_target, 'hot'), sb = heat(p.bed, p.bed_target, 'bed');
+  const bad = run && !p.paused && sn === 'bad', alert = $('#alert');
+  alert.hidden = !bad; body.classList.toggle('alarm', bad);
+  if (bad) alert.innerHTML = `<b>NOZZLE COLD</b> It should be printing at ${Math.round(p.hotend_target || 0)}° and nothing is heating it. Go and look at the printer.`;
+  const pct = run ? Math.round(p.progress || 0) : 0, left = p.remaining_s, ly = p.layer;
+  const sp = (d.shop || {}).printing, due = sp && sp.due ? new Date(sp.due + 'T00:00') : null, days = due ? Math.ceil((due - Date.now()) / 864e5) : null;
+  const lo = (d.filament || {}).loaded ? ((d.filament.spools || []).find(x => x.id === d.filament.loaded.id)) : null;
+  const title = (p.job || '').split(' · ')[0].replace(/^\d+\s+/, '');
+  $('#left').innerHTML = `<h2>${run ? (p.paused ? 'PAUSED' : 'PRINTING') : warm ? 'WARMING UP' : 'PRINTER'}</h2>
+    <div class="big ${run ? '' : 'nil'}">${run ? pct : '—'}<small>${run ? '%' : ''}</small></div>
+    <div class="track ${p.paused ? 'paused' : ''}"><i style="width:${run ? Math.max(pct, 0.5) : 0}%"></i></div>
+    <div class="job">${title ? esc(title) : p.connected ? 'Nothing running' : 'Printer not connected'}</div>
+    ${sp ? `<div class="for"><b>${esc(sp.customer || '')}</b>${sp.copies > 1 ? `, copy ${sp.copy} of ${sp.copies}` : ''}${due ? ` · <span class="${days <= 2 ? 'hot' : ''}">due ${due.toLocaleDateString([], {day: 'numeric', month: 'short'})}</span>` : ''}</div>` : ''}
+    <div class="rows">
+    ${run ? row('Time left', left ? dur(Math.round(left)) : '—') + row('Done at', left ? hhmm(Date.now() + left * 1000) : '—') : ''}
+    ${run && ly ? row('Layer', `${ly.n}<u> / ${ly.of}</u>`) + row('Height', `${ly.z}<u> / ${ly.zmax} mm</u>`) : ''}
+    ${row('Nozzle', `${Math.round(p.hotend || 0)}°<u> / ${Math.round(p.hotend_target || 0)}°</u> ${sq(sn)}`, sn === 'bad' ? 'bad' : '')}
+    ${row('Bed', `${Math.round(p.bed || 0)}°<u> / ${Math.round(p.bed_target || 0)}°</u> ${sq(sb)}`)}
+    ${lo ? row('Spool', `${Math.round(lo.left_g)}<u> g · ${esc(lo.colour)}</u>`) : ''}
+    </div>`;
+  const cam = $('#cam'), has = !!p.cam;
+  if (has && cam.dataset.u !== p.cam) { cam.dataset.u = p.cam; cam.src = p.cam; }
+  $('#camf').classList.toggle('none', !has); $('#camt').textContent = has ? 'LIVE' : 'OFF';
+}
+
+function drawRight(d) {
+  const b = d.batsy || {}, s = d.shop || {}, c = s.counts || {}, m = s.month || {}, out = [];
+  out.push(`<h2>COMPANY</h2><div class="big money ${(m.profit || 0) < 0 ? 'neg' : ''}">${inr(m.profit)}</div><div class="sub">profit, last 30 days</div>
+    <div class="rows">${row('Owed to you', inr(m.owed))}${row('In work · ready', `${(c.confirmed || 0) + (c.printing || 0)}<u> · </u>${c.ready || 0}`)}${row('Print queue', s.queue_hours != null ? Math.round(s.queue_hours) + '<u> h</u>' : '—')}</div>`);
+  const coming = (b.coming || (b.today || []).map(t => ({...(typeof t === 'string' ? {text: t} : t), when: 'today'}))).slice(0, 3);
+  out.push(`<h2>COMING UP</h2><div class="rows">${coming.map(t => `<div class="r big2${t.done ? ' done' : ''}"><span>${esc(t.text)}</span><b class="${t.when === 'today' || /^today/.test(t.when || '') ? 'hot' : ''}">${esc(t.when || '')}</b></div>`).join('') || '<div class="r"><span class="dim">Nothing on the list</span></div>'}</div>`);
+  const w = [];
+  for (const t of (d.tracking || []).slice(0, 2)) { const r = t.round || t.next, when = r && r.when ? new Date(r.when.length > 10 ? r.when : r.when + 'T00:00') : null;
+    w.push(`<div class="r big2 two"><span>${esc(t.name)}<small>${r ? esc(r.what) + (when ? ' · ' + when.toLocaleDateString([], {day: 'numeric', month: 'short'}) : '') : t.kind === 'project' ? esc(t.next_step || '') : 'reading its pages for dates'}</small></span><b class="hot">${t.left_s != null ? countdown(t.left_s) : t.kind === 'project' ? t.done + '/' + t.total : ''}</b></div>`); }
+  for (const q of (d.parcels || []).filter(x => !x.delivered).slice(0, 1)) w.push(`<div class="r big2"><span>${esc((q.item || q.shop || '').split(/[|(]/)[0].slice(0, 26))}</span><b>${esc((q.expected || '').replace('est. ', ''))}</b></div>`);
+  if (w.length) out.push(`<h2>WATCHING</h2><div class="rows">${w.join('')}</div>`);
+  const ms = (d.machines || []).slice(0, 3);
+  $('#mach').innerHTML = ms.map(m => `${esc(m.name).toUpperCase()} <b class="${m.online && (m.temp ?? 0) >= 90 ? 'hot' : ''}">${m.online ? Math.round(m.temp ?? 0) + '°' : 'off'}</b>`).join('<i></i>');
+  $('#right').innerHTML = out.join('');
+  const mu = d.music, u = d.claude;
+  $('#music').textContent = mu && mu.title ? `♪ ${mu.title} — ${mu.artist || ''}${mu.playing ? '' : ' (paused)'}` : '';
+  $('#usage').textContent = u ? `CLAUDE  ${Math.round(clamp((u.session || {}).pct))}% of 5 h  ·  ${Math.round(clamp((u.week || {}).pct))}% of week` : '';
+}
+
 function render(d) {
   data = d;
-  // top: what's running right now (agents), as small chips
-  const jobs = (d.jobs || []).slice(0, 2);
-  $('#pins').innerHTML = (d.private ? '<div class="pin">🔒 <b>Private</b> · not watching</div>' : '') + jobs.map(j => `<div class="pin"><i></i><b>${esc(j.label)}</b>${j.step ? ` · ${esc(j.step).slice(0, 40)}` : ''}
-    <span>${dur(j.secs || 0)}</span></div>`).join('');
-  // a question Batsy is waiting on: pinned until it's answered
-  const asks = d.asks || [];
+  const jobs = (d.jobs || []).slice(0, 2);  // what's running right now (agents), as small chips
+  $('#pins').innerHTML = (d.private ? '<div class="pin"><b>PRIVATE</b> not watching</div>' : '') + jobs.map(j => `<div class="pin"><i></i><b>${esc(j.label)}</b>${j.step ? ` ${esc(j.step).slice(0, 40)}` : ''} <span>${dur(j.secs || 0)}</span></div>`).join('');
+  const asks = d.asks || [];  // a question Batsy is waiting on: pinned until it's answered
   $('#ask').hidden = !asks.length;
-  $('#ask').innerHTML = asks.length ? `<b>Waiting for you</b><span>${esc(asks[0].question)}</span>` : '';
-  drawMusic(d.music);
-  drawPrinter(d.printer, d.filament || {spools: []});
-  drawRot(false);
+  $('#ask').innerHTML = asks.length ? `<b>WAITING FOR YOU</b> ${esc(asks[0].question)}` : '';
+  drawLeft(d); drawRight(d); drawWall(d);
 }
 
-function drawMusic(m) {
-  const on = !!(m && m.title && m.playing);
-  $('#c-music').hidden = !on;
-  if (!on) return;
-  $('#c-music .body').innerHTML = `<div class="mu">${m.art ? `<img src="${esc(m.art)}" alt="">` : ''}<div class="t">
-    <div class="line">${esc(m.title)}</div><div class="sub">${esc(m.artist || '')}</div>
-    <div class="sub">▶ ${esc(m.device || 'playing')}</div></div></div>`;
+// the wall behind the glass: your pictures, one every 40 s, cross-fading
+let wpList = [], wpIdx = -1, wpTop = 0;
+function wpNext() {
+  if (!wpList.length) return;
+  wpIdx = (wpIdx + 1) % wpList.length; wpTop ^= 1;
+  const on = $('#wp' + wpTop), off = $('#wp' + (wpTop ^ 1));
+  on.style.backgroundImage = `url("${wpList[wpIdx]}")`; on.classList.add('show'); off.classList.remove('show');
 }
-
-function drawPrinter(p, fil) {
-  const busy = p && p.connected && (p.printing || p.paused || (p.hotend_target || 0) > 0 || (p.bed_target || 0) > 0);
-  const run = p && p.connected && (p.printing || p.paused);  // for the night screen's bar
-  const nb = $('#n-print');  // the night screen: one glowing line for the print
-  nb.hidden = !run;
-  if (run) {
-    nb.classList.toggle('paused', !!p.paused);
-    nb.querySelector('i').style.width = `${Math.max(1, Math.min(100, p.progress || 0))}%`;
-    nb.querySelector('span').textContent = `${Math.round(p.progress || 0)}%`;
-  }
-  $('#c-printer').hidden = !busy;
-  if (!busy) return;
-  const lo = fil.loaded ? (fil.spools || []).find(x => x.id === fil.loaded.id) : null;
-  const printing = p.printing || p.paused, pct = printing ? p.progress || 0 : 0, left = p.remaining_s;
-  const what = printing ? esc((p.job || '').split(' · ')[0]) : 'Heating';
-  const when = p.paused ? 'Paused' : printing && left ? `${dur(Math.round(left))} left</div><div class="sub">done at ${new Date(Date.now() + left * 1000)
-    .toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}` : printing ? 'Printing' : `${Math.round(p.hotend || 0)}° · bed ${Math.round(p.bed || 0)}°`;
-  $('#c-printer .body').innerHTML = `<div class="pr"><svg viewBox="0 0 64 64">${arc(28, pct, 'stroke:var(--signal)', 5)}${lo
-      ? arc(20, lo.pct, `stroke:${vis(lo.hex)}`, 5) : ''}<text x="32" y="37">${printing ? Math.round(pct) + '%' : Math.round(p.hotend || 0) + '°'}</text></svg>
-    <div class="pi"><div class="line">${what}</div><div class="sub">${when}</div>
-    ${lo ? `<div class="sub${lo.left_g <= fil.low_g ? ' low' : ''}"><span class="sw" style="background:${vis(lo.hex)}"></span>${esc(lo.colour)} · ${Math.round(lo.left_g)} g</div>` : ''}</div></div>`;
+function drawWall(d) {
+  const l = d.wallpapers || [];
+  if (l.join() !== wpList.join()) { wpList = l; wpIdx = -1; wpNext(); }
 }
-
-// everything else takes turns in one card: only the ones with something to say
-function pool(d) {
-  const out = [], b = d.batsy || {};
-  const coming = b.coming || (b.today || []).map(t => ({...(typeof t === 'string' ? {text: t} : t), when: 'today'}));
-  if (coming.length || b.next_reminder) {
-    const rem = b.next_reminder;
-    out.push({key: 'coming', title: 'Coming up', html: `<div class="items">${coming.slice(0, 3).map(t => `<div class="item${t.done ? ' done' : ''}">
-      <span>${esc(t.text)}</span><time>${esc(t.when || '')}</time></div>`).join('')}${rem && coming.length < 3 ? `<div class="item"><span>⏰ ${esc(rem.what)}</span>
-      <time>${new Date(rem.at * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}</time></div>` : ''}</div>`});
-  }
-  for (const t of d.tracking || []) {
-    if (t.kind === 'project') {
-      const pct = t.total ? Math.round(100 * t.done / t.total) : 0;
-      out.push({key: 'trk-' + t.name, title: 'Project', html: `<div class="trk"><div class="cd">${t.done}/${t.total}<small>steps</small></div>
-        <div style="min-width:0;flex:1"><div class="big">${esc(t.name)}</div><div class="sub">Next · ${esc(t.next_step || 'all done')}</div>
-        <div class="bar"><i style="width:${pct}%"></i></div></div></div>`});
-    } else if (t.round || t.end) {
-      const r = t.round || t.end;
-      out.push({key: 'trk-' + t.name, title: 'Tracking', html: `<div class="trk">${t.left_s != null ? `<div class="cd">${countdown(t.left_s)}<small>left</small></div>` : ''}
-        <div style="min-width:0"><div class="big">${esc(t.name)}</div><div class="sub">${esc(r.what)} · ${dayOf(r.when)}</div>
-        ${t.end && t.round && t.end.when !== t.round.when ? `<div class="sub">Ends · ${dayOf(t.end.when)}</div>` : ''}</div></div>`});
-    }
-  }
-  const parcels = (d.parcels || []).filter(p => !p.delivered);
-  if (parcels.length) out.push({key: 'orders', title: 'On the way', html: `<div class="items">${parcels.slice(0, 2).map(p => {
-    const what = p.item ? p.item.split(/[|(]/)[0].slice(0, 40) : `${p.shop} #${p.order}`;
-    return `<div><div class="item"><span>${esc(what)}</span><em>${esc((p.expected || '').replace('est. ', ''))}</em></div>
-      <div class="steps">${Array.from({length: (p.steps || 6) + 1}, (_, i) => `<i class="${i <= (p.step || 0) ? 'on' : ''}"></i>`).join('')}</div></div>`;
-  }).join('')}</div>`});
-  const r = d.research || {};
-  if (r.active) out.push({key: 'research', title: 'Research', html: `<div class="big">${esc(r.active.name)}</div>
-    <div class="sub">${r.active.notes} notes · ${r.active.sources} sources</div>`});
-  const s = d.shop;
-  if (s && ((s.counts || {}).confirmed || (s.counts || {}).printing || (s.counts || {}).ready || (s.next || []).length)) {
-    const c = s.counts || {};
-    out.push({key: 'shop', title: 'Company', html: `<div class="items">
-      <div class="item"><span>In work</span><em>${(c.confirmed || 0) + (c.printing || 0)}</em></div>
-      <div class="item"><span>Ready to deliver</span><em>${c.ready || 0}</em></div>
-      ${(s.next || [])[0] ? `<div class="item"><span>Next · ${esc(s.next[0].part)}</span><em>×${s.next[0].left}</em></div>` : ''}</div>`});
-  }
-  const done = (d.done || []).slice(0, 3);
-  if (done.length) out.push({key: 'done', title: 'Just finished', html: `<div class="items">${done.map(x => `<div class="item">
-    <span><b class="${x.ok === false ? 'fail' : 'ok'}">${x.ok === false ? '✕' : '✓'}</b> ${esc(x.label)}</span><time>${ago(x.ago || 0)}</time></div>`).join('')}</div>`});
-  const files = (d.files || []).slice(0, 3);
-  if (files.length) out.push({key: 'files', title: 'Recent files', html: `<div class="items">${files.map(f => `<div class="item">
-    <span>${esc(f.name)}</span><time>${esc(f.who)}</time></div>`).join('')}</div>`});
-  const ms = d.machines || [];
-  if (ms.length) out.push({key: 'machines', title: 'Machines', html: `<div class="machines">${ms.slice(0, 3).map(m => {
-    if (!m.online) return `<div class="mc off"><div><div class="line">${esc(m.name)}</div><div class="sub">off</div></div></div>`;
-    const temp = m.temp ?? 0, ram = m.ram ?? (m.ram_used_gb && m.ram_total_gb ? m.ram_used_gb / m.ram_total_gb * 100 : 0);
-    const ring = (rr, pct, cls) => { const c = 2 * Math.PI * rr;
-      return `<circle class="bg" cx="32" cy="32" r="${rr}"/><circle class="${cls}" cx="32" cy="32" r="${rr}" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - clamp(pct) / 100)}"/>`; };
-    return `<div class="mc${temp >= 90 ? ' hot' : ''}"><svg viewBox="0 0 64 64">${ring(28, m.cpu, 'cpu')}${ring(21, temp, 'tmp')}${ring(14, ram, 'ram')}
-      <text x="32" y="36">${Math.round(temp)}°</text></svg><div><div class="line">${esc(m.name)}</div><div class="sub">CPU ${Math.round(m.cpu || 0)}%</div></div></div>`;
-  }).join('')}</div>`});
-  const c = d.claude;
-  if (c) out.push({key: 'claude', title: 'Claude usage', html: `<div class="rings">${[['session', '5 hours'], ['week', 'This week']].map(([k, label]) => {
-    const p = clamp((c[k] || {}).pct), cc = 2 * Math.PI * 26;
-    return `<div class="rg"><svg viewBox="0 0 64 64"><circle class="bg" cx="32" cy="32" r="26"/><circle class="fg" cx="32" cy="32" r="26"
-      stroke-dasharray="${cc}" stroke-dashoffset="${cc * (1 - p / 100)}" ${p >= 90 ? 'style="stroke:var(--bad)"' : ''}/></svg>
-      <div><div class="big">${Math.round(p)}%</div><div class="sub">${label}</div></div></div>`;
-  }).join('')}</div>`});
-  return out;
-}
-
-const rot = {i: 0, key: null, at: 0};
-const EVERY = 9000;  // ms per card
-function drawRot(advance) {
-  const cards = pool(data), el = $('#c-rot');
-  if (!cards.length) { el.hidden = true; return; }
-  el.hidden = false;
-  let i = cards.findIndex(c => c.key === rot.key);
-  if (i < 0) i = rot.i % cards.length;
-  if (advance) i = (i + 1) % cards.length;
-  const c = cards[i], changed = c.key !== rot.key;
-  rot.i = i; rot.key = c.key;
-  const paint = () => {
-    el.querySelector('h3').textContent = c.title;
-    el.querySelector('.body').innerHTML = c.html;
-    el.querySelector('.dots').innerHTML = cards.length > 1 ? cards.map((_, k) => `<i class="${k === i ? 'on' : ''}"></i>`).join('') : '';
-  };
-  if (changed && advance) { el.classList.add('fade'); setTimeout(() => { paint(); el.classList.remove('fade'); }, 450); }
-  else paint();  // (fresh data for the card already showing: no fade, no restart of its time)
-}
-setInterval(() => { if (body.classList.contains('on')) drawRot(true); }, EVERY);
+setInterval(wpNext, 40000);
 
 // --- Batsy live: the wave -------------------------------------------------------------------------------------------
 const live = {state: 'idle', level: 0, target: 0, env: null, envT0: 0, envDt: 0.04, t0: performance.now()};
 const canvas = $('#wave'), ctx = canvas.getContext('2d');
-function size() { const r = canvas.getBoundingClientRect(); canvas.width = r.width * devicePixelRatio; canvas.height = r.height * devicePixelRatio; }
+function size() { canvas.width = canvas.offsetWidth * devicePixelRatio; canvas.height = canvas.offsetHeight * devicePixelRatio; fit(); }
+let fitK = 0;
+function fit() {  // the frame is 1366x768, scaled to the window: (the window may be hidden or still sizing when this runs, so it also re-checks every second)
+  const w = innerWidth || document.documentElement.clientWidth || 1366, h = innerHeight || document.documentElement.clientHeight || 768;
+  const k = Math.max(0.3, Math.min(w / 1366, h / 768));
+  if (Math.abs(k - fitK) > 0.001) { fitK = k; $('#orbit').style.transform = `translate(-50%, -50%) scale(${k})`; }
+}
+setInterval(fit, 1000); fit();
 addEventListener('resize', size); size();
 
 function setState(s) {
@@ -223,29 +188,21 @@ function draw(now) {
   if (!Number.isFinite(live.level)) live.level = 0.06;  // one bad value must never freeze the wave
   ctx.clearRect(0, 0, W, H);
   const colour = live.state === 'listen' ? [56, 225, 255] : live.state === 'idle' ? [141, 149, 165] : [255, 194, 14];
-  const mid = H * 0.5, amp = H * 0.4 * Math.max(0.04, live.level);
-  for (let k = 0; k < 4; k++) {  // a few layered waves: the front one bright, the ones behind softer
-    const freq = 1.3 + k * 0.55, speed = (live.state === 'think' ? 0.9 : 1.6) + k * 0.4, phase = k * 1.7;
-    ctx.beginPath();
-    for (let x = 0; x <= W; x += 7 * devicePixelRatio) {
-      const u = x / W, taper = Math.sin(Math.PI * u) ** 1.6;  // calm at the edges, alive in the middle
-      const y = mid + amp * taper * (Math.sin(u * Math.PI * 2 * freq + t * speed + phase) * 0.75
-        + Math.sin(u * Math.PI * 2 * freq * 2.3 - t * speed * 1.3) * 0.25) * (1 - k * 0.18);
-      x ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-    }
-    if (!k) {  // the glow: one wide, faint stroke under the bright one (a blur filter costs far more)
-      ctx.strokeStyle = `rgba(${colour}, .16)`; ctx.lineWidth = 12 * devicePixelRatio; ctx.stroke();
-    }
-    ctx.strokeStyle = `rgba(${colour}, ${k ? 0.32 - k * 0.06 : 0.95})`;
-    ctx.lineWidth = (k ? 1.5 : 3) * devicePixelRatio;
-    ctx.stroke();
+  if (live.state === 'idle') return;
+  const cx = W / 2, cy = H / 2, r0 = W * 0.426, amp = W * 0.05 * Math.max(0.03, live.level);
+  ctx.beginPath();
+  for (let i = 0; i <= 240; i++) {
+    const a = i / 240 * Math.PI * 2, r = r0 + amp * (Math.sin(a * 7 + t * 2.4) * 0.6 + Math.sin(a * 11 - t * 3.1) * 0.4);
+    const x = cx + r * Math.cos(a), y = cy + r * Math.sin(a);
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
   }
+  ctx.closePath(); ctx.strokeStyle = live.state === 'speak' ? '#ff5a2a' : '#ece8df'; ctx.lineWidth = 2 * devicePixelRatio; ctx.stroke();
 }
 requestAnimationFrame(draw);
 
 // --- commands from Batsy ------------------------------------------------------------------------------------------
 const handlers = {
-  appear() { body.classList.add('on'); size(); drawRot(false); },
+  appear() { body.classList.add('on'); size(); },
   away() { body.classList.remove('on'); },
   night(m) { body.classList.toggle('night', !!m.on); },
   data(m) { render(m); },

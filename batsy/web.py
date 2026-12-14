@@ -26,8 +26,8 @@ from pathlib import Path
 from batsy.config import DATA_DIR, SOURCE_DIR
 
 log = logging.getLogger("batsy.web")
-UI = SOURCE_DIR / "app_ui"        # one app for the phone and the website (9 Dec 2026): friends are sent to the old one
-OLD_UI = SOURCE_DIR / "web_ui"    # at /web-old/
+UI = SOURCE_DIR / "web_ui"        # the website: the original design again (14 Dec 2026: he liked it better)
+OLD_UI = SOURCE_DIR / "app_ui"    # the app's newer design, at /web-old/
 DB = DATA_DIR / "web.db"
 TAILNET = [ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48")]
 _lock = threading.Lock()

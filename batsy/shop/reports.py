@@ -114,7 +114,9 @@ def cockpit() -> dict:
     printing = next((j for j in q if j["status"] == "printing"), None)
     return {"today": today_line(), "counts": counts,
             "printing": printing and {"part": printing["part"], "code": printing["order_code"],
-                                      "customer": printing["customer"], "progress": (run or {}).get("progress")},
+                                      "customer": printing["customer"], "due": printing.get("due"),
+                                      "copy": printing["done_copies"] + 1, "copies": printing["copies"],
+                                      "progress": (run or {}).get("progress")},
             "next": [{"part": j["part"], "code": j["order_code"], "customer": j["customer"], "status": j["status"],
                       "left": j["copies"] - j["done_copies"], "hours": j["left_hours"], "due": j.get("due")}
                      for j in q if j["status"] != "printing"][:4],

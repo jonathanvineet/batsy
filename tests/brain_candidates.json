@@ -1,0 +1,16 @@
+[
+ {
+  "id": "auto-1797257367",
+  "say": "stop tracking Cvineetjonathan@gmail.com",
+  "why": "tool tracker failed: I'm not tracking anything called Cvineetjonathan@gmail.com.",
+  "when": "2026-12-14 19:39",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797274534",
+  "say": "check on Centrale Nantes, Master 1 Control & Robotics",
+  "why": "tool tracker failed: Not done: nothing he said asks for tracker. Don't guess what he wants: answer or",
+  "when": "2026-12-15 00:25",
+  "expect": {}
+ }
+]

@@ -20,6 +20,7 @@ import datetime as dt
 import logging
 import os
 import queue
+import shutil
 import re
 import subprocess
 import threading
@@ -304,8 +305,10 @@ def open_note(p: Path | None = None) -> bool:
 # --- Git: history and the sync to the phone ------------------------------------------------------------------------
 # Use the GitHub login saved in the keyring, but never change it: a failed pull/push (the repo doesn't exist yet)
 # makes git's normal helper DELETE the saved token, so every git push on the laptop asked for it again.
-READ_ONLY_LOGIN = ["-c", "credential.helper=", "-c", "credential.helper=!f() { test \"$1\" = get && "
-                   "exec /usr/libexec/git-core/git-credential-libsecret get; }; f"]
+_LIBSECRET = "/usr/libexec/git-core/git-credential-libsecret"
+_GH = shutil.which("gh") or "/usr/bin/gh"  # (this laptop has no libsecret helper: the GitHub login lives in gh)
+_HELPER = _LIBSECRET if os.path.exists(_LIBSECRET) else f"{_GH} auth git-credential"
+READ_ONLY_LOGIN = ["-c", "credential.helper=", "-c", f"credential.helper=!f() {{ test \"$1\" = get && exec {_HELPER} get; }}; f"]
 REMOTE = {"pull", "push", "fetch", "ls-remote"}
 
 

@@ -180,6 +180,8 @@ class Spotify:
     def _req(self, method: str, path: str, params: dict | None = None, body: dict | None = None):
         url = API + path + ("?" + urllib.parse.urlencode(params) if params else "")
         data = json.dumps(body).encode() if body is not None else (b"" if method in ("PUT", "POST") else None)
+        if time.time() < getattr(self, "_blocked_until", 0):  # Spotify told us to wait: don't ask again, that only extends it
+            raise SpotifyError(f"Spotify is rate limiting me. It lets me back in about {int((self._blocked_until - time.time()) / 60) + 1} min.")
         headers = {"Authorization": f"Bearer {self._token()}", "Content-Type": "application/json"}
         try:
             raw = _send(method, url, data, headers)
@@ -202,7 +204,13 @@ class Spotify:
             if e.code == 403 and "volume" in path:
                 raise SpotifyError("That device doesn't allow remote volume control. iPads usually don't.")
             if e.code == 429:
-                raise SpotifyError("Spotify is rate limiting me. Try again in a moment.")
+                try:
+                    wait = int(e.headers.get("Retry-After") or 60)
+                except ValueError:
+                    wait = 60
+                self._blocked_until = time.time() + wait
+                log.warning("spotify: rate limited, waiting %d s (%s)", wait, reason or msg)
+                raise SpotifyError(f"Spotify is rate limiting me. It lets me back in about {wait // 60 + 1} min.")
             raise SpotifyError(f"Spotify said: {msg or e.code}")
         except urllib.error.URLError:
             raise SpotifyError("I can't reach Spotify. Check the internet connection.")
@@ -386,7 +394,7 @@ class Spotify:
             idx = json.loads(INDEX_FILE.read_text())
         except (OSError, ValueError):
             idx = {}
-        if time.time() - idx.get("t", 0) > 86400 and not self._indexing:  # refresh daily, in the background
+        if time.time() - idx.get("t", 0) > 86400 and not self._indexing and time.time() > getattr(self, "_index_after", 0):  # refresh daily, in the background
             import threading
 
             self._indexing = True
@@ -440,8 +448,9 @@ class Spotify:
                    "artists": sorted(artists.values(), key=lambda a: -a[2])}
             INDEX_FILE.write_text(json.dumps(idx))
             self.build_catalog()
-        except Exception:
-            pass
+        except Exception as e:
+            self._index_after = time.time() + 3600  # it failed: not again for an hour (it used to retry on every call)
+            log.warning("spotify: library index failed, retrying in an hour: %s", e)
         finally:
             self._indexing = False
 

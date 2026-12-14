@@ -9,7 +9,9 @@
 <body>
 <!-- Calm on purpose: the clock, the conversation, music and the printer only while they're happening, and one card
      that rotates through everything else (only the ones with something to say). -->
-<main id="cockpit">
+<time id="hm" hidden></time>
+<div id="wall"><div class="wp" id="wp0"></div><div class="wp" id="wp1"></div></div>
+<div id="orbit">
   <header class="top">
     <div class="brand"><svg class="mark" viewBox="0 0 600 271" aria-hidden="true"><g transform="translate(0.000000,271.000000) scale(0.100000,-0.100000)"
 fill="currentColor" stroke="none">
@@ -28,13 +30,48 @@ fill="currentColor" stroke="none">
 -18 -73 -15 -254 12 -381 59 -710 188 -858 338 -71 73 -102 144 -102 236 1
 104 39 177 146 281 44 42 79 81 79 87 0 13 -20 19 -45 15z"/>
 </g>
-</svg><div><b>BATSY</b><span id="state">Idle</span></div></div>
+</svg><b>BATSY</b><span id="state">Idle</span></div>
     <div class="pins" id="pins"></div>
-    <div class="clock"><time id="hm">--:--</time><span id="date"></span></div>
+    <div class="topr"><span id="date"></span></div>
   </header>
+  <section class="ask" id="ask" hidden></section>
+  <div id="alert" hidden></div>
 
-  <!-- what the overlay used to show: a picture, a card, the live camera, the 3D model (cockpit mode) -->
-  <section class="mediaview" id="mediaview" hidden>
+  <section class="col L" id="left"></section>
+
+  <section class="mid">
+    <div class="clockwrap">
+      <canvas id="wave" width="760" height="760"></canvas>
+      <div id="clock" aria-label="Clock"><svg viewBox="0 0 340 340"><circle cx="170" cy="170" r="166" class="face"/><g id="ticks"></g>
+        <g class="mk" transform="translate(139 74) scale(.1)"><g transform="translate(0.000000,271.000000) scale(0.100000,-0.100000)"
+fill="currentColor" stroke="none">
+<path d="M1575 2703 c-51 -10 -261 -79 -357 -118 -453 -186 -841 -497 -1039
+-837 -94 -161 -161 -364 -163 -497 -1 -95 8 -102 96 -78 164 46 261 60 423 61
+222 1 368 -32 542 -123 150 -78 253 -183 339 -345 27 -52 52 -86 64 -89 11 -3
+44 1 73 9 203 53 459 57 622 10 288 -85 506 -263 745 -608 29 -43 62 -80 72
+-84 26 -8 49 14 119 117 221 323 449 501 743 582 71 19 104 22 266 21 161 -1
+198 -5 290 -27 72 -17 111 -22 123 -16 9 6 29 33 43 62 73 143 158 242 279
+322 261 174 601 217 978 123 96 -23 133 -29 146 -21 38 25 -1 259 -73 424 -75
+175 -166 307 -316 463 -272 281 -650 503 -1059 621 -169 48 -177 39 -63 -75
+179 -177 195 -351 46 -510 -153 -164 -517 -300 -948 -355 -144 -18 -173 -15
+-181 18 -2 12 -23 150 -45 306 -23 157 -43 288 -46 293 -3 4 -14 8 -24 8 -15
+0 -31 -32 -81 -159 l-62 -158 -123 -1 -123 0 -51 130 c-28 72 -58 144 -66 160
+-15 29 -38 37 -50 16 -4 -7 -27 -144 -50 -305 -24 -170 -47 -300 -55 -309 -15
+-18 -73 -15 -254 12 -381 59 -710 188 -858 338 -71 73 -102 144 -102 236 1
+104 39 177 146 281 44 42 79 81 79 87 0 13 -20 19 -45 15z"/>
+</g>
+</g>
+        <text id="cdate" x="170" y="262" text-anchor="middle"></text>
+        <g id="hh"><line x1="170" y1="186" x2="170" y2="104"/></g><g id="mm"><line x1="170" y1="190" x2="170" y2="50"/></g>
+        <g id="ss"><line x1="170" y1="204" x2="170" y2="28"/><circle cx="170" cy="48" r="5"/></g><circle cx="170" cy="170" r="5" class="cap"/></svg></div>
+    </div>
+    <figure id="camf"><img id="cam" alt=""><figcaption><span>CAMERA</span><em id="camt"></em></figcaption></figure>
+    <section class="stage idle" id="live"><div class="convo" id="convo"></div><p class="hint" id="hint">Say “Batsy”</p><p class="status" id="status"></p></section>
+  </section>
+
+  <section class="col R" id="right"></section>
+  <footer class="foot"><span id="usage"></span><span id="mach"></span><span id="music"></span></footer>
+<section class="mediaview" id="mediaview" hidden>
     <button class="mv-close" id="mv-close" title="Close">✕</button>
     <figure id="mv-pic" hidden><img alt=""><figcaption></figcaption></figure>
     <article id="mv-card" hidden><h2></h2><div class="body"></div></article>
@@ -45,22 +82,7 @@ fill="currentColor" stroke="none">
       <p class="hint">Try “rotate it 90 degrees”, “top view”, “cut it in half”, “explode it” or “measure”</p>
     </div>
   </section>
-
-  <section class="stage idle" id="live">
-    <canvas id="wave"></canvas>
-    <div class="convo" id="convo"></div>
-    <p class="hint" id="hint">Say “Batsy” any time</p>
-    <p class="status" id="status"></p>
-  </section>
-
-  <section class="ask" id="ask" hidden></section>
-
-  <footer class="cards">
-    <article class="card" id="c-music" hidden><h3>Music</h3><div class="body"></div></article>
-    <article class="card" id="c-printer" hidden><h3>3D printer</h3><div class="body"></div></article>
-    <article class="card rot" id="c-rot"><header><h3></h3><div class="dots"></div></header><div class="body"></div></article>
-  </footer>
-</main>
+</div>
 <!-- night mode (good night): only the time, big, and the printer if it's running -->
 <section class="nightview" id="nightview"><time id="n-hm">--:--</time>
   <div class="nbar" id="n-print" hidden><i></i><span></span></div></section>

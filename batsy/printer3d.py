@@ -477,7 +477,8 @@ class Printer:
                  printing=st.get("state") in ("printing", "paused", "starting"), uploading=None,
                  hotend=st.get("hotend"), hotend_target=st.get("hotend_target") or 0, bed=st.get("bed"),
                  bed_target=st.get("bed_target") or 0)
-        if not getattr(self, "time_table", None) and st.get("gcode"):
+        if st.get("gcode") and (not getattr(self, "time_table", None) or getattr(self, "_times_for", None) != st["gcode"]):
+            self._times_for = st["gcode"]  # (a different file, e.g. a print resumed from a layer, has its own times)
             self._load_times(st["gcode"])
         self._to_dock()
 

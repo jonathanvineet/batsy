@@ -74,6 +74,9 @@ def _keywords(name: str) -> list[str]:
     return [w for w in dict.fromkeys(words) if w not in STOP]
 
 
+INBOXES = {"mail.google.com", "gmail.com", "accounts.google.com", "accounts.spotify.com", "outlook.live.com", "outlook.office.com"}
+
+
 def brand(url: str) -> str:
     """The name in a site's address: build.qorechain.io -> qorechain; deckthepixels.devpost.com -> deckthepixels."""
     host = re.sub(r"^www\.", "", re.sub(r"^https?://", "", url or "").split("/")[0].split(":")[0].lower())
@@ -191,6 +194,43 @@ def _tidy_wiring(md: str) -> str:
     return md.strip()
 
 
+LINK_JUNK = re.compile(r"unsubscribe|track|click|utm_|mailto|accounts\.google|google\.com|//c\.gle/|//t\.co/|bit\.ly|lnkd\.in|"
+                       r"list-manage|sendgrid|mailchimp|instagram\.com|facebook\.com|linkedin\.com|twitter\.com|youtube\.com")
+
+
+def _from_email(app, page: dict) -> str | None:
+    """"Keep track of this" on an open email: the email is only the pointer. Read what it is about, take the links in
+    it (the programme's own pages), and track THAT, so its deadlines come from the pages the email points to."""
+    from batsy import browser
+
+    text = re.sub(r"\s+", " ", page.get("text") or "")[:6000]
+    links = []
+    for u in re.findall(r"https?://[^\s\"'<>\]\)]+", page.get("text") or ""):
+        u = u.rstrip(".,;")
+        if len(u) < 200 and u not in links and not LINK_JUNK.search(u):
+            links.append(u)
+    if re.search(r"(?i)\bmaster|\bmsc\b", text):  # a master's application: the master's pages first, not the bachelor's
+        links.sort(key=lambda u: not re.search(r"(?i)master|msc", u))
+    title = re.sub(r"\s+-\s+[^-]*@[^-]*-\s+Gmail$|\s+-\s+Gmail$", "", page.get("title") or "").strip()
+    name = ""
+    try:
+        j = json.loads(browser._now(
+            "This is an email Jonathan opened and asked Batsy to keep track of. What is the real thing behind it that has "
+            "dates to follow (an application, a course, a delivery, an event)? Reply ONLY JSON: "
+            '{"name": "short name, e.g. Centrale Nantes MSc application", "what": "one line"}.\n\n'
+            f"SUBJECT: {title}\n\n{text[:3500]}", 200, json_mode=True))
+        name = str(j.get("name") or "").strip()
+    except Exception as e:
+        log.debug("email name: %s", e)
+    name = name or re.sub(r"(?i)\s*[-–]\s*(complete|confirmation|confirmed|received)\s*$", "", title)
+    if not name or "@" in name:
+        return None
+    first = links[0] if links else ""
+    out = start(app, name, page={"url": first or f"mail://{re.sub(r'[^a-z0-9]+', '-', name.lower())}", "title": name,
+                                 "text": text, "links": links[1:5]})
+    return out + (f" I'll read {len(links)} link{'s' if len(links) != 1 else ''} from the email for the dates." if links else "")
+
+
 def start(app, name: str, page: dict | None = None) -> str:
     if page:  # from the browser extension: the page itself (its text helps find the dates without Claude)
         name = _page_name(page.get("title") or "", page.get("url") or "") or name
@@ -203,6 +243,14 @@ def start(app, name: str, page: dict | None = None) -> str:
             return "Which one? I can't see a page open in the browser. Say its name."
     if page:
         name = _page_name(page.get("title") or "", page.get("url") or "")
+    host = re.sub(r"^www\.", "", re.sub(r"^https?://", "", (page or {}).get("url") or "").split("/")[0].lower())
+    if page and host in INBOXES and len(page.get("text") or "") > 300 and "mail.google" in host:
+        said = _from_email(app, page)  # an open email: follow its links and track what it's really about
+        if said:
+            return said
+    if "@" in name or host in INBOXES:  # an inbox or a login page is not an event: say so instead of tracking junk
+        return ("That page is your inbox, not an event, so I haven't started tracking anything. Say the name of what "
+                "to track, like: keep track of the Stellar hackathon. Or open the event's own page and say it there.")
     name = re.sub(r"(?i)\bcentral(?:e)? (?:lands?|nants?|nance|nontes|nonts|nance)\b", "Centrale Nantes", name)  # (heard)
     name = re.sub(r"(?i)^(?:on|over|about|for) (?:the )?", "", name.strip(" .,"))
     name = " ".join(HEARD.get(w, w) for w in name.strip(" .,").split())
@@ -229,7 +277,7 @@ def start(app, name: str, page: dict | None = None) -> str:
         if same:
             return f"I'm already keeping track of {same['name']}."
         t = {"id": int(time.time()), "name": name[:1].upper() + name[1:], "keywords": kw, "started": time.time(),
-             "timeline": [], "repo": None, "summary": "", "sources": [page["url"]] if page else [], "updated": 0,
+             "timeline": [], "repo": None, "summary": "", "sources": [u for u in [page["url"], *page.get("links", [])] if not u.startswith("mail://")] if page else [], "updated": 0,
              "page": re.sub(r"\s+", " ", (page or {}).get("text") or "")[:6000], "brand": b}
         items.append(t)
         _save(items)
