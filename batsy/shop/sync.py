@@ -126,6 +126,10 @@ def retry_pending() -> None:
     for oid in _pending():
         if not enabled():
             return
+        from batsy.shop import jobs
+        if not jobs.order(oid):  # merged or deleted since: nothing left to send
+            _pending(drop=oid)
+            continue
         push(oid)
 
 

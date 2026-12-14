@@ -81,6 +81,20 @@ function sliceCard(cur, p = {}) {
     <img class="slice-img" alt="Preview of the sliced model" data-img="/api/slice/preview?t=${cur.t}"><p><b>${esc(cur.title)}</b></p>
     <div class="row wrap" style="margin-top:12px">${printBtn(cur, p)}<button class="btn grow" data-slice3d>3D toolpaths</button><button class="btn grow" data-start="again">Position</button></div></section>`;
 }
+const COLOURS = ['white', 'black', 'grey', 'red', 'blue', 'green', 'yellow', 'orange', 'purple', 'pink', 'brown', 'gold', 'silver', 'beige', 'skin', 'wood', 'transparent'];
+function filamentCard(f) {   // the spools in stock: what's loaded, how much is left, and adding one
+  f = f || {}; const sp = f.spools || [], low = f.low_g || 150;
+  const rows = sp.map(x => `<li><button class="recent" data-spool="${x.id}"><span class="dotc" style="background:${esc(x.hex || '#999')}"></span><span class="grow"><b>${esc(x.colour)} ${esc(x.material)}</b>${x.loaded ? ' <span class="tag good">in the printer</span>' : ''}
+      <div class="bar"><i style="width:${Math.max(2, x.pct)}%;${x.left_g <= low ? 'background:var(--bad,#d44)' : ''}"></i></div></span><span class="dim small">${Math.round(x.left_g)} / ${x.total_g} g</span></button></li>`).join('');
+  const tot = Object.entries(f.totals || {}).map(([k, g]) => `${esc(k)} ${g} g`).join(' · ');
+  return `<section class="card" aria-labelledby="h-fl"><header><h2 id="h-fl">Filament</h2><span class="dim small">${esc(tot)}</span></header>
+    ${sp.length ? `<ul class="list">${rows}</ul><p class="dim small" style="margin-top:8px">Tap a spool to say it's the one in the printer. Each print takes its grams off that spool.</p>` : '<p class="empty">No spools yet. Add the one in the printer, and Batsy counts every print off it.</p>'}
+    <details style="margin-top:10px"><summary><b>+ Add a spool</b></summary><div class="row wrap" style="margin-top:10px">
+      <input id="fa-c" list="fa-cl" placeholder="Colour" style="flex:1 1 40%"><datalist id="fa-cl">${COLOURS.map(c => `<option value="${c}">`).join('')}</datalist>
+      <select id="fa-m" style="flex:1 1 25%">${['PLA', 'PETG', 'ABS', 'TPU', 'PLA+', 'SILK PLA'].map(m => `<option>${m}</option>`).join('')}</select>
+      <input id="fa-g" type="number" value="1000" min="50" style="flex:1 1 25%" aria-label="Grams">
+      <button class="btn primary grow" data-fadd>Add${sp.length ? '' : ' (it\'s loaded)'}</button></div></details></section>`;
+}
 function drawPrint(v, d) {
   if (!mine(v, 'print')) return;
   if (same(v, [d.st.printer, d.sl, d.cur, d.plate, d.sg, d.st.filament, d.st.model_preview && d.st.model_preview.t])) return;
@@ -89,19 +103,24 @@ function drawPrint(v, d) {
   const keepCam = $('#cam-img');   // the live stream element survives every redraw: a new one would reconnect (and blink black)
   v.innerHTML = `<div class="printgrid">${pl ? `<div class="full">${pl}</div>` : ''}
     <div>${printerCard(p)}${cameraCard()}${modelCard(st.model_preview)}
-      <section class="card" aria-labelledby="h-pc"><header><h2 id="h-pc">Controls</h2></header>
-        <div class="row wrap"><button class="btn" style="flex:1 1 45%" data-cmd="Preheat the printer for PLA">Preheat PLA</button><button class="btn" style="flex:1 1 45%" data-cmd="Home the printer">Home axes</button><button class="btn" style="flex:1 1 45%" data-cmd="Turn the printer motors off">Motors off</button><button class="btn" style="flex:1 1 45%" data-cmd="Cool the printer down">Cool down</button></div>
-        <p class="dim small" style="margin-top:10px">These go through Batsy, so it asks before moving or heating anything.</p></section>
-      ${fil ? `<section class="card"><header><h2>Filament</h2></header><p><b>${esc(fil.colour)} ${esc(fil.material)}</b> · ${Math.round(fil.left_g)} g left</p></section>` : ''}</div>
+      ${filamentCard(st.filament)}
+      <details class="card"><summary><b>Printer controls</b></summary><div style="margin-top:12px"><div class="row wrap"><button class="btn" style="flex:1 1 45%" data-cmd="Preheat the printer for PLA">Preheat PLA</button><button class="btn" style="flex:1 1 45%" data-cmd="Home the printer">Home axes</button><button class="btn" style="flex:1 1 45%" data-cmd="Turn the printer motors off">Motors off</button><button class="btn" style="flex:1 1 45%" data-cmd="Cool the printer down">Cool down</button></div></div></details></div>
     <div>${sliceCard(cur, p)}
-      <section class="card" aria-labelledby="h-sl"><header><h2 id="h-sl">Recently sliced</h2></header>
-        ${sl.slices.length ? `<ul class="list">${sl.slices.slice(0, 12).map(x => `<li><button class="recent" data-key="${esc(x.key)}"><img class="thumb" alt="" data-img="/api/slices/preview?key=${encodeURIComponent(x.key)}"><span class="grow"><b>${esc(x.name)}</b><br><small class="dim">${esc(x.preset || '')} · ${esc(x.time)} · ${x.grams} g</small></span></button></li>`).join('')}</ul>` : '<p class="empty">Nothing sliced yet.</p>'}</section></div></div>`;
+      <section class="card" aria-labelledby="h-sl"><header><h2 id="h-sl">Other slices</h2></header>
+        ${sl.slices.length ? `<ul class="list">${sl.slices.slice(0, 6).map(x => `<li><button class="recent" data-key="${esc(x.key)}"><span class="grow"><b>${esc(x.name)}</b><br><small class="dim">${esc(x.time)} · ${Math.round(x.grams)} g · ${esc(x.preset || '')}</small></span></button></li>`).join('')}</ul>` : '<p class="empty">Nothing sliced yet.</p>'}</section></div></div>`;
   const freshCam = $('#cam-img'); if (keepCam && freshCam) freshCam.replaceWith(keepCam);
   hydrate(v); window.scrollTo(0, y);
   v.onclick = async e => {
     const b = e.target.closest('button'); if (!b) return;
     try {
       if (b.dataset.pr) return printerAction(b.dataset.pr);
+      if (b.dataset.spool) { toast((await api('/api/filament', {action: 'load', id: +b.dataset.spool})).say); delete v.dataset.sig; drawPrint(v, await load('print')); return; }
+      if (b.dataset.fadd !== undefined) {
+        const c = $('#fa-c').value.trim(); if (!c) { toast('Which colour?'); return; }
+        const first = !((d.st.filament || {}).spools || []).length;
+        toast((await api('/api/filament', {action: 'add', colour: c, material: $('#fa-m').value, grams: +$('#fa-g').value || 1000, load: first})).say);
+        delete v.dataset.sig; drawPrint(v, await load('print')); return;
+      }
       if (b.dataset.pick !== undefined) return plateDo({pick: +b.dataset.pick});
       if (b.dataset.plate === 'cancel') return plateDo({cancel: true});
       if (b.dataset.start) return plateDo({start: b.dataset.start});

@@ -797,74 +797,44 @@ class Hub:
         hit = getattr(self, "_tickets", {}).get(t)
         return hit[0] if hit and hit[1] > time.time() else None
 
+    def _index(self):
+        """The slice index (slicestore): slices made before it existed are added the first time."""
+        from batsy import slicestore
+
+        if not getattr(self, "_indexed", False):
+            self._indexed = True
+            try:
+                slicestore.backfill(Path(self.cfg.get("files.inbox")).expanduser())
+            except Exception:
+                log.exception("slices: backfill")
+        return slicestore
+
     def last_slice(self) -> dict | None:
-        """The newest slice (yours, or a calibration print): its preview, 3D paths, G-code and estimates."""
-        from batsy import calib, slicer
-
-        found = sorted([*Path(self.cfg.get("files.inbox")).expanduser().glob("**/sliced/*.paths.json"),
-                        *(calib.OUT / "sliced").glob("*.paths.json")], key=lambda p: p.stat().st_mtime)
-        if not found:
+        """The current slice (the newest: yours, a calibration print or a company part): its preview, 3D paths, G-code, estimates."""
+        r = self._index().latest()
+        if not r:
             return None
-        paths = found[-1]
-        gcode = paths.with_name(paths.name.removesuffix(".paths.json") + ".gcode")
-        try:
-            title = json.loads(paths.read_text()).get("title", "")
-        except (OSError, ValueError):
-            title = ""
-        est = slicer._estimates(gcode) if gcode.exists() else {}
-        return {"title": title or gcode.stem, "t": int(paths.stat().st_mtime), "gcode": str(gcode), "paths": str(paths),
-                "preview": str(gcode.with_suffix(".png")), **est}
-
-    def _slice_files(self) -> list[Path]:
-        from batsy import calib
-
-        return sorted([*Path(self.cfg.get("files.inbox")).expanduser().glob("**/sliced/*.paths.json"),
-                       *(calib.OUT / "sliced").glob("*.paths.json")], key=lambda p: -p.stat().st_mtime)
+        return {"title": r["title"], "t": int(r["t"]), "gcode": r["gcode"], "paths": r["paths"] or "",
+                "preview": r["preview"] or "", "time": r["time"], "grams": r["grams"], "metres": r["metres"]}
 
     def slices(self, n: int = 8) -> list[dict]:
         """The recently sliced, newest first: the "Recently sliced" card."""
-        from batsy import slicer
-
-        hit = getattr(self, "_slices_cache", None)
-        if hit and hit[0] == n and time.time() - hit[1] < 5:  # the page asks every few seconds; the folder scan and reading each G-code are slow
-            return hit[2]
-        est_cache = self.__dict__.setdefault("_est_cache", {})
-        out = []
-        for i, paths in enumerate(self._slice_files()[:n]):
-            gcode = paths.with_name(paths.name.removesuffix(".paths.json") + ".gcode")
-            if not gcode.exists():
-                continue
-            sig = (str(gcode), gcode.stat().st_mtime, gcode.stat().st_size)
-            if sig not in est_cache:
-                est_cache[sig] = slicer._estimates(gcode)  # a finished G-code never changes: read it once
-            est = est_cache[sig]
-            name, _, preset = gcode.stem.rpartition(" - ")
-            out.append({"id": i, "key": paths.name, "name": (name or gcode.stem).removesuffix(" turned").replace("_", " "),
-                        "preset": preset, "t": int(paths.stat().st_mtime), "time": est.get("time"),
-                        "grams": est.get("grams"), "who": paths.parent.parent.name})
-        self._slices_cache = (n, time.time(), out)
-        return out
+        return [{"id": i, "key": r["gcode"], "name": r["name"], "preset": r["preset"], "t": int(r["t"]), "time": r["time"],
+                 "grams": r["grams"], "who": r["who"]} for i, r in enumerate(self._index().recent(n))]
 
     def slice_select(self, key: str) -> dict:
         """Make that slice the current one: the Sliced card shows it, its Print button and "print it" print it."""
-        import os
-
-        paths = next((p for p in self._slice_files() if p.name == key), None)
-        if not paths:
+        sx = self._index()
+        r = sx.get(key)
+        if not r or not Path(r["gcode"]).exists():
             return {"ok": False, "say": "I can't find that slice any more."}
-        gcode = paths.with_name(paths.name.removesuffix(".paths.json") + ".gcode")
-        now = time.time()
-        for f in (gcode, gcode.with_suffix(".png"), paths):  # the newest again: that's what the Sliced card shows
-            if f.exists():
-                os.utime(f, (now, now))
-        last = self.last_slice() or {}
-        model = next((m for m in paths.parent.parent.glob("*") if m.suffix.lower() in (".stl", ".3mf", ".obj")
+        sx.touch(key)
+        gcode = Path(key)
+        model = next((m for m in gcode.parent.parent.glob("*") if m.suffix.lower() in (".stl", ".3mf", ".obj")
                       and gcode.stem.startswith(m.stem)), gcode)
-        self.app.slice_last = {"model": str(model), "process": gcode.stem.rpartition(" - ")[2], "overrides": {},
-                               "result": {"gcode": str(gcode), "time": last.get("time"), "grams": last.get("grams"),
-                                          "preview": str(gcode.with_suffix(".png")), "paths": str(paths),
-                                          "name": last.get("title"), "process": gcode.stem.rpartition(" - ")[2]},
-                               "t": now}
+        self.app.slice_last = {"model": str(model), "process": r["preset"], "overrides": {},
+                               "result": {"gcode": key, "time": r["time"], "grams": r["grams"], "preview": r["preview"],
+                                          "paths": r["paths"], "name": r["title"], "process": r["preset"]}, "t": time.time()}
         return {"ok": True, "say": ""}
 
     def home_action(self, action: str) -> dict:
@@ -1217,9 +1187,9 @@ def _handler(hub: Hub):
             if self.path.startswith("/api/slices"):  # the "Recently sliced" card
                 if self.path.startswith("/api/slices/preview"):
                     key = urllib.parse.unquote(self.path.split("key=", 1)[-1].split("&")[0]) if "key=" in self.path else ""
-                    paths = next((p for p in hub._slice_files() if p.name == key), None)
-                    png = paths.with_name(paths.name.removesuffix(".paths.json") + ".png") if paths else None
-                    return self._send(200, body=png.read_bytes(), ctype="image/png") if png and png.exists() \
+                    r = hub._index().get(key)
+                    png = Path(r["preview"]) if r and r["preview"] else None
+                    return self._send(200, body=png.read_bytes(), ctype="image/png") if png and png.is_file() \
                         else self._send(404, {})
                 return self._send(200, {"slices": hub.slices(40)})  # all of them: the card scrolls
             if self.path.startswith("/api/camera/stream"):  # the camera as video: every new picture, as it is taken
@@ -1289,7 +1259,7 @@ def _handler(hub: Hub):
             if self.path.startswith("/api/slice"):
                 last = hub.last_slice()
                 if self.path.startswith("/api/slice/paths"):
-                    if not last:
+                    if not last or not Path(last["paths"] or "x").is_file():
                         return self._send(404, {})
                     raw = Path(last["paths"]).read_bytes()
                     if "gzip" not in (self.headers.get("Accept-Encoding") or ""):
@@ -1362,6 +1332,16 @@ def _handler(hub: Hub):
                 if act == "stop":
                     pr = getattr(hub.app, "printer3d", None)
                     return self._send(200, {"ok": True, "say": pr.stop_load() if pr else "No printer."})
+                if act == "add":  # a new spool in stock: colour, material, grams (and how many)
+                    colour = re.sub(r"[^a-z ]", "", str(b.get("colour") or "").lower()).strip()[:20]
+                    if not colour:
+                        return self._send(200, {"ok": False, "say": "Which colour?"})
+                    new = filament.add(colour, max(1, min(int(b.get("n") or 1), 20)), str(b.get("material") or "PLA")[:12],
+                                       max(50, min(int(b.get("grams") or 1000), 10000)), str(b.get("brand") or "")[:30])
+                    if b.get("load") and new:
+                        filament.load(spool_id=new[0]["id"])
+                    return self._send(200, {"ok": True, "say": f"Added {len(new)} {colour} spool{'s' if len(new) > 1 else ''}.",
+                                            "filament": filament.status()})
                 if act == "empty":
                     filament.handle(hub.app, f"the {next((x['colour'] for x in filament.spools() if x['id'] == sid), '')} spool is empty")
                     return self._send(200, {"ok": True, "filament": filament.status()})

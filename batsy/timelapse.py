@@ -1,6 +1,6 @@
 """Timelapse of the 3D print, taken by the camera Batsy already holds (the presence watcher).
 
-One frame every INTERVAL seconds while the printer is printing (a 2-hour print is ~900 frames, a 30 s film), at
+One frame per layer while the printer is printing (a 300-layer print is a 10 s film), at
 1280x720 (the watcher drops to 640x360 for the faces and signs as before). When the print ends the frames become
 ~/Batsy/timelapse/<job>.mp4 (ffmpeg, H.264, 60 fps) and the folder of pictures is removed.
   "start a timelapse" · "stop the timelapse" · "timelapse status": by hand; it also starts and stops by itself.
@@ -19,11 +19,13 @@ from batsy.config import DATA_DIR
 log = logging.getLogger("batsy.timelapse")
 ROOT = Path.home() / "Batsy" / "timelapse"
 STATE = DATA_DIR / "timelapse.json"
-INTERVAL = 5          # s between frames (a 13-hour print: ~9,000 pictures = 2.5 minutes at 60 fps)
+INTERVAL = 5          # s between frames, only when the G-code has no layer markers (else: one picture per layer)
 FPS = 60
+SETTLE = 2.0          # s after a layer starts before its picture (the head has moved on, the z-hop is done)
 IDLE_STOP = 90        # s of "not printing" before a timelapse started by a print is finished (a poll blip isn't the end)
 _lock = threading.Lock()
-_last = {"t": 0.0, "idle": 0.0, "tick": 0.0}
+_last = {"t": 0.0, "idle": 0.0, "tick": 0.0, "layer": None, "since": 0.0, "shot": None, "poll": 0.0, "line": 0}
+_layers = {"key": None, "lines": None}   # the G-code's line numbers where a layer starts (None while still being read)
 
 
 _seen = {"t": 0.0, "v": None}
@@ -54,16 +56,62 @@ def start(job: str, manual: bool = False) -> str:
         d.mkdir(parents=True, exist_ok=True)
         _seen["t"] = 0.0
         STATE.write_text(json.dumps({"dir": str(d), "name": name, "job": job, "manual": manual, "started": time.time()}))
-        _last.update(t=0.0, idle=0.0)
+        _last.update(t=0.0, idle=0.0, layer=None, shot=None)
     log.info("timelapse started: %s", d)
-    return f"Timelapse started for {job}: a picture every {INTERVAL} seconds."
+    return f"Timelapse started for {job}: one picture per layer."
+
+
+def _scan(path: str, key) -> None:
+    lines, i = [], 0
+    try:
+        with open(path, "rb") as f:
+            for i, ln in enumerate(f, 1):
+                if ln.startswith(b";LAYER_CHANGE"):
+                    lines.append(i)
+    except OSError:
+        pass
+    _layers.update(key=key, lines=lines)
+    log.info("timelapse: %d layers in %s", len(lines), Path(path).name)
+
+
+def _layer_now() -> int | None:
+    """The layer being printed (1, 2, ...), or None when the G-code has no layer markers / isn't read yet."""
+    now = time.time()
+    if now - _last["poll"] >= 1.0:
+        _last["poll"] = now
+        try:
+            ps = json.loads((DATA_DIR / "print_status.json").read_text())
+            _last["line"] = int(ps.get("line") or 0)
+            g = ps.get("gcode")
+            if g:
+                key = (g, Path(g).stat().st_mtime)
+                if _layers["key"] != key:
+                    _layers.update(key=key, lines=None)
+                    threading.Thread(target=_scan, args=(g, key), daemon=True, name="timelapse-layers").start()
+        except (OSError, ValueError):
+            pass
+    ls = _layers["lines"]
+    if not ls:
+        return None
+    import bisect
+    return bisect.bisect_right(ls, _last["line"])
 
 
 def capture(frame) -> None:
-    """Called by the camera watcher with every full-size picture; keeps one per INTERVAL."""
+    """Called by the camera watcher with every full-size picture: one per layer (one per INTERVAL without layer markers)."""
     st = active()
     now = time.time()
-    if not st or now - _last["t"] < INTERVAL:
+    if not st:
+        return
+    layer = _layer_now()
+    if layer is not None:
+        if layer < 1:
+            return
+        if layer != _last["layer"]:
+            _last["layer"], _last["since"] = layer, now
+        if _last["shot"] == layer or now - _last["since"] < SETTLE:
+            return
+    elif now - _last["t"] < INTERVAL:
         return
     import cv2
 
@@ -72,8 +120,10 @@ def capture(frame) -> None:
     if getattr(frame, "ndim", 0) == 2 and frame.shape[0] == 1:  # the camera's own JPEG bytes: written as they are
         frame.tofile(str(d / f"f{n:05d}.jpg"))
         _last["t"] = now
+        _last["shot"] = layer
     elif cv2.imwrite(str(d / f"f{n:05d}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 97]):
         _last["t"] = now
+        _last["shot"] = layer
 
 
 def frames() -> int:

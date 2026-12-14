@@ -449,7 +449,7 @@ def adopt(who: str = "Batsy") -> dict | None:
         return None  # already tracked as a job
     name = str(st.get("job") or "").lower()
     for part in db.q("SELECT p.*, o.status AS ostatus FROM parts p JOIN orders o ON o.id = p.order_id "
-                     "WHERE o.status IN ('quote', 'confirmed') ORDER BY p.id"):
+                     "WHERE o.status IN ('quote', 'confirmed', 'printing') ORDER BY p.id"):
         pn = (part["name"] or "").strip().lower()
         if len(pn) < 4 or pn not in name:
             continue

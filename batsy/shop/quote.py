@@ -314,6 +314,7 @@ def slice_now(part_id: int, per_plate: int = 1, job_id: int | None = None) -> di
     hours = slicer.hours(r.get("time", ""))
     grams = float(r.get("grams") or 0)
     # keep the G-code with the order (the slicer leaves it in a "sliced" folder next to the model)
+    made = r["gcode"]
     keep = db.order_dir(part["order_id"]) / "gcode"
     keep.mkdir(exist_ok=True)
     gfile = keep / f"part{part_id}-{key}.gcode"
@@ -333,6 +334,13 @@ def slice_now(part_id: int, per_plate: int = 1, job_id: int | None = None) -> di
         db.event("batsy", "sliced", f"Job {job_id} sliced: {r.get('time')}, {grams:.0f} g for {per_plate}",
                  f"job:{job_id}")
     if per_plate == 1:
+        try:
+            from batsy import slicestore
+
+            slicestore.attach(made, {"gcode": str(gfile), "paths": r.get("paths"), "preview": r.get("preview"), "process": r.get("process"),
+                                        "time": r.get("time"), "grams": r.get("grams"), "metres": r.get("metres")}, part_id, part["name"])
+        except Exception:
+            log.exception("quote: not added to the slice index")
         db.update("parts", part_id, slice=res, slice_key=key, status="sliced", error=None, updated=time.time())
         reprice(part["order_id"])
         db.event("batsy", "sliced", f"{part['name']}: {r.get('time')}, {grams:.0f} g", f"part:{part_id}")

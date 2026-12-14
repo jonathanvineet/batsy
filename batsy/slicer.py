@@ -620,18 +620,9 @@ def cross_iron(a: Path, b: Path) -> int:
 
 
 def _estimates(gcode: Path) -> dict:
-    head = gcode.read_text(errors="replace")[-60000:] + "\n" + gcode.read_text(errors="replace")[:20000]
-    out = {}
-    m = re.search(r"estimated printing time \(normal mode\)\s*=\s*([^\n]+)", head)
-    if m:
-        out["time"] = m.group(1).strip()
-    m = re.search(r"total filament used \[g\]\s*=\s*([\d.]+)|filament used \[g\]\s*=\s*([\d.]+)", head)
-    if m:
-        out["grams"] = float(m.group(1) or m.group(2))
-    m = re.search(r"filament used \[mm\]\s*=\s*([\d.]+)", head)
-    if m:
-        out["metres"] = round(float(m.group(1)) / 1000, 1)
-    return out
+    from batsy import slicestore
+
+    return slicestore.estimates(gcode)
 
 
 MODEL_SETTINGS = Path.home() / ".local/share/batsy/model_settings.json"
@@ -709,6 +700,12 @@ def slice_model(model: Path, process: str | None = None, overrides: dict | None 
     t0 = time.time()
     try:
         r = _slice_model(model, process, overrides, label, filament_overrides, others)
+        try:
+            from batsy import slicestore
+
+            slicestore.register(r)   # every slice is written down once, here
+        except Exception:
+            log.exception("slicer: not added to the slice index")
         try:
             f = DATA_DIR / "slice_times.json"
             d = json.loads(f.read_text()) if f.exists() else {}
