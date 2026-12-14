@@ -42,6 +42,7 @@ yours: slicing, orders, calls, reminders, music, status, chat.
 urgent (a deadline within two days, a caller waiting). Never repeat yourself or doubt his plans.
 Names you know: {names}."""
 
+PROMISE = re.compile(r"\bI(?:'ll|’ll| will)\b[^.]{0,50}\b(?:send|push|queue|print|call|email|text|forward|upload|share|deliver)\b", re.I)
 CLAIM = re.compile(
     r"\b(?:(?:i(?:'ve| have)?|we(?:'ve)?) (?:just |now |already |have )?(?:marked|logged|recorded|sent|set|added|scheduled|booked|"
     r"called|phoned|started|stopped|paused|resumed|renamed|deleted|moved|sliced|queued|saved|updated|changed|turned|played|"
@@ -94,6 +95,9 @@ BRIEFING = ("(Brief him out loud: the three most important things, most urgent f
 def think(app, text: str, source: str = "voice", abort=None, status=None) -> dict | None:
     if not groq.ready():
         return None
+    from batsy import audit
+
+    audit.note_request(text)
     from batsy import context_words
     from batsy.local_brain import who
 
@@ -143,6 +147,11 @@ def think(app, text: str, source: str = "voice", abort=None, status=None) -> dic
                 continue
             if not asked and CLAIM.search(content) and not acted:
                 content = "I haven't actually done that. " + ("Tell me again and I'll do it properly." if source == "voice" else "")
+            elif not asked and log_t and not acted and PROMISE.search(content):
+                # a tool failed and it still promises to do it later ("I'll push it when ready"): nothing is queued, so don't say so
+                audit.candidate(text, f"promised {content[:60]!r} after a failed tool")
+                content = ("I didn't catch what you want me to do, so I haven't done anything. Say it with the name of the thing "
+                           "and where it should go.")
             _told(app, content)
             return {"text": _speakable(content), "tools": log_t, "spoke": False}
         msgs.append({"role": "assistant", "content": content, "tool_calls": calls})
@@ -162,6 +171,7 @@ def think(app, text: str, source: str = "voice", abort=None, status=None) -> dic
             else:
                 receipt, ok = T.run(app, name, args)
             tl = T.TOOLS.get(name)
+            audit.record(text, name, args, receipt, ok, bool(tl and tl.acts))
             if ok and tl and tl.acts:
                 acted = True
             log_t.append(f"{name} {str(args)[:70]} -> {'ok' if ok else 'FAILED'}: {receipt[:60]}")

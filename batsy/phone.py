@@ -1333,6 +1333,12 @@ def _handler(hub: Hub):
                     if sig != want or time.time() >= end:
                         return self._send(200, {"h": sig, "now": getattr(hub, "_now", None)})
                     time.sleep(1.5)
+            if self.path == "/api/assistant":  # what Batsy knows about you, what it did, how it is
+                from batsy import alerts, audit, health, memory_learn
+                from batsy.memory_store import get_store
+
+                return self._send(200, {"facts": memory_learn.facts(get_store()), "audit": audit.recent(30),
+                                        "health": health.report(hub.app), "alerts": alerts.stats})
             if self.path == "/api/slicing":  # what is being sliced right now (the printer page's progress card)
                 from batsy import slicer
 
@@ -1440,6 +1446,20 @@ def _handler(hub: Hub):
                 if out.get("say"):
                     hub.app.overlay.send("status", text=out["say"][:120])
                 return self._send(200, out)
+            if self.path == "/api/assistant":
+                from batsy import memory_learn
+                from batsy.memory_store import get_store
+
+                b = self._body()
+                act, st = str(b.get("action") or ""), get_store()
+                if act == "forget":
+                    return self._send(200, {"ok": st.forget_fact(str(b.get("id") or "")), "say": "Forgotten."})
+                if act == "confirm":
+                    return self._send(200, {"ok": memory_learn.confirm(st, str(b.get("id") or "")), "say": "Noted as right."})
+                if act == "add" and len(str(b.get("text") or "").split()) >= 3:
+                    st.add_fact(str(b["text"]).strip()[:240])
+                    return self._send(200, {"ok": True, "say": "I'll remember that."})
+                return self._send(200, {"ok": False, "say": "Nothing to do."})
             if self.path.startswith("/api/slices/select"):  # tapped a recent slice: it becomes the current one
                 return self._send(200, hub.slice_select(str(self._body().get("key", ""))))
             if self.path.startswith("/api/plate"):  # tapped on the slice card: start choosing, or pick an option

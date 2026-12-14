@@ -22,6 +22,7 @@ const I = {
   bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10c1 1 1 2 1 3h6c0-1 0-2 1-3a6 6 0 0 0-4-10z"/>',
   voice: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/>', kb: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>',
   phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>', globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  brain: '<rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 3v5M9 13h.01M15 13h.01"/>',
   bot: '<rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 3v5M9 13h.01M15 13h.01"/>',
 };
 const LOGO = 'M12,15.6c-0.4,-1.3 -1.2,-2.1 -2.4,-2.2c-0.6,-1.5 -2.1,-2.3 -3.9,-1.9c0.5,-1.2 0.2,-2.6 -0.8,-3.6C3.3,8.6 1.9,9.9 1,11.6c1.5,-0.4 2.8,0 3.6,1.1c1.3,-0.5 2.8,0 3.4,1.3c1.4,0 2.6,0.8 3,2.2l0.5,0.6l0.5,-0.6c0.4,-1.4 1.6,-2.2 3,-2.2c0.6,-1.3 2.1,-1.8 3.4,-1.3c0.8,-1.1 2.1,-1.5 3.6,-1.1c-0.9,-1.7 -2.3,-3 -4.1,-3.7c-1,1 -1.3,2.4 -0.8,3.6c-1.8,-0.4 -3.3,0.4 -3.9,1.9c-0.4,0 -0.8,0.1 -1.1,0.3l-0.2,-1.3l-0.5,0.6l-0.5,-0.6l-0.2,1.3C12.8,13.5 12.4,13.4 12,13.4z';
@@ -125,7 +126,7 @@ function applyPrefs() {
 const TABS = [
   {id: 'home', label: 'Home', icon: 'home'}, {id: 'chat', label: 'Chat', icon: 'chat'}, {id: 'print', label: 'Print', icon: 'print'},
   {id: 'company', label: 'Company', icon: 'company'}, {id: 'calls', label: 'Calls', icon: 'calls', desk: true},
-  {id: 'files', label: 'Files', icon: 'files', desk: true}, {id: 'settings', label: 'Settings', icon: 'settings', desk: true},
+  {id: 'brain', label: 'Brain', icon: 'bot', desk: true}, {id: 'files', label: 'Files', icon: 'files', desk: true}, {id: 'settings', label: 'Settings', icon: 'settings', desk: true},
   {id: 'more', label: 'More', icon: 'more', mobile: true},
 ];
 const screens = {};   // name -> {title, render(view), refresh?(), leave?()}

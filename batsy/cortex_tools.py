@@ -147,6 +147,24 @@ def t_command(app, text: str):
 
 
 # --- the company --------------------------------------------------------------------------------------------------------
+@tool("self_report", "Batsy's own state: how it is (health), what it knows about him (facts), or what it did lately (actions, failures). Read-only.",
+      {"what": _s("health | knows | did")}, ("what",),
+      tags=r"how are you|are you ok|are you well|what do you know|what did you do|what have you done|remember about me|your health|your status|did you (?:do|fail)")
+def t_self_report(app, what: str):
+    from batsy import audit, health, memory_learn
+    from batsy.memory_store import get_store
+
+    w = (what or "").lower()
+    if w.startswith("know") or "fact" in w:
+        f = memory_learn.facts(get_store())
+        return ("I know: " + "; ".join(x["fact"] for x in f[:8]) + (f" (and {len(f) - 8} more)" if len(f) > 8 else "")) if f else \
+            "I haven't learned anything lasting about you yet."
+    if w.startswith("did") or "action" in w:
+        a = audit.recent(6)
+        return "; ".join(f"{x['tool'].replace('_', ' ')} {'ok' if x['ok'] else 'FAILED'} ({x['receipt'][:50]})" for x in a) or "Nothing lately."
+    return health.say(app)
+
+
 @tool("company_orders", "The company right now: orders ready to deliver, printing, quoted, who owes what, profit.",
       tags=r"order|orders|company|deliver|ready|owe|owed|paid|quote|price|profit|customer|invoice|rehaan|karan|clamp|wedge|probe|bridge")
 def t_orders(app):

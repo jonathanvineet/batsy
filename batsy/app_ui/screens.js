@@ -403,7 +403,45 @@ screens.more = {
   title: 'More',
   async render(v) {
     if (matchMedia('(min-width: 900px)').matches) { location.hash = 'settings'; return; }
-    v.innerHTML = `<div class="stack"><section class="card"><ul class="list">${[['calls', 'Calls', 'Make, schedule and review calls'], ['files', 'Files', 'Models and files sent to Batsy'], ['settings', 'Settings', 'Look, text size, notifications']]
+    v.innerHTML = `<div class="stack"><section class="card"><ul class="list">${[['calls', 'Calls', 'Make, schedule and review calls'], ['brain', 'Brain', 'What Batsy knows, did, and how it is'], ['files', 'Files', 'Models and files sent to Batsy'], ['settings', 'Settings', 'Look, text size, notifications']]
       .map(([id, t, d]) => `<li><a href="#${id}" class="row grow" style="text-decoration:none;color:inherit;min-height:56px">${ico(id)}<div class="grow"><b>${t}</b><p class="dim small">${d}</p></div></a></li>`).join('')}</ul></section></div>`;
   },
+};
+
+// --- BRAIN: how Batsy is, what it knows about you (correct it), and what it did ----------------------------------------------
+fetchers.brain = () => api('/api/assistant');
+function drawBrain(v, d) {
+  if (!mine(v, 'brain') || same(v, d)) return;
+  const H = d.health || {checks: []}, lv = {ok: 'good', warn: 'warn', bad: 'bad'};
+  const facts = (d.facts || []).map(f => `<li><span class="grow"><b>${esc(f.fact)}</b><br><small class="dim">${esc(f.kind)}${f.from ? ' · from “' + esc(f.from) + '”' : ''}${f.confirmed ? ' · you confirmed it' : ''}</small></span>
+    ${f.confirmed ? '' : `<button class="btn small" data-fok="${esc(f.id)}" aria-label="Right">✓</button>`}<button class="btn small" data-fno="${esc(f.id)}" aria-label="Forget">✕</button></li>`).join('');
+  const au = (d.audit || []).map(a => `<li><span class="grow"><b>${esc(a.tool.replace(/_/g, ' '))}</b> <span class="tag ${a.ok ? 'good' : 'bad'}">${a.ok ? 'done' : 'failed'}</span>${a.tier === 'ASK' ? ' <span class="tag">asks first</span>' : ''}<br>
+    <small class="dim">“${esc(a.said)}” → ${esc(a.receipt)}</small></span><span class="dim small">${ago(a.t)}</span></li>`).join('');
+  v.innerHTML = `<div class="stack">
+    <section class="card"><header><h2>How Batsy is</h2><span class="tag ${lv[H.level] || ''}">${H.level === 'ok' ? 'well' : H.level === 'warn' ? 'a few things' : 'needs you'}</span></header>
+      <ul class="list">${H.checks.map(c => `<li><span class="tag ${lv[c.level]}">${esc(c.name)}</span><span class="grow dim small" style="margin-left:10px">${esc(c.text)}</span></li>`).join('')}</ul></section>
+    <section class="card"><header><h2>What Batsy knows about you</h2><span class="dim small">${(d.facts || []).length} facts</span></header>
+      ${facts ? `<ul class="list">${facts}</ul>` : '<p class="empty">Nothing yet. It learns from what you say, a few lines at a time. Or tell it below.</p>'}
+      <form class="row" data-addfact style="margin-top:12px"><input id="nf" class="grow" placeholder="e.g. Mithilesh pays within a week" aria-label="A fact to remember"><button class="btn primary">Remember</button></form></section>
+    <section class="card"><header><h2>What Batsy did</h2></header>${au ? `<ul class="list">${au}</ul>` : '<p class="empty">Nothing yet.</p>'}
+      <p class="dim small" style="margin-top:10px">Everything that changes something is written here. What can’t be undone (printing, sending, deleting, calling, paying) asks you first.</p></section></div>`;
+  v.onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    try {
+      if (b.dataset.fno) { await api('/api/assistant', {action: 'forget', id: b.dataset.fno}); }
+      else if (b.dataset.fok) { await api('/api/assistant', {action: 'confirm', id: b.dataset.fok}); }
+      else return;
+      delete v.dataset.sig; drawBrain(v, await load('brain'));
+    } catch (err) { toast(err.message); }
+  };
+  v.onsubmit = async e => {
+    if (!e.target.closest('[data-addfact]')) return; e.preventDefault();
+    const t = $('#nf').value.trim(); if (!t) return;
+    try { toast((await api('/api/assistant', {action: 'add', text: t})).say); delete v.dataset.sig; drawBrain(v, await load('brain')); } catch (err) { toast(err.message); }
+  };
+}
+screens.brain = {
+  title: 'Brain',
+  async render(v, my) { await paint(v, my, 'brain', drawBrain, 3); },
+  async refresh() { drawBrain($('#view'), await load('brain')); },
 };

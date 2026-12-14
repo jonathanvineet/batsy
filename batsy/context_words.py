@@ -229,6 +229,9 @@ def aliases(text: str) -> str:
 def correct(text: str) -> str:
     """Swap a misheard phrase for the name it sounds like, from the names you have right now."""
     text = aliases(text or "")
+    from batsy import heard
+
+    text = heard.fix(text)  # "music had thirty buttons" -> "music at thirty percent"
     from rapidfuzz import fuzz
 
     from batsy.voice.topics import sound_key

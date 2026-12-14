@@ -895,7 +895,17 @@ class Batsy:
         return spoken and (self.turn_lock.locked() or time.time() - getattr(self, "last_turn_t", 0) < 90)
 
     def announce(self, text: str, kind: str = "", force: bool = False) -> None:
-        log.info("announce: %s", text)
+        try:
+            from batsy import alerts
+
+            v = alerts.gate(text, kind, force)
+        except Exception:
+            log.exception("alerts gate")
+            v = {"drop": False, "voice": True}
+        if v["drop"]:
+            log.info("announce held (%s): %s", v["why"], text)
+            return
+        log.info("announce%s: %s", "" if v["voice"] else " (quiet hours: shown, not spoken)", text)
         try:  # he's at his Mac, not in front of the laptop: a banner there (and it isn't "missed")
             from batsy import macapi
 
@@ -913,7 +923,8 @@ class Batsy:
                 log.exception("missed")
         self.phone_event(text)
         self.brain.note_announcement(text)
-        self.speaker.say(text, force=force)
+        if v["voice"]:
+            self.speaker.say(text, force=force)
         # A desktop banner only while you're at the laptop: GNOME keeps banners up until you come back, so while you
         # were away (or the cockpit was up) they piled up at the top. Transient: they don't collect in the list either.
         from batsy import idle
@@ -1168,6 +1179,26 @@ class Batsy:
         return True
 
     def _local_command(self, text: str) -> bool:
+        """Runs the handlers. A job that takes a while (slicing, the printer moving) says "On it." after a few seconds, so
+        a silent three-quarters of a minute doesn't feel like it was ignored."""
+        def ack():
+            try:
+                if not getattr(self, "confirm_request", None) and self.speaker.q.empty() and not getattr(self, "_acked", False):
+                    self._acked = True
+                    self.speaker.say("On it.")
+            except Exception:
+                pass
+
+        self._acked = False
+        timer = threading.Timer(4.0, ack)
+        timer.daemon = True
+        timer.start()
+        try:
+            return self._local_command_inner(text)
+        finally:
+            timer.cancel()
+
+    def _local_command_inner(self, text: str) -> bool:
         from batsy.tools import screen
 
         req = getattr(self, "confirm_request", None)
@@ -1705,6 +1736,22 @@ class Batsy:
             nudges.start(self)
         except Exception as e:
             log.warning("nudges: %s", e)
+        try:
+            from batsy import memory_learn
+
+            memory_learn.start(self)
+        except Exception as e:
+            log.warning("memory_learn: %s", e)
+        try:
+            from batsy import bizwatch, printwatch
+
+            printwatch.start(self)
+            bizwatch.start(self)
+            from batsy import health
+
+            health.start(self)
+        except Exception as e:
+            log.warning("watchers: %s", e)
         ControlServer(self).start()
         if self.cfg.get("phone.enabled"):
             self.hub.start()

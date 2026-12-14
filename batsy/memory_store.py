@@ -92,6 +92,12 @@ class MemoryStore:
         with self.lock, self.db:
             self.db.execute("INSERT INTO exchanges (t, source, user, reply, actions) VALUES (?,?,?,?,?)",
                             (time.time(), source, user, reply, "; ".join(actions)))
+        try:  # what's worth keeping about him is written down in the background (memory_learn.py)
+            from batsy import memory_learn
+
+            memory_learn.observe(source, user, reply)
+        except Exception:
+            pass
 
     def session_start(self) -> float:
         row = self.db.execute("SELECT value FROM state WHERE key='session_start'").fetchone()
