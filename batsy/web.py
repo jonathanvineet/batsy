@@ -558,7 +558,7 @@ def serve(h, app, method: str) -> bool:
         data = f.read_bytes()
         if old and f.suffix in (".html", ".js", ".css", ".webmanifest"):
             data = data.replace(b'"/web/', b'"/web-old/').replace(b"'/web/", b"'/web-old/").replace(b"(/web/", b"(/web-old/")
-        h._send(200, body=data, ctype=ctype)
+        h._static(f, data, ctype)
         return True
 
     got = h.headers.get("Authorization", "").removeprefix("Bearer ").strip()

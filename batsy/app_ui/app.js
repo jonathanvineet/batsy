@@ -168,6 +168,19 @@ async function paint(v, my, key, draw, skel = 3) {  // cached first, then fresh
 }
 async function prefetch() { for (const k of Object.keys(fetchers)) if (k !== current) { try { await load(k); } catch {} } }
 
+// A redraw (innerHTML) must not lose what you were doing: open <details>, typed text, the chosen option, the focused field.
+function keepViewState(view) {
+  const d = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+  Object.defineProperty(view, 'innerHTML', {configurable: true, get() { return d.get.call(this); }, set(html) {
+    const open = $$('details', this).map(x => x.open), vals = {}, f = document.activeElement;
+    for (const i of $$('input, select, textarea', this)) if (i.id && i.type !== 'file' && i.type !== 'button') vals[i.id] = i.type === 'checkbox' ? i.checked : i.value;
+    const fid = f && f.id && this.contains(f) ? f.id : '', sel = fid && f.selectionStart != null ? [f.selectionStart, f.selectionEnd] : null;
+    d.set.call(this, html);
+    $$('details', this).forEach((x, k) => { if (open[k]) x.open = true; });
+    for (const [id, v] of Object.entries(vals)) { const i = document.getElementById(id); if (i && this.contains(i)) { if (typeof v === 'boolean') i.checked = v; else if (v !== '' && i.value !== v) i.value = v; } }
+    if (fid) { const i = document.getElementById(fid); if (i) { i.focus({preventScroll: true}); if (sel) try { i.setSelectionRange(...sel); } catch {} } }
+  }});
+}
 let renderToken = 0;
 async function route() {
   const id = (location.hash.slice(1).split('/')[0] || store.get('tab', 'home'));
@@ -193,10 +206,28 @@ async function tick() {
       if (!last) store.set('seen', c.last_id); else { const n = c.messages.filter(m => m.who === 'bot').length; if (n !== badge.chat) { badge.chat = n; drawRail(); } }
     } catch {}
   }
-  if (++ticks % 8 === 0) prefetch();
 }
 let ticks = 0;
-setInterval(tick, 3000);
+// one held-open request tells us when anything changed (server: /api/live): nothing is asked every few seconds any more.
+// A slow safety net (30 s) stays in case the held request is cut by a sleeping phone or a proxy.
+let liveH = '';
+async function liveLoop() {
+  for (;;) {
+    if (document.hidden || !token) { await new Promise(r => setTimeout(r, 1500)); continue; }
+    try {
+      const r = await api('/api/live?h=' + liveH, null, 40000);
+      drawNow(r.now);
+      if (r.h !== liveH) { const first = !liveH; liveH = r.h; if (!first) await tick(); }
+    } catch (e) { await new Promise(r => setTimeout(r, 4000)); }
+  }
+}
+function drawNow(n) {   // the print, on every screen: what's printing, how far, how long (tap = the Print screen)
+  const el = $('#now'); if (!el) return;
+  if (!n) { el.hidden = true; return; }
+  el.hidden = false; el.href = '#print';
+  el.innerHTML = `<i style="width:${n.pct}%"></i><span>${n.paused ? 'Paused' : 'Printing'} ${esc(n.job)} · ${n.pct}%${n.left ? ' · ' + dur(n.left) + ' left' : ''}</span>`;
+}
+setInterval(() => { if (!document.hidden) tick(); }, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 addEventListener('hashchange', route);
 
@@ -439,7 +470,7 @@ async function boot() {
   setLink(true); buildRail(); dockMagnify();
   const tickClock = () => { const c = $('#clock'); if (c) c.textContent = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}); }; tickClock(); setInterval(tickClock, 15000);
   if (!location.hash) location.hash = store.get('tab', 'home');
-  await route(); setTimeout(prefetch, 1500);
+  keepViewState($('#view')); await route(); setTimeout(prefetch, 1500); liveLoop();
   if ('serviceWorker' in navigator && location.pathname.startsWith('/app/')) navigator.serviceWorker.register('/app/sw.js', {scope: '/app/'}).catch(() => {});
 }
 window.addEventListener('DOMContentLoaded', () => { const s = document.createElement('script'); s.src = '/app/screens.js'; s.onload = boot; document.body.appendChild(s); });

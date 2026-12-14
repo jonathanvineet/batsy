@@ -261,6 +261,46 @@ class Hub:
         return code
 
     # --- the data ---------------------------------------------------------------------------------------
+    def live_sig(self) -> str:
+        """A short fingerprint of everything the app shows that matters: it changes when something a screen would draw
+        changes (not for a clock tick, a CPU wobble, or a temperature reading that moved a degree)."""
+        import hashlib
+
+        memo = getattr(self, "_sig_memo", None)
+        if memo and time.time() - memo[0] < 1.2:  # every open screen asks: one computation serves them all
+            return memo[1]
+        st = self.status()
+        p = st.get("printer") or {}
+        b = st.get("batsy") or {}
+        f = st.get("filament") or {}
+        sp = st.get("spotify") or {}
+        parts = {
+            "pr": [p.get("connected"), p.get("printing"), p.get("paused"), p.get("error"), p.get("job"), p.get("uploading"),
+                   int(p.get("progress") or 0), round((p.get("hotend") or 0) / 10), round((p.get("bed") or 0) / 10)],
+            "fil": [(x["id"], x.get("loaded"), round(x["left_g"] / 10)) for x in f.get("spools", [])],
+            "b": [b.get("state"), b.get("status"), b.get("said_t"), len(b.get("agents") or []), len(b.get("asks") or []),
+                  b.get("voice_muted"), b.get("listening_paused")],
+            "sp": [sp.get("track") or sp.get("name"), sp.get("playing") or sp.get("is_playing")] if sp else None,
+            "conv": self.conversation(1).get("last_id"),
+        }
+        try:
+            from batsy import slicer, slicestore
+            from batsy.shop import db as shopdb
+
+            parts["slice"] = [(slicestore.latest() or {}).get("t"), bool(slicer.slicing_now())]
+            parts["shop"] = [shopdb.one(f"SELECT max(updated) AS m FROM {t}")["m"] for t in ("orders", "parts", "jobs")]
+            from batsy import plate
+
+            ps = plate.state()
+            parts["plate"] = [ps["waiting"], (ps["asking"] or {}).get("v")]
+        except Exception:
+            log.debug("live_sig", exc_info=True)
+        self._now = ({"job": (p.get("job") or "").split(" · ")[0], "pct": int(p.get("progress") or 0), "left": p.get("remaining_s"),
+                      "paused": bool(p.get("paused"))} if p.get("printing") or p.get("paused") else None)
+        sig = hashlib.blake2b(json.dumps(parts, default=str, sort_keys=True).encode(), digest_size=6).hexdigest()
+        self._sig_memo = (time.time(), sig)
+        return sig
+
     def status(self) -> dict:
         self.last_seen = time.time()
         try:
@@ -979,6 +1019,39 @@ def _handler(hub: Hub):
             except (BrokenPipeError, ConnectionResetError):  # the phone stopped waiting (a slow answer): nothing to do
                 self.close_connection = True
 
+        def _static(self, f: Path, data: bytes, ctype: str) -> None:
+            """A page file: zipped when the browser takes it (a third of the weight), with an ETag so a reload costs a 304
+            with no body; the next change shows at once (no-cache = always ask, never guess)."""
+            import gzip
+
+            st = f.stat()
+            etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+            packable = f.suffix in (".html", ".js", ".css", ".svg", ".json", ".webmanifest")
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.end_headers()
+                return
+            zipped = packable and "gzip" in (self.headers.get("Accept-Encoding") or "") and len(data) > 800
+            if zipped:
+                cache = hub.__dict__.setdefault("_gz", {})
+                if cache.get(f, ("",))[0] != etag:
+                    cache[f] = (etag, gzip.compress(data, 9))
+                data = cache[f][1]
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache" if packable else "public, max-age=604800")
+            self.send_header("Vary", "Accept-Encoding")
+            if zipped:
+                self.send_header("Content-Encoding", "gzip")
+            try:
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+
         def _authed(self) -> bool:
             got = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
             if not got and self.path.startswith("/api/camera/stream?"):  # an <img> can't send a header: the live camera
@@ -1044,7 +1117,7 @@ def _handler(hub: Hub):
                 data = f.read_bytes()
                 if old and f.suffix in (".html", ".js", ".css", ".webmanifest"):  # (its own links say /app/: now /app-old/)
                     data = data.replace(b"/app/", b"/app-old/")
-                return self._send(200, body=data, ctype=TYPES.get(f.suffix, "application/octet-stream"))
+                return self._static(f, data, TYPES.get(f.suffix, "application/octet-stream"))
             if self.path.startswith("/api/cloud/"):  # the Batman drive: files by ticket, thumbnails by key
                 from urllib.parse import parse_qs, urlparse
                 import mimetypes
@@ -1252,6 +1325,14 @@ def _handler(hub: Hub):
                                         "paused": presence.PAUSED.exists(),
                                         "timelapse": {"name": st["job"], "frames": timelapse.frames(),
                                                       "since": int(st["started"])} if st else None})
+            if self.path.startswith("/api/live"):  # held open until something the app shows changes (or 25 s): no polling
+                want = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("h", [""])[0]
+                end, sig = time.time() + 25, ""
+                while True:
+                    sig = hub.live_sig()
+                    if sig != want or time.time() >= end:
+                        return self._send(200, {"h": sig, "now": getattr(hub, "_now", None)})
+                    time.sleep(1.5)
             if self.path == "/api/slicing":  # what is being sliced right now (the printer page's progress card)
                 from batsy import slicer
 

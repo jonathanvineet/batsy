@@ -302,9 +302,31 @@ class Cockpit:
             self.wake.clear()
             if self.visible:
                 try:
-                    self.send("data", **payload(self.app))
+                    data = payload(self.app)
+                    sig = self._sig(data)
+                    if sig != self._last_sig or time.time() - self._last_sent > 12:  # nothing new: the window already shows it
+                        self._last_sig, self._last_sent = sig, time.time()
+                        self.send("data", **data)
                 except Exception:
                     log.exception("cockpit data")
+
+    _last_sig, _last_sent = "", 0.0
+
+    @staticmethod
+    def _sig(data: dict) -> str:
+        """What would look different in the window: not the timestamp, a CPU reading that moved a few percent, or a temperature
+        that moved a degree."""
+        import hashlib
+
+        d = {k: v for k, v in data.items() if k != "t"}
+        d["machines"] = [{**m, "cpu": round((m.get("cpu") or 0) / 10), "ram": round((m.get("ram") or 0) / 10)}
+                         for m in d.get("machines") or []]
+        pr = dict(d.get("printer") or {})
+        for k in ("hotend", "bed", "remaining_s"):
+            if pr.get(k) is not None:
+                pr[k] = round(pr[k] / (60 if k == "remaining_s" else 5))
+        d["printer"] = pr
+        return hashlib.blake2b(json.dumps(d, default=str, sort_keys=True).encode(), digest_size=8).hexdigest()
 
     def devices(self) -> list[dict]:
         """Everything Batsy can reach, up or down (Tailscale peers, the lights), refreshed every 20 s."""
