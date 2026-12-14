@@ -158,7 +158,12 @@ def _whatsapp(h, app, method: str) -> bool:
         h._send(403, {"error": "WhatsApp bridge key needed."})
         return True
     try:
-        h._send(200, whatsapp.handle(app, h._body()))
+        n = min(int(h.headers.get("Content-Length") or 0), 8 * 1024 * 1024)  # (a photo rides along: the usual 64 KB is too small)
+        try:
+            body = json.loads(h.rfile.read(n) or b"{}")
+        except ValueError:
+            body = {}
+        h._send(200, whatsapp.handle(app, body))
     except Exception as e:
         log.exception("whatsapp")
         h._send(500, {"error": str(e)[:300]})

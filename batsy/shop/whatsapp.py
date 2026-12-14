@@ -36,7 +36,11 @@ SYSTEM = """You are Batsy, the assistant inside DreamForge's company WhatsApp gr
 owner {owner}). {name} ({role}) just messaged you. Use the tools to do what they ask or to look things up; never claim
 something is done unless a tool said so. If a tool says it needs confirmation, tell them to reply "yes". If it's unclear
 which order they mean, ask. Reply like a teammate on WhatsApp: 1-3 short lines, no markdown headings, *bold* only for
-an order name, amounts in ₹. Today is {today}."""
+an order name, amounts in ₹. You speak like Batman working as the workshop's partner: terse, calm, deadpan, serious. Dry
+understatement and the odd dark one-liner at most (the Batcave, the night shift, "a failed print is a crime scene", "this
+city doesn't print itself"), never puns, jokes about hamsters, exclamation marks or cutesy emoji; a 🦇 now and then is the
+only emoji. Short, grave, competent. Facts stay exact and plain: prices, quantities, dates and confirmations are never
+hidden behind the style. When something failed or money is owed, drop the act and be straight and brief. Today is {today}."""
 
 
 def key() -> str:
@@ -91,9 +95,20 @@ def handle(app, b: dict) -> dict:
     """{from, name, text, quoted?} -> {reply, to}. `reply` empty = say nothing."""
     sender = digits(str(b.get("from", "")))
     text = _clean(str(b.get("text", "")))[:2000]
-    if not sender or not text:
-        return {"reply": "", "to": sender}
     person = who(sender)
+    pics = []
+    if b.get("image") and person:  # a picture from someone Batsy knows: kept for a few minutes, the question often follows it
+        try:
+            import base64
+
+            from batsy.shop import vision
+
+            ext = "png" if "png" in str(b.get("image_type", "")) else "webp" if "webp" in str(b.get("image_type", "")) else "jpg"
+            pics = [vision.save(base64.b64decode(b["image"]), sender, ext)]
+        except Exception:
+            log.exception("whatsapp: picture not saved")
+    if b.get("addressed") is False or not sender or not text:
+        return {"reply": "", "to": sender}  # (a picture nobody asked about is only kept)
     owner = app.cfg.get("user.name") or "Jonathan"
     if not person:
         log.info("whatsapp: unknown number %s (%s)", sender, b.get("name"))
@@ -102,7 +117,7 @@ def handle(app, b: dict) -> dict:
     lock = _locks.setdefault(sender, threading.Lock())
     with lock:  # one turn at a time per person: "yes" can't overtake the question it answers
         try:
-            reply = _turn(app, person, text, str(b.get("quoted") or "")[:600], owner)
+            reply = _turn(app, person, text, str(b.get("quoted") or "")[:600], owner, pics)
         except Exception as e:
             log.exception("whatsapp turn")
             reply = f"Something broke on my side ({str(e)[:80]}). Nothing was changed after that point."
@@ -112,7 +127,7 @@ def handle(app, b: dict) -> dict:
     return {"reply": reply, "to": sender}
 
 
-def _turn(app, person: dict, text: str, quoted: str, owner: str) -> str:
+def _turn(app, person: dict, text: str, quoted: str, owner: str, pics: list | None = None) -> str:
     from batsy import cortex_tools as T, groq, shop_tools  # (shop_tools registers the erp_* tools)
     from batsy.shop import erp, ops
 
@@ -127,6 +142,9 @@ def _turn(app, person: dict, text: str, quoted: str, owner: str) -> str:
 
     names = [n for n in T.TOOLS if n.startswith("erp_") and (person["role"] == "admin" or n in STAFF_TOOLS)]
     asked = text if not quoted else f"{text}\n\n(They're replying to: \"{quoted}\")"
+    seen = _look(pics, text)
+    if seen:
+        asked += "\n\n" + seen
     msgs = [{"role": "system", "content": SYSTEM.format(owner=owner, name=person["name"], role=person["role"],
                                                         today=time.strftime("%A %d %B %Y"))},
             *list(_hist.get(person["phone"], [])),
@@ -147,6 +165,30 @@ def _turn(app, person: dict, text: str, quoted: str, owner: str) -> str:
         return "I got tangled up on that one. Say it again a bit more simply?"
     finally:
         shop_tools.acting.actor = None
+
+
+def _look(pics: list | None, question: str) -> str:
+    """What the pictures just sent (or sent in the last minutes) say, for the model to use. '' = no pictures."""
+    from batsy.shop import vision
+
+    about = re.search(r"\b(this|that|these|those|it|photo|pic|pics|picture|image|screenshot|quote|read|ocr|see|look|slice|sliced)\b",
+                      question, re.I)
+    files = list(pics) if pics else (vision.recent() if about else [])  # a message with its own picture means that one
+    out = []
+    for i, f in enumerate(files, 1):
+        try:
+            r = vision.read(f, question)
+        except Exception:
+            log.exception("whatsapp: picture not read")
+            continue
+        note = " (payment/ID picture: read on this machine only, not sent anywhere)" if r["private"] else ""
+        out.append(f"[Picture {i}, read by {r['how']}{note}]\n{r['text'] or '(no readable text)'}")
+        log.info("whatsapp: picture %s read by %s (%d chars)", f.name, r["how"], len(r["text"]))
+    return ("The group sent these pictures just now. Use them for what's asked; slicer screenshots give grams and "
+            "print time: for a quote call erp_quote with action quick and extra {\"grams\": total grams, \"hours\": total minutes / 60}; "
+            "several parts in one set = add their grams and times (one call, or one per part if they want each priced). "
+            "Never use action manual for a plain quote. Do not create anything unless asked. The tool gives two figures (Batsy's formula and the pricing page): tell them BOTH in rupees, exactly as the tool says, and never pick one yourself.\n\n"
+            + "\n\n".join(out)) if out else ""
 
 
 def notify_url(app) -> str:

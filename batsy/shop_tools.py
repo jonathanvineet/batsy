@@ -54,7 +54,7 @@ def t_orders(app, action: str, ref: str = "", text: str = "", amount: float = 0,
     return _run(app, "orders", action, {"ref": ref, "confirm": confirm, "extra": extra}, **m)
 
 
-@tool("erp_quote", "Quote a job. action: manual (grams, hours) | model (a file path) | options (part number + extra settings) | status | reprice | quick. Labels what's an estimate, slicer figure or agreed price.",
+@tool("erp_quote", "Quote a job. For a price from grams and hours with no order (a slicer screenshot, \"how much for 5 g, 20 min?\") use action quick with extra {\"grams\": 5.72, \"hours\": 0.3, \"qty\": 1} (hours = minutes / 60). manual ADDS a part to an existing order (needs ref): never use it for a plain price. action: quick | manual | model (a file path) | options (part number + extra settings) | status | reprice. Labels what's an estimate, slicer figure or agreed price.",
       COMMON, ("action",), tags=WORDS, acts=True, needs=WORDS)
 def t_quote(app, action: str, ref: str = "", text: str = "", amount: float = 0, number: int = 0, qty: int = 1, confirm: bool = False, extra: str = "", **kw):
     m = {"manual": {"name": text, "qty": qty}, "model": {"path": text, "qty": qty}, "options": {"part": number, "qty": qty}, "status": {"part": number}}.get(action, {})
