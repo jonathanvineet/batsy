@@ -1750,6 +1750,9 @@ class Batsy:
             from batsy import health
 
             health.start(self)
+            from batsy import phonewatch
+
+            phonewatch.start(self)
         except Exception as e:
             log.warning("watchers: %s", e)
         ControlServer(self).start()
