@@ -122,6 +122,8 @@ def serve(h, app, method: str) -> bool:
     if not url.path.startswith("/api/shop"):
         return False
     q = {k: v[0] for k, v in parse_qs(url.query).items()}
+    if url.path == "/api/shop/whatsapp":  # n8n on the HP, with its own key: the sender's number says who it is
+        return _whatsapp(h, app, method)
     try:
         p = identify(app, h)
     except Denied as e:
@@ -145,6 +147,21 @@ def serve(h, app, method: str) -> bool:
         h._send(500, {"error": str(e)[:300]})
     if r is not None:
         h._send(200, r)
+    return True
+
+
+def _whatsapp(h, app, method: str) -> bool:
+    from batsy.shop import whatsapp
+
+    got = h.headers.get("X-Batsy-Key", "")
+    if method != "POST" or not (got and secrets.compare_digest(got, whatsapp.key())):
+        h._send(403, {"error": "WhatsApp bridge key needed."})
+        return True
+    try:
+        h._send(200, whatsapp.handle(app, h._body()))
+    except Exception as e:
+        log.exception("whatsapp")
+        h._send(500, {"error": str(e)[:300]})
     return True
 
 

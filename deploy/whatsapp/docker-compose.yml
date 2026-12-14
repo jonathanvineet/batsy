@@ -1,0 +1,47 @@
+# Batsy in the company WhatsApp group: WAHA (WhatsApp bridge, Batsy's own number) + n8n (the flow).
+# Runs on the HP (10.10.10.4). Batsy itself stays on the workstation (10.10.10.2:8765), reached over the cable.
+# Setup: README.md in this folder.
+services:
+  waha:
+    image: devlikeapro/waha:latest
+    restart: unless-stopped
+    ports: ["3000:3000"]
+    environment:
+      WHATSAPP_DEFAULT_ENGINE: GOWS          # light (no Chromium); supports groups, mentions, replies
+      WAHA_API_KEY: ${WAHA_API_KEY}
+      WAHA_DASHBOARD_USERNAME: admin
+      WAHA_DASHBOARD_PASSWORD: ${WAHA_DASHBOARD_PASSWORD}
+      WHATSAPP_SWAGGER_USERNAME: admin
+      WHATSAPP_SWAGGER_PASSWORD: ${WAHA_DASHBOARD_PASSWORD}
+      WHATSAPP_RESTART_ALL_SESSIONS: "True"  # the linked number comes back after a reboot
+      WHATSAPP_HOOK_URL: http://n8n:5678/webhook/waha
+      WHATSAPP_HOOK_EVENTS: message          # incoming only (not Batsy's own messages)
+      TZ: Asia/Kolkata
+    volumes:
+      - ./waha-sessions:/app/.sessions
+    mem_limit: 512m
+
+  n8n:
+    image: n8nio/n8n:latest
+    restart: unless-stopped
+    ports: ["5678:5678"]
+    environment:
+      N8N_HOST: 10.10.10.4
+      WEBHOOK_URL: http://10.10.10.4:5678/
+      N8N_SECURE_COOKIE: "false"             # plain http on the LAN / cable
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"  # the flow reads the settings below with $env
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      GENERIC_TIMEZONE: Asia/Kolkata
+      TZ: Asia/Kolkata
+      BATSY_URL: ${BATSY_URL}
+      BATSY_KEY: ${BATSY_KEY}
+      WAHA_URL: http://waha:3000
+      WAHA_API_KEY: ${WAHA_API_KEY}
+      WAHA_SESSION: default
+      WA_GROUP_ID: ${WA_GROUP_ID}
+    volumes:
+      - ./n8n-data:/home/node/.n8n
+      - ./workflow.json:/import/workflow.json:ro
+    depends_on: [waha]
+    mem_limit: 768m

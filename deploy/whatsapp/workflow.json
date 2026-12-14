@@ -1,0 +1,239 @@
+{
+ "name": "Batsy \u00b7 WhatsApp group",
+ "nodes": [
+  {
+   "id": "5b5efc07-3dd6-4480-8b4c-4a75d588f239",
+   "name": "WhatsApp message",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    0
+   ],
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "waha",
+    "responseMode": "onReceived",
+    "options": {}
+   },
+   "webhookId": "c3784385-b64b-4120-a6b2-026dea8b6fc5"
+  },
+  {
+   "id": "93033c6d-d4df-4b35-9b83-a699bbf671be",
+   "name": "Filter and identify",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    240,
+    0
+   ],
+   "parameters": {
+    "jsCode": "// Only the company group, only when Batsy is @-mentioned, called \"Batsy\", or replied to.\n// Works out who sent it as a phone number (WhatsApp now hides group members behind @lid ids).\nconst e = $input.first().json.body || $input.first().json;\nif (e.event !== 'message' && e.event !== 'message.any') return [];\nconst m = e.payload || {};\nif (m.fromMe) return [];\nconst chat = String(m.from || '');\nif (!chat.endsWith('@g.us')) return [];\nconst GROUP = $env.WA_GROUP_ID || '';\nif (!GROUP) { console.log('[batsy] no WA_GROUP_ID set; a message came from group', chat); return []; }\nif (chat !== GROUP) return [];\n\nconst WAHA = $env.WAHA_URL || 'http://waha:3000';\nconst S = $env.WAHA_SESSION || 'default';\nconst H = { 'X-Api-Key': $env.WAHA_API_KEY };\nconst get = (path) => this.helpers.httpRequest({ method: 'GET', url: WAHA + path, headers: H, json: true });\nconst st = $getWorkflowStaticData('global');\n\n// Batsy's own ids (phone and lid), looked up once\nif (!st.botIds || !st.botIds.length) {\n  const me = await get(`/api/sessions/${S}/me`);\n  const ids = [me.id];\n  try { const l = await get(`/api/${S}/lids/pn/${me.id.split('@')[0]}`); if (l && l.lid) ids.push(l.lid); } catch (err) {}\n  if (me.lid) ids.push(me.lid);\n  st.botIds = [...new Set(ids.filter(Boolean))];\n}\nconst botDigits = st.botIds.map((x) => x.split('@')[0]);\nconst body = String(m.body || '');\nconst replyTo = m.replyTo || {};\nconst mentioned = botDigits.some((d) => body.includes('@' + d));\nconst named = /\\bbatsy\\b/i.test(body);\nconst repliedToBot = !!replyTo.participant && st.botIds.includes(replyTo.participant);\nif (!(mentioned || named || repliedToBot)) return [];\n\n// the sender as a phone number\nconst participant = String(m.participant || m.author || (m._data && m._data.Info && m._data.Info.Sender) || '');\nlet phone = participant;\nif (participant.endsWith('@lid')) {\n  try { const r = await get(`/api/${S}/lids/${encodeURIComponent(participant)}`); if (r && r.pn) phone = r.pn; } catch (err) {}\n}\nconst pushName = m.notifyName || (m._data && (m._data.notifyName || (m._data.Info && m._data.Info.PushName))) || '';\n\nreturn [{ json: {\n  from: phone.split('@')[0], name: pushName, text: body, quoted: replyTo.body || '',\n  msgId: m.id, chatId: chat, participant,\n} }];"
+   }
+  },
+  {
+   "id": "ce48c50a-2c1b-449c-b44d-a736b407c2ab",
+   "name": "Ask Batsy",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    480,
+    0
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "={{ $env.BATSY_URL }}/api/shop/whatsapp",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "X-Batsy-Key",
+       "value": "={{ $env.BATSY_KEY }}"
+      }
+     ]
+    },
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify({ from: $json.from, name: $json.name, text: $json.text, quoted: $json.quoted }) }}",
+    "options": {
+     "timeout": 120000
+    }
+   }
+  },
+  {
+   "id": "36f24c4a-df38-488b-9c15-13f03b4f81eb",
+   "name": "Build reply",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    720,
+    0
+   ],
+   "parameters": {
+    "jsCode": "// Batsy's answer back into the group: quoting the message, @-ing whoever asked.\nconst r = $input.first().json;\nif (!r.reply) return [];\nconst src = $('Filter and identify').first().json;\nconst tag = src.participant.split('@')[0];\nreturn [{ json: {\n  session: $env.WAHA_SESSION || 'default',\n  chatId: src.chatId,\n  reply_to: src.msgId,\n  text: `@${tag} ${r.reply}`,\n  mentions: [src.participant],\n} }];"
+   }
+  },
+  {
+   "id": "c0147f7b-7b68-450f-b396-4da7fe4b69be",
+   "name": "Reply in group",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    960,
+    0
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "={{ $env.WAHA_URL }}/api/sendText",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "X-Api-Key",
+       "value": "={{ $env.WAHA_API_KEY }}"
+      }
+     ]
+    },
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify($json) }}",
+    "options": {
+     "timeout": 30000
+    }
+   }
+  },
+  {
+   "id": "8eb28b0d-a3ad-4c27-8dda-689d62dda6d4",
+   "name": "Batsy says",
+   "type": "n8n-nodes-base.webhook",
+   "typeVersion": 2,
+   "position": [
+    0,
+    260
+   ],
+   "parameters": {
+    "httpMethod": "POST",
+    "path": "batsy-says",
+    "responseMode": "onReceived",
+    "options": {}
+   },
+   "webhookId": "3dd0f238-ba1c-4c18-868b-feaa88965a7d"
+  },
+  {
+   "id": "a76b2f09-1b80-4e5b-9cdb-544e3007f34e",
+   "name": "Check key",
+   "type": "n8n-nodes-base.code",
+   "typeVersion": 2,
+   "position": [
+    240,
+    260
+   ],
+   "parameters": {
+    "jsCode": "// Batsy posting on her own (a print finished, a new order): POST /webhook/batsy-says {text}, header X-Batsy-Key.\nconst i = $input.first().json;\nconst key = (i.headers || {})['x-batsy-key'];\nif (!key || key !== $env.BATSY_KEY) return [];\nconst text = String((i.body || {}).text || '').slice(0, 3000);\nif (!text || !$env.WA_GROUP_ID) return [];\nreturn [{ json: { session: $env.WAHA_SESSION || 'default', chatId: $env.WA_GROUP_ID, text } }];"
+   }
+  },
+  {
+   "id": "43e9cdb8-5a80-4281-89fd-d17081ec959f",
+   "name": "Post to group",
+   "type": "n8n-nodes-base.httpRequest",
+   "typeVersion": 4.2,
+   "position": [
+    480,
+    260
+   ],
+   "parameters": {
+    "method": "POST",
+    "url": "={{ $env.WAHA_URL }}/api/sendText",
+    "sendHeaders": true,
+    "headerParameters": {
+     "parameters": [
+      {
+       "name": "X-Api-Key",
+       "value": "={{ $env.WAHA_API_KEY }}"
+      }
+     ]
+    },
+    "sendBody": true,
+    "specifyBody": "json",
+    "jsonBody": "={{ JSON.stringify($json) }}",
+    "options": {
+     "timeout": 30000
+    }
+   }
+  }
+ ],
+ "connections": {
+  "WhatsApp message": {
+   "main": [
+    [
+     {
+      "node": "Filter and identify",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Filter and identify": {
+   "main": [
+    [
+     {
+      "node": "Ask Batsy",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Ask Batsy": {
+   "main": [
+    [
+     {
+      "node": "Build reply",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Build reply": {
+   "main": [
+    [
+     {
+      "node": "Reply in group",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Batsy says": {
+   "main": [
+    [
+     {
+      "node": "Check key",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  },
+  "Check key": {
+   "main": [
+    [
+     {
+      "node": "Post to group",
+      "type": "main",
+      "index": 0
+     }
+    ]
+   ]
+  }
+ },
+ "active": false,
+ "settings": {
+  "executionOrder": "v1"
+ },
+ "id": "batsyWhatsApp01",
+ "pinData": {}
+}

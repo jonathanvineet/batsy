@@ -5,6 +5,7 @@
   batsy shop ask "question"         the business brain (local model, Claude Code when it's hard)
   batsy shop key                    PrintDesk Pro's proxy key (its .env.local BATSY_SHOP_KEY)
   batsy shop staff add LOGIN NAME   let a tailnet login use PrintDesk (staff); `staff admin LOGIN NAME`; `staff rm LOGIN`
+  batsy shop whatsapp add PHONE NAME [--admin]   who may talk to Batsy in the WhatsApp group; `whatsapp` lists, `rm PHONE`, `key`
   batsy shop supabase --env FILE    Supabase credentials for when PrintDesk's site isn't running (SUPABASE_URL +
                                     SUPABASE_SERVICE_ROLE_KEY from that .env and the .env.local beside it). While
                                     the site runs, Batsy goes through its cached database gateway instead.
@@ -153,6 +154,22 @@ def main(argv: list[str]) -> None:
         from batsy.shop import erp, supplyguard
 
         print(erp.spoken(supplyguard.status())[0])
+    elif cmd == "whatsapp":  # batsy shop whatsapp [list | add PHONE NAME [--admin] | rm PHONE | key]
+        from batsy.shop import whatsapp
+
+        sub = argv[1] if len(argv) > 1 else "list"
+        if sub == "add" and len(argv) >= 4:
+            r = whatsapp.add(argv[2], " ".join(a for a in argv[3:] if a != "--admin"), "admin" if "--admin" in argv else "staff")
+            print(f"{r['name']} ({r['role']}) on +{r['phone']}")
+        elif sub in ("rm", "remove") and len(argv) >= 3:
+            whatsapp.remove(argv[2])
+            print("removed")
+        elif sub == "key":
+            print(whatsapp.key())
+        else:
+            for p in whatsapp.people():
+                print(f"+{p['phone']:<14} {p['role']:<6} {p['name']}")
+            print("add: batsy shop whatsapp add 9198xxxxxxxx \"Name\" [--admin]")
     elif cmd == "import-supabase":
         env = argv[argv.index("--env") + 1] if "--env" in argv else None
         print(import_supabase(env))

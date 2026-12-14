@@ -3,6 +3,7 @@ Every tool returns the receipt's honest state in words (drafted / needs your OK 
 and 'completed' only when the system of record confirmed it."""
 import json
 import re
+import threading
 
 from batsy.cortex_tools import _s, tool
 from batsy.shop import erp, ops
@@ -12,8 +13,16 @@ WORDS = (r"order|orders|quote|quotes|slice|reslice|print|printing|queue|printer|
          r"post|caption|hashtag|calendar|story|carousel|confirm|approve|reprint|filament|stl|expense|rates?|erp|dreamforge|printdesk")
 
 
+class _As(threading.local):
+    actor: dict | None = None
+
+
+acting = _As()  # set for one turn by a path that knows who's asking (shop/whatsapp.py: the sender, as staff or admin)
+
+
 def _actor(app) -> dict:
-    return erp.person("Jonathan", "admin")  # the workstation's voice and text are the admin; the web path passes its own
+    # the workstation's voice and text are the admin; the web path passes its own; WhatsApp sets `acting` for its turn
+    return acting.actor or erp.person("Jonathan", "admin")
 
 
 def _run(app, group: str, action: str, args: dict, **named):
