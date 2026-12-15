@@ -15,6 +15,7 @@ WORDS = (r"order|orders|quote|quotes|slice|reslice|print|printing|queue|printer|
 
 class _As(threading.local):
     actor: dict | None = None
+    files: list | None = None  # files this turn wants posted with the reply (the WhatsApp group)
 
 
 acting = _As()  # set for one turn by a path that knows who's asking (shop/whatsapp.py: the sender, as staff or admin)
@@ -101,3 +102,112 @@ def t_social(app, action: str, ref: str = "", text: str = "", when: str = "", co
     m = {"draft": {"caption": text, "when": when}, "revise": {"id": ref, "when": when, **({"caption": text} if text else {})},
          "models": {"topic": text}, "capability": {"what": text}}.get(action, {"id": ref} if ref else {})
     return _run(app, "social", action, {"confirm": confirm, "extra": extra}, **m)
+
+
+@tool("erp_followup", "Follow-ups in the company group. action add: ref = who (a team member's name), text = what they must do, number = minutes from now until Batsy texts them in the group asking for an update (60 if no time was given; for a deadline ask a bit before it). She texts the group tagging them; if they write nothing for an hour after that, she phones them for an update. action list = what is being followed. action cancel (ref = the person, or empty for all) / done (the same: the work is finished).",
+      {"action": _s("add | list | cancel | done"), "ref": _s("the team member's name"), "text": _s("what they must do"),
+       "number": {"type": "integer"}}, ("action",), tags=WORDS + r"|remind|reminder|track|follow|update|deadline|chase", acts=True, needs=WORDS + r"|remind|track|follow")
+def t_followup(app, action: str, ref: str = "", text: str = "", number: int = 0, **kw):
+    from batsy.shop import followup
+
+    me = _actor(app)
+    if action == "list":
+        rows = followup.open_items()
+        if not rows:
+            return "Nothing is being followed.", False
+        return "; ".join(f"{r['name']}: {r['what']} ({'asks ' + followup.when_text(r['due']) if r['state'] == 'waiting' else 'asked, waiting for a reply'})"
+                         for r in rows), False
+    if action in ("cancel", "done"):
+        n = followup.finish(ref, "cancelled" if action == "cancel" else "done")
+        return (f"Stopped following {n} item(s)." if n else "Nothing to stop."), bool(n)
+    who = followup.person(ref) or (followup.person(me["name"]) if not ref else None)
+    if not who:
+        return f"I don't know who {ref or 'that'} is in the group. Say their name.", False
+    r = followup.add(who, text, number or 60, me["name"])
+    return (f"Got it. I'll text {who['name']} in the group at {followup.when_text(r['due'])} about: {r['what']}. "
+            "If they haven't written back an hour after that, I'll phone them."), True
+
+
+@tool("erp_hackathons", "The hackathon radar. Every morning Batsy checks about 25 hackathon and competition sites (5-7 AM) and posts the best ones in the World's Finest group at 9 AM. Always give the link of every event you mention (it is in the result), dates as DD-MM-YYYY. action check = run the check now (value = one source name to read only that site, e.g. 'DoraHacks') (takes a few minutes: say so, the answer is posted in the group when it is done); list = the best ones stored right now, or only those that fit a question (value = 'in person', 'hardware', 'blockchain', 'India', a name: 'IRL' / in person / offline means mode offline or hybrid); queue = put a hackathon on the WATCH LIST (the user says 'put it on que', 'queue it', 'shortlist it', 'keep an eye on it': it looks good and she should watch it: remind in its last 3 days before the deadline and say if its deadline or prize changes); call it DIRECTLY, never call list first (that would replace the list the number refers to) (value = its number from the last list, 'the 1st one', its name, or a link to it: a link works for any event, e.g. a DoraHacks one; she reminds the group in the last 3 days before its deadline); unqueue = take it off; queued = what is on the watch list; post = post the digest to the World's Finest group now; prefs = show the settings; set = change one: key interests (comma list, e.g. 'hardware, blockchain, ai'), min_prize (dollars), top (how many per digest), digest_hour, travel_funded (yes/no), add_source (value 'Name | https://url'), remove_source (the name).",
+      {"action": _s("check | list | queue | unqueue | queued | post | prefs | set"), "key": _s("for set: interests | min_prize | top | digest_hour | travel_funded | add_source | remove_source"),
+       "value": _s("the new value")}, ("action",), tags=r"hackathon|hack|competition|challenge|prize|buildathon|radar", acts=True, needs=r"hackathon|competition|challenge|radar")
+def t_hackathons(app, action: str, key: str = "", value: str = "", **kw):
+    from batsy.shop import hackathons as hk
+
+    if action == "list":
+        q = (value or key or "").strip()
+        top = hk.search(q, 8) if q else hk.balanced(8)
+        hk.remember(top)
+        if not top:
+            return (f"Nothing stored matches '{q}'." if q else "Nothing stored yet. Say 'check hackathons now'."), False
+        return "\n\n".join(f"{i}. {hk.line(h)}" for i, h in enumerate(top, 1)), False
+    if action == "check":
+        import threading
+
+        def work():
+            try:
+                hk.check(app, value or key)
+                hk.digest(app, post=True)
+                pass
+            except Exception:
+                import logging
+                logging.getLogger("batsy.hackathons").exception("check now")
+
+        threading.Thread(target=work, daemon=True, name="hackathons-now").start()
+        return "Checking the hackathon sites now. It takes a few minutes, and I'll post the best ones in World's Finest when it is done.", True
+    if action == "queue":
+        return hk.queue(value or key), True
+    if action == "unqueue":
+        return hk.queue(value or key, False), True
+    if action == "queued":
+        q = hk.queued()
+        return ("\n\n".join(f"{i}. {hk.line(h)}" for i, h in enumerate(q, 1)) if q else "The queue is empty."), False
+    if action == "post":
+        return hk.digest(app, post=True)[:300], True
+    p = hk.prefs()
+    if action == "prefs":
+        return (f"Interests: {', '.join(p['interests'])}. Minimum prize ${p['min_prize_usd']}. Top {p['top']} per digest at {p['digest_hour']} AM "
+                f"(check between {p['check_hours'][0]} and {p['check_hours'][-1] + 1} AM). Travel funded preferred: {'yes' if p['prefer_travel_funded'] else 'no'}. "
+                f"{len(p['sources'])} sources: {', '.join(p['sources'])}."), False
+    k, v = (key or "").lower().strip(), (value or "").strip()
+    try:
+        if k == "interests":
+            p["interests"] = [x.strip() for x in v.split(",") if x.strip()]
+        elif k in ("min_prize", "min_prize_usd"):
+            p["min_prize_usd"] = float(re.sub(r"[^\d.]", "", v))
+        elif k == "top":
+            p["top"] = max(1, min(15, int(v)))
+        elif k == "digest_hour":
+            p["digest_hour"] = max(0, min(23, int(v)))
+        elif k == "travel_funded":
+            p["prefer_travel_funded"] = v.lower() in ("yes", "true", "1", "y")
+        elif k == "add_source":
+            name, _, url = v.partition("|")
+            if not url.strip().startswith("http"):
+                return "Say it as: Name | https://address", False
+            p["sources"][name.strip()] = url.strip()
+        elif k == "remove_source":
+            if p["sources"].pop(v, None) is None:
+                return f"No source called {v}.", False
+        else:
+            return "I can change interests, min_prize, top, digest_hour, travel_funded, add_source or remove_source.", False
+    except ValueError:
+        return "I couldn't read that value.", False
+    hk.save_prefs(p)
+    hk._note(p)
+    return f"Saved: {k} = {v}.", True
+
+
+@tool("erp_sendfile", "Send a file into the company group: 'send the slicer presets' (what = presets, or process presets / filament presets), a timelapse ('the Left Horn timelapse', 'the latest timelapse'), or the shop's order files ('the gcode for the Face Shell', 'the stl of the right horn'), or a live camera picture of the print ('the latest image / photo of the print', what = 'photo of the print'; this is a picture, NOT a timelapse video). Only those: never any other file on the machine. The file is posted in the group with the reply; say in one line what is being sent.",
+      {"what": _s("what to send: presets | a timelapse by name | a gcode/stl by part name")}, ("what",),
+      tags=r"send|share|post|presets?|profiles?|gcode|stl|timelapse|video|file|image|photo|picture|pull up", acts=True, needs=r"send|share|post")
+def t_sendfile(app, what: str, **kw):
+    from batsy.shop import sendfile
+
+    got = sendfile.pick(what)
+    if isinstance(got, str):
+        return got, False
+    if acting.files is None:
+        return "I can only post files from the group chat.", False
+    acting.files.append(sendfile.payload(got))
+    return f"Posting {got['about']} in the group.", True

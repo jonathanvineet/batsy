@@ -1,5 +1,5 @@
 {
-  "name": "Batsy \u00b7 WhatsApp group",
+  "name": "Batsy · WhatsApp group",
   "nodes": [
     {
       "id": "5b5efc07-3dd6-4480-8b4c-4a75d588f239",
@@ -28,7 +28,7 @@
         0
       ],
       "parameters": {
-        "jsCode": "// Only the company group, and only when Batsy is @-tagged.\n// Works out who sent it as a phone number (WhatsApp now hides group members behind @lid ids).\nconst e = $input.first().json.body || $input.first().json;\nif (e.event !== 'message' && e.event !== 'message.any') return [];\nconst m = e.payload || {};\nif (m.fromMe) return [];\nconst chat = String(m.from || '');\nif (!chat.endsWith('@g.us')) return [];\nconst GROUP = $env.WA_GROUP_ID || '';\nif (!GROUP) { console.log('[batsy] no WA_GROUP_ID set; a message came from group', chat); return []; }\nif (chat !== GROUP) return [];\n\nconst WAHA = $env.WAHA_URL || 'http://waha:3000';\nconst S = $env.WAHA_SESSION || 'default';\nconst H = { 'X-Api-Key': $env.WAHA_API_KEY };\nconst get = (path) => this.helpers.httpRequest({ method: 'GET', url: WAHA + path, headers: H, json: true, timeout: 4000 });\nconst st = $getWorkflowStaticData('global');\n\n// Batsy's own ids (phone and lid), looked up once\nif (!st.botIds || !st.botIds.length) {\n  const me = await get(`/api/sessions/${S}/me`);\n  const ids = [me.id];\n  try { const l = await get(`/api/${S}/lids/pn/${me.id.split('@')[0]}`); if (l && l.lid) ids.push(l.lid); } catch (err) {}\n  if (me.lid) ids.push(me.lid);\n  st.botIds = [...new Set(ids.filter(Boolean))];\n}\nconst botDigits = st.botIds.map((x) => x.split('@')[0]);\nconst body = String(m.body || '');\nconst replyTo = m.replyTo || {};\nconst mentioned = botDigits.some((d) => body.includes('@' + d));\nconst named = /\\bbatsy\\b/i.test(body);\nconst repliedToBot = !!replyTo.participant && st.botIds.includes(replyTo.participant);\nconst addressed = mentioned;   // only an @tag of Batsy: not her name in a sentence, not a reply to one of her messages\n// a picture (a slicer screenshot, a photo of a print): fetched here and sent along, even when nobody tagged Batsy,\n// because the question usually comes in the next message (\"quote this\").\nconst media = m.media || {};\nconst isImage = !!m.hasMedia && /^image\\//.test(String(media.mimetype || ''));\nif (!addressed && !isImage) return [];\nlet image = '', imageType = '';\nif (isImage) {\n  try {\n    let url = media.url ? WAHA + new URL(media.url).pathname : `${WAHA}/api/files/${S}/${media.filename}`;\n    const buf = await this.helpers.httpRequest({ method: 'GET', url, headers: H, encoding: 'arraybuffer', returnFullResponse: false });\n    image = Buffer.from(buf).toString('base64');\n    imageType = String(media.mimetype);\n  } catch (err) { console.log('[batsy] picture not fetched:', String(err).slice(0, 120)); }\n}\n\n// \"@batsy quote this\" as a reply to somebody's photo: the photo is the replied-to message (WAHA keeps every photo it got)\nif (!image && addressed && replyTo.id && replyTo.hasMedia && /^image\\//.test(String((replyTo.media || {}).mimetype || ''))) {\n  const mt = String(replyTo.media.mimetype);\n  const ext = mt.includes('png') ? 'png' : mt.includes('webp') ? 'webp' : 'jpeg';\n  const grab = async (url) => Buffer.from(await this.helpers.httpRequest({ method: 'GET', url, headers: H, encoding: 'arraybuffer' })).toString('base64');\n  try {\n    image = await grab(`${WAHA}/api/files/${S}/${replyTo.id}.${ext}`);   // WAHA already has it (it came in while linked)\n  } catch (err) {\n    try {  // older photo: ask WAHA to download it now, then take the file it made\n      const got = await get(`/api/${S}/chats/${encodeURIComponent(chat)}/messages/${replyTo.id}?downloadMedia=true`);\n      if (got && got.media && got.media.url) image = await grab(WAHA + new URL(got.media.url).pathname);\n    } catch (err2) { console.log('[batsy] replied-to picture not fetched:', String(err2).slice(0, 120)); }\n  }\n  if (image) imageType = mt;\n}\n\n// the sender as a phone number\nconst participant = String(m.participant || m.author || (m._data && m._data.Info && m._data.Info.Sender) || '');\nlet phone = participant;\nif (participant.endsWith('@lid')) {\n  // asked once per person and remembered: WAHA can be slow, and the \"on it\" must not wait for it\n  st.lids = st.lids || {};\n  const ask = async (path, ms) => this.helpers.httpRequest({ method: 'GET', url: WAHA + path, headers: H, json: true, timeout: ms });\n  if (!st.lids[participant]) {  // the whole list in one call (fast), then the one id, each tried twice: WAHA is sometimes slow\n    for (let i = 0; i < 2 && !st.lids[participant]; i++) {\n      try { for (const x of (await ask(`/api/${S}/lids?limit=5000`, 15000)) || []) if (x.lid && x.pn) st.lids[x.lid] = x.pn; } catch (err) {}\n      if (st.lids[participant]) break;\n      try { const r = await ask(`/api/${S}/lids/${encodeURIComponent(participant)}`, 15000); if (r && r.pn) st.lids[participant] = r.pn; } catch (err) {}\n    }\n  }\n  if (!st.lids[participant]) { console.log('[batsy] could not tell who', participant, 'is: said nothing'); return []; }  // never tell a teammate \"I don't know this number\" because a lookup was slow\n  phone = st.lids[participant];\n}\nconst pushName = m.notifyName || (m._data && (m._data.notifyName || (m._data.Info && m._data.Info.PushName))) || '';\n\nreturn [{ json: {\n  from: phone.split('@')[0], name: pushName, text: body || (m.caption || ''), quoted: replyTo.body || '',\n  addressed, image, image_type: imageType,\n  msgId: m.id, chatId: chat, participant,\n} }];"
+        "jsCode": "// Only the company group, and only when Batsy is @-tagged.\n// Works out who sent it as a phone number (WhatsApp now hides group members behind @lid ids).\nconst e = $input.first().json.body || $input.first().json;\nif (e.event !== 'message' && e.event !== 'message.any') return [];\nconst m = e.payload || {};\nif (m.fromMe) return [];\nconst chat = String(m.from || '');\nif (!chat.endsWith('@g.us')) return [];\nconst GROUP = $env.WA_GROUP_ID || '';\nif (!GROUP) { console.log('[batsy] no WA_GROUP_ID set; a message came from group', chat); return []; }\nconst FINEST = '120363415997588959@g.us';   // World\\u2019s Finest: the hackathon group (tagged messages only)\nconst isFinest = chat === FINEST;\nif (chat !== GROUP && !isFinest) return [];\n\nconst WAHA = $env.WAHA_URL || 'http://waha:3000';\nconst S = $env.WAHA_SESSION || 'default';\nconst H = { 'X-Api-Key': $env.WAHA_API_KEY };\nconst get = (path) => this.helpers.httpRequest({ method: 'GET', url: WAHA + path, headers: H, json: true, timeout: 4000 });\nconst st = $getWorkflowStaticData('global');\n\n// Batsy's own ids (phone and lid), looked up once\nif (!st.botIds || !st.botIds.length) {\n  const me = await get(`/api/sessions/${S}/me`);\n  const ids = [me.id];\n  try { const l = await get(`/api/${S}/lids/pn/${me.id.split('@')[0]}`); if (l && l.lid) ids.push(l.lid); } catch (err) {}\n  if (me.lid) ids.push(me.lid);\n  st.botIds = [...new Set(ids.filter(Boolean))];\n}\nconst botDigits = st.botIds.map((x) => x.split('@')[0]);\nconst body = String(m.body || '');\nconst replyTo = m.replyTo || {};\nconst mentioned = botDigits.some((d) => body.includes('@' + d));\nconst named = /\\bbatsy\\b/i.test(body);\nconst repliedToBot = !!replyTo.participant && st.botIds.includes(replyTo.participant);\nconst addressed = mentioned;   // only an @tag of Batsy: not her name in a sentence, not a reply to one of her messages\n// a picture (a slicer screenshot, a photo of a print): fetched here and sent along, even when nobody tagged Batsy,\n// because the question usually comes in the next message (\"quote this\").\nconst media = m.media || {};\nconst isImage = !!m.hasMedia && /^image\\//.test(String(media.mimetype || ''));\nconst seenOnly = !addressed && !isImage;\nif (isFinest && !addressed) return [];   // in World\\u2019s Finest only a tag is answered; nothing else is read   // not for Batsy: only noted that this person wrote (a follow-up waits for their reply); the words are not sent\nlet image = '', imageType = '';\nif (isImage) {\n  try {\n    let url = media.url ? WAHA + new URL(media.url).pathname : `${WAHA}/api/files/${S}/${media.filename}`;\n    const buf = await this.helpers.httpRequest({ method: 'GET', url, headers: H, encoding: 'arraybuffer', returnFullResponse: false });\n    image = Buffer.from(buf).toString('base64');\n    imageType = String(media.mimetype);\n  } catch (err) { console.log('[batsy] picture not fetched:', String(err).slice(0, 120)); }\n}\n\n// \"@batsy quote this\" as a reply to somebody's photo: the photo is the replied-to message (WAHA keeps every photo it got)\nif (!image && addressed && replyTo.id && replyTo.hasMedia && /^image\\//.test(String((replyTo.media || {}).mimetype || ''))) {\n  const mt = String(replyTo.media.mimetype);\n  const ext = mt.includes('png') ? 'png' : mt.includes('webp') ? 'webp' : 'jpeg';\n  const grab = async (url) => Buffer.from(await this.helpers.httpRequest({ method: 'GET', url, headers: H, encoding: 'arraybuffer' })).toString('base64');\n  try {\n    image = await grab(`${WAHA}/api/files/${S}/${replyTo.id}.${ext}`);   // WAHA already has it (it came in while linked)\n  } catch (err) {\n    try {  // older photo: ask WAHA to download it now, then take the file it made\n      const got = await get(`/api/${S}/chats/${encodeURIComponent(chat)}/messages/${replyTo.id}?downloadMedia=true`);\n      if (got && got.media && got.media.url) image = await grab(WAHA + new URL(got.media.url).pathname);\n    } catch (err2) { console.log('[batsy] replied-to picture not fetched:', String(err2).slice(0, 120)); }\n  }\n  if (image) imageType = mt;\n}\n\n// the sender as a phone number\nconst participant = String(m.participant || m.author || (m._data && m._data.Info && m._data.Info.Sender) || '');\nlet phone = participant;\nif (participant.endsWith('@lid')) {\n  // asked once per person and remembered: WAHA can be slow, and the \"on it\" must not wait for it\n  st.lids = st.lids || {};\n  const ask = async (path, ms) => this.helpers.httpRequest({ method: 'GET', url: WAHA + path, headers: H, json: true, timeout: ms });\n  if (!st.lids[participant]) {  // the whole list in one call (fast), then the one id, each tried twice: WAHA is sometimes slow\n    for (let i = 0; i < 2 && !st.lids[participant]; i++) {\n      try { for (const x of (await ask(`/api/${S}/lids?limit=5000`, 15000)) || []) if (x.lid && x.pn) st.lids[x.lid] = x.pn; } catch (err) {}\n      if (st.lids[participant]) break;\n      try { const r = await ask(`/api/${S}/lids/${encodeURIComponent(participant)}`, 15000); if (r && r.pn) st.lids[participant] = r.pn; } catch (err) {}\n    }\n  }\n  if (!st.lids[participant]) { console.log('[batsy] could not tell who', participant, 'is: said nothing'); return []; }  // never tell a teammate \"I don't know this number\" because a lookup was slow\n  phone = st.lids[participant];\n}\n// whose message was replied to (\"@batsy track this\" on somebody's message): as a phone number\nlet quotedFrom = '';\nconst qp = String(replyTo.participant || '');\nif (!seenOnly && qp) { quotedFrom = qp.endsWith('@lid') ? ((st.lids || {})[qp] || '') : qp; quotedFrom = quotedFrom.split('@')[0]; }\nconst pushName = m.notifyName || (m._data && (m._data.notifyName || (m._data.Info && m._data.Info.PushName))) || '';\n\n// a bare tag (\"@batsy\" and nothing else): the request is that person's message just before it\nlet text = body || (m.caption || '');\nif (addressed && !text.replace(/@\\d+/g, '').trim() && !image) {\n  try {\n    const recent = await get(`/api/${S}/chats/${encodeURIComponent(chat)}/messages?limit=8&downloadMedia=false`);\n    const prev = (recent || []).find((x) => !x.fromMe && x.id !== m.id && String(x.participant || x.author || '') === participant && String(x.body || '').trim() && !/^@\\d+\\s*$/.test(String(x.body).trim()) && (m.timestamp - x.timestamp) < 300);\n    if (prev) text = String(prev.body);\n  } catch (err) {}\n}\n\nreturn [{ json: {\n  from: phone.split('@')[0], name: pushName, text, quoted: seenOnly ? '' : (replyTo.body || ''),\n  addressed, seen_only: seenOnly, quoted_from: quotedFrom, image, image_type: imageType,\n  msgId: m.id, chatId: chat, participant, group: isFinest ? 'finest' : '',\n} }];"
       }
     },
     {
@@ -54,7 +54,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ from: $json.from, name: $json.name, text: $json.text, quoted: $json.quoted, addressed: $json.addressed, image: $json.image, image_type: $json.image_type }) }}",
+        "jsonBody": "={{ JSON.stringify({ from: $json.from, name: $json.name, text: $json.text, quoted: $json.quoted, addressed: $json.addressed, image: $json.image, image_type: $json.image_type, seen_only: $json.seen_only, quoted_from: $json.quoted_from, group: $json.group }) }}",
         "options": {
           "timeout": 120000
         }
@@ -129,7 +129,7 @@
         260
       ],
       "parameters": {
-        "jsCode": "// Batsy posting on her own (a print finished, a new order): POST /webhook/batsy-says {text}, header X-Batsy-Key.\nconst i = $input.first().json;\nconst key = (i.headers || {})['x-batsy-key'];\nif (!key || key !== $env.BATSY_KEY) return [];\nconst text = String((i.body || {}).text || '').slice(0, 3000);\nif (!text || !$env.WA_GROUP_ID) return [];\nreturn [{ json: { session: $env.WAHA_SESSION || 'default', chatId: $env.WA_GROUP_ID, text } }];"
+        "jsCode": "// Batsy posting on her own (a print finished, a new order): POST /webhook/batsy-says {text}, header X-Batsy-Key.\nconst i = $input.first().json;\nconst key = (i.headers || {})['x-batsy-key'];\nif (!key || key !== $env.BATSY_KEY) return [];\nconst text = String((i.body || {}).text || '').slice(0, 3000);\nif (!text || !$env.WA_GROUP_ID) return [];\nconst FINEST = '120363415997588959@g.us';   // World\\u2019s Finest: the hackathon digest\nconst chat = String((i.body || {}).group || '') === 'finest' ? FINEST : $env.WA_GROUP_ID;\nconst out = { session: $env.WAHA_SESSION || 'default', chatId: chat, text };\nconst who = String((i.body || {}).mention || '').replace(/\\D/g, '');   // an @tag of one person (a follow-up)\nif (who) { out.text = `@${who} ${text}`; out.mentions = [`${who}@c.us`]; }\nreturn [{ json: out }];"
       }
     },
     {
@@ -202,6 +202,48 @@
         740,
         -220
       ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Files Batsy wants in the group (her presets, a timelapse, a gcode): one item each, the first quoting the question.\nconst r = $input.first().json;\nconst files = Array.isArray(r.files) ? r.files : [];\nif (!files.length) return [];\nconst src = $('Filter and identify').first().json;\nreturn files.map((f, i) => ({ json: {\n  session: $env.WAHA_SESSION || 'default', chatId: src.chatId, reply_to: i === 0 ? src.msgId : undefined,\n  file: { mimetype: f.mime, filename: f.name, data: f.data },\n} }));"
+      },
+      "id": "batsySendFiles01",
+      "name": "Files to send",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WAHA_URL }}/api/sendFile",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "={{ $env.WAHA_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "batsySendFiles02",
+      "name": "Post file",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        200
+      ]
     }
   ],
   "connections": {
@@ -237,6 +279,11 @@
         [
           {
             "node": "Build reply",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Files to send",
             "type": "main",
             "index": 0
           }
@@ -281,6 +328,17 @@
         [
           {
             "node": "Say thinking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Files to send": {
+      "main": [
+        [
+          {
+            "node": "Post file",
             "type": "main",
             "index": 0
           }

@@ -71,6 +71,8 @@ def select(text: str, limit: int = 20) -> list[str]:
 
     if re.search(shop_tools.WORDS, text or "", re.I):  # the DreamForge/ERP tools, only when the request is about the company
         return base + [n for n in TOOLS if n.startswith("erp_")]
+    if re.search(r"hackathon|buildathon|devpost|dorahacks|devfolio|unstop|\bctf\b|competition|prize pool", text or "", re.I) and "erp_hackathons" in TOOLS:
+        return base + ["erp_hackathons"]  # the hackathon radar is his own, in any chat
     return base
 
 
@@ -366,7 +368,7 @@ def t_printer(app, action: str):
 
 
 # --- trackers, to-dos, mail, memory ---------------------------------------------------------------------------------------
-@tool("tracker", "Things he keeps track of (hackathon, application, course): their deadlines; start or stop tracking one.", {"action": _s("status | add | stop"), "name": _s("what it's called")}, ("action", "name"),
+@tool("tracker", "Things he keeps track of (a job or university application, a course, a project): their deadlines; start or stop tracking one. NOT for hackathons: those are on the hackathon radar (erp_hackathons: watch list).", {"action": _s("status | add | stop"), "name": _s("what it's called")}, ("action", "name"),
       tags=r"track|deadline|application|hackathon|due|submit|apply|registration|round", acts=True, needs=r"track|watch|follow|deadline|application|due|monitor|keep an eye")
 def t_tracker(app, action: str, name: str):
     from batsy import tracker

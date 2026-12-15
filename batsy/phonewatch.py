@@ -24,19 +24,32 @@ GLITCH = 15.0   # the battery sensor this far from the others = it is lying
 KILL_EVERY = 10 * 60
 
 
+HP = "jonathan@10.10.10.4"
+_where = {"hp": False}  # the phone is on this machine's USB, or on the HP's (where the calls are made from)
+
+
 def _adb(*args: str, timeout: int = 15) -> str:
+    cmd = ["adb", *args]
+    if _where["hp"]:
+        import shlex
+
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", HP, " ".join(shlex.quote(a) for a in ["adb", *args])]
     try:
-        r = subprocess.run(["adb", *args], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         return (r.stdout or "").replace("\r", "")
     except (OSError, subprocess.SubprocessError):
         return ""
 
 
 def attached() -> str:
-    for line in _adb("devices").splitlines()[1:]:
-        p = line.split()
-        if len(p) == 2 and p[1] == "device":
-            return p[0]
+    """The phone's serial: on this machine's USB first, else on the HP's."""
+    for hp in (False, True):
+        _where["hp"] = hp
+        for line in _adb("devices").splitlines()[1:]:
+            p = line.split()
+            if len(p) == 2 and p[1] == "device":
+                return p[0]
+    _where["hp"] = False
     return ""
 
 
@@ -96,12 +109,24 @@ def start(app) -> None:
                 if not dev:
                     if st["seen"] and time.time() - st["hot_last"] < 300:
                         log.info("phonewatch: the phone was unplugged while it was hot: good")
-                    st["seen"] = ""
+                    if st["seen"]:
+                        st["gone_since"] = st.get("gone_since") or time.time()
+                    if st["seen"] and time.time() - st["gone_since"] > 180:
+                        last = st.get("last") or {}
+                        why = (" Its last reading was a false " + f"{last['bat']:.0f} °C from the battery sensor while the processor was at "
+                               f"{max((v for k, v in (last.get('sensors') or {}).items() if k.upper() != 'BAT'), default=0):.0f} °C, "
+                               "so it was most likely shut down by the faulty sensor." if (last.get("bat") or 0) >= 80 else "")
+                        say("gone", f"The phone has gone off adb (last seen at {last.get('level', '?')} %, "
+                            f"{'charging' if last.get('charging') else 'not charging'}).{why} Calls won't work until it's on and "
+                            "plugged into the HP: hold its power button.", 6 * 3600, force=True)
+                        st["seen"] = ""
                     continue
+                st["gone_since"] = 0
                 if dev != st["seen"]:
                     log.info("phonewatch: watching the phone %s", dev)
                     st["seen"] = dev
                 r = read()
+                st["last"] = r
                 level, t, note = judge(r)
                 if note:
                     say("glitch", f"Phone: {note}.", 3600)

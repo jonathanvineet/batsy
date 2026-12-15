@@ -34,11 +34,26 @@ const bytes = n => n == null ? '' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Mat
 
 // --- tabs --------------------------------------------------------------------------------------------------
 const loaders = {};
+// the printer camera: a live stream while the Printer tab is open, let go when you leave (every viewer is a stream the camera serves)
+function camStop() { const i = $('#cam-img'); if (i && i.dataset.on) { i.removeAttribute('src'); delete i.dataset.on; } }
+async function camUpdate() {
+  const i = $('#cam-img'); if (!i || !token) return;
+  if (!i.dataset.on) {
+    i.dataset.on = '1';
+    i.onerror = () => { if (i.dataset.on) setTimeout(() => { if (i.dataset.on) i.src = '/api/camera/stream?token=' + encodeURIComponent(token) + '&v=' + Date.now(); }, 2000); };
+    i.src = '/api/camera/stream?token=' + encodeURIComponent(token) + '&v=' + Date.now();
+  }
+  const c = await api('/api/camera').catch(() => null);
+  if (!c || !c.live) { $('#cam-tag').textContent = c && c.private ? 'private' : 'off'; $('#cam-note').textContent = c && c.private ? 'Private mode: the camera is let go.' : 'The camera is off or in use by another window.'; return; }
+  $('#cam-tag').textContent = c.timelapse ? '● timelapse' : 'live';
+  $('#cam-note').textContent = c.timelapse ? `Timelapse of ${c.timelapse.name}: ${c.timelapse.frames} pictures so far` : 'Live view.';
+}
 function show() {
   const [tab, arg] = (location.hash.slice(1) || 'live').split('/');
   const name = document.getElementById(tab) && (!OWNER_TABS.includes(tab) || me?.owner) ? tab : 'live';
   document.querySelectorAll('.tab').forEach(s => s.hidden = s.id !== name);
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === name));
+  if (name !== 'printer') camStop();
   loaders[name]?.(arg);
 }
 addEventListener('hashchange', show);
@@ -140,6 +155,7 @@ const ring = (pct, label, colour = 'var(--signal)', size = 120) => { const c = 2
 let sliceT = null, slicesSeen = '';
 loaders.printer = async () => {
   await ensureToken().catch(e => toast(e.message));
+  camUpdate();
   const s = await api('/api/status').catch(e => (toast(e.message), null));
   if (!s) return;
   const p = s.printer || {}, busy = p.printing || p.paused;

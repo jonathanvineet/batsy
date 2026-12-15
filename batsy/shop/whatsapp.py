@@ -28,8 +28,9 @@ KEY_FILE = db.HOME / "whatsapp.key"
 MAX_STEPS = 5
 YES = re.compile(r"^\W*(?:yes|yep|yeah|y|ok(?:ay)?|confirm(?:ed)?|go ahead|do it|haan|ha|sari)\W*$", re.I)
 NO = re.compile(r"^\W*(?:no|nope|cancel|stop|don'?t|wait)\W*$", re.I)
-STAFF_TOOLS = ("erp_orders", "erp_quote", "erp_production")  # staff: orders, quotes, the queue (ops.py guards the rest)
+STAFF_TOOLS = ("erp_orders", "erp_quote", "erp_production", "erp_followup", "erp_sendfile")  # staff: orders, quotes, the queue (ops.py guards the rest)
 _hist: dict[str, deque] = {}
+_chat: deque = deque(maxlen=40)  # the group's last messages (memory only, never on disk): what "track this" or "what was decided" refers to
 _readings: deque = deque(maxlen=6)  # what the pictures said lately (grams, times): a later "split-up" needs the numbers
 EMOJI = re.compile("[\U0001F000-\U0001FFFF\u2600-\u27BF\uFE0F\u200D]")
 _locks: dict[str, threading.Lock] = {}
@@ -41,7 +42,7 @@ which order they mean, ask. Reply like a teammate on WhatsApp: 1-3 short lines (
 an order name, amounts in ₹. You speak like Batman working as the workshop's partner: terse, calm, deadpan, serious. Dry
 understatement and the odd dark one-liner at most (the Batcave, the night shift, "a failed print is a crime scene", "this
 city doesn't print itself"), never puns, jokes about hamsters or exclamation marks. NEVER use any emoji. Short, grave, competent. Facts stay exact and plain: prices, quantities, dates and confirmations are never
-hidden behind the style. When something failed or money is owed, drop the act and be straight and brief. Refer to any person as they/them (or by name) unless they have told you their pronouns: never guess from a name. Today is {today}."""
+hidden behind the style. When something failed or money is owed, drop the act and be straight and brief. "@batsy track this" or "remind X to finish Y": use erp_followup action add (ref = who: the person's name, or the person whose message was replied to, or the sender when it is about themselves; text = what; number = minutes from now until she should first text them in the group: 60 if no time is given, else the time they give (a deadline: ask a bit before it; "after lunch" = about 2 hours); work out the minutes from the current time). Say plainly when she will text, and that she will phone if they have not replied an hour later. Refer to any person as they/them (or by name) unless they have told you their pronouns: never guess from a name. Today is {today}."""
 
 
 def key() -> str:
@@ -103,6 +104,32 @@ def handle(app, b: dict) -> dict:
     sender = digits(str(b.get("from", "")))
     text = _clean(str(b.get("text", "")))[:2000]
     person = who(sender)
+    finest = str(b.get("group") or "") == "finest"   # World's Finest (the hackathon group): not the company's chat
+    if person and sender and not finest:
+        try:
+            from batsy.shop import followup
+
+            followup.seen(sender)  # they wrote in the group: a follow-up waiting on them is answered
+        except Exception:
+            log.exception("whatsapp: seen")
+    raw = str(b.get("text") or "").strip()
+    if person and (text or raw) and not finest:
+        _chat.append((time.time(), person["name"], text[:400]))  # for "track the given works"
+        try:
+            from batsy.shop import chatreview
+
+            chatreview.record(person["name"], raw or text)  # the whole chat is kept (brain + log) and read twice a day
+        except Exception:
+            log.exception("whatsapp: chat log")
+    elif person and b.get("image") and not finest:
+        try:
+            from batsy.shop import chatreview
+
+            chatreview.record(person["name"], "[photo]", "photo")
+        except Exception:
+            pass
+    if b.get("seen_only"):
+        return {"reply": "", "to": sender}
     pics = []
     if b.get("image") and person:  # a picture from someone Batsy knows: kept for a few minutes, the question often follows it
         try:
@@ -114,6 +141,12 @@ def handle(app, b: dict) -> dict:
             pics = [vision.save(base64.b64decode(b["image"]), sender, ext)]
         except Exception:
             log.exception("whatsapp: picture not saved")
+    if not text and person and b.get("addressed") is not False:
+        # a bare tag: they wrote the request just before and then tagged her, so it is that last line of theirs
+        for t0, who0, said in reversed(_chat):
+            if who0 == person["name"] and said.strip() and time.time() - t0 < 300:
+                text = said.strip()
+                break
     if b.get("addressed") is False or not sender or not text:
         return {"reply": "", "to": sender}  # (a picture nobody asked about is only kept)
     owner = app.cfg.get("user.name") or "Jonathan"
@@ -121,10 +154,23 @@ def handle(app, b: dict) -> dict:
         log.info("whatsapp: unknown number %s (%s)", sender, b.get("name"))
         return {"reply": f"I don't know this number yet. Ask {owner} to add you: batsy shop whatsapp add {sender} \"Your name\"",
                 "to": sender}
+    files: list = []
     lock = _locks.setdefault(sender, threading.Lock())
     with lock:  # one turn at a time per person: "yes" can't overtake the question it answers
         try:
-            reply = _turn(app, person, text, str(b.get("quoted") or "")[:600], owner, pics)
+            quoted = str(b.get("quoted") or "")[:600]
+            qf = who(str(b.get("quoted_from") or "")) if b.get("quoted_from") else None
+            if quoted and qf:
+                quoted = f"{qf['name']} wrote: {quoted}"  # who the replied-to message is from ("track this")
+            from batsy import shop_tools
+
+            shop_tools.acting.files = []  # files the tools want posted with this reply
+            hint = ("[This is the World's Finest group, where the daily hackathon digest is posted. Questions about events, 'IRL', "
+                    "prizes, hardware, blockchain, deadlines are about the hackathon radar: answer from erp_hackathons (action list, "
+                    "value = what they asked for; IRL means in person). Keep it short, but ALWAYS put each event's link under it, dates as DD-MM-YYYY. ] ") if finest else ""
+            reply = _turn(app, person, hint + text, quoted, owner, pics)
+            files = list(shop_tools.acting.files or [])
+            shop_tools.acting.files = None
         except Exception as e:
             log.exception("whatsapp turn")
             reply = f"Something broke on my side ({str(e)[:80]}). Nothing was changed after that point."
@@ -132,7 +178,17 @@ def handle(app, b: dict) -> dict:
     h.append({"role": "user", "content": text})
     h.append({"role": "assistant", "content": reply})
     reply = re.sub(r"[ \t]{2,}", " ", EMOJI.sub("", reply)).strip()  # no emoji, ever
-    return {"reply": reply, "to": sender}
+    if reply:
+        try:
+            from batsy.shop import chatreview
+
+            chatreview.record("Batsy", reply, "reply")
+        except Exception:
+            pass
+    out = {"reply": reply, "to": sender}
+    if files:
+        out["files"] = files
+    return out
 
 
 def _turn(app, person: dict, text: str, quoted: str, owner: str, pics: list | None = None) -> str:
@@ -152,6 +208,11 @@ def _turn(app, person: dict, text: str, quoted: str, owner: str, pics: list | No
 
     names = [n for n in T.TOOLS if n.startswith("erp_") and (person["role"] == "admin" or n in STAFF_TOOLS)]
     asked = text if not quoted else f"{text}\n\n(They're replying to: \"{quoted}\")"
+    if re.search(r"\b(track|remind|follow ?up|given|assigned|tasks?|works?|what (?:was|did)|decided|summar|catch me up|chase)\b", text, re.I):
+        recent = [f"{n}: {t}" for ts, n, t in _chat if time.time() - ts < 6 * 3600][-25:]
+        if recent:
+            asked += ("\n\nThe group's recent messages, oldest first (use them to see who was given which task; then set the "
+                      "follow-ups with erp_followup):\n" + "\n".join(recent))
     seen = _look(pics, text)
     if seen:
         asked += "\n\n" + seen
@@ -161,7 +222,7 @@ def _turn(app, person: dict, text: str, quoted: str, owner: str, pics: list | No
             asked += ("\n\nFigures read from pictures earlier today (use them for the parts of a set; never invent any):\n"
                       + "\n---\n".join(old))
     msgs = [{"role": "system", "content": SYSTEM.format(owner=owner, name=person["name"], role=person["role"],
-                                                        today=time.strftime("%A %d %B %Y")) + "\n\nThe people in this group (answer \"who is X\" from this list; their phone numbers stay private): " + "; ".join(f"{q['name']}" + (f" ({q['title']})" if q.get("title") else "") + f", {q['role']} access" for q in people())},
+                                                        today=time.strftime("%A %d %B %Y, it is %-I:%M %p now")) + "\n\nThe people in this group (answer \"who is X\" from this list; their phone numbers stay private): " + "; ".join(f"{q['name']}" + (f" ({q['title']})" if q.get("title") else "") + f", {q['role']} access" for q in people())},
             *list(_hist.get(person["phone"], [])),
             {"role": "user", "content": asked}]
     shop_tools.acting.actor = actor
@@ -216,7 +277,7 @@ def notify_url(app) -> str:
         return ""
 
 
-def say(app, text: str) -> bool:
+def say(app, text: str, mention: str = "", group: str = "") -> bool:
     """Post a line to the company group through n8n (a print finished, a new order). Never raises."""
     url = notify_url(app)
     if not url or not text:
@@ -224,7 +285,7 @@ def say(app, text: str) -> bool:
     import urllib.request
 
     try:
-        req = urllib.request.Request(url, json.dumps({"text": text}).encode(),
+        req = urllib.request.Request(url, json.dumps({"text": text, **({"mention": digits(mention)} if mention else {}), **({"group": group} if group else {})}).encode(),
                                      {"Content-Type": "application/json", "X-Batsy-Key": key()})
         urllib.request.urlopen(req, timeout=8).read()
         return True
