@@ -54,12 +54,14 @@ def t_orders(app, action: str, ref: str = "", text: str = "", amount: float = 0,
     return _run(app, "orders", action, {"ref": ref, "confirm": confirm, "extra": extra}, **m)
 
 
-@tool("erp_quote", "Quote a job. For a price from grams and hours with no order (a slicer screenshot, \"how much for 5 g, 20 min?\") use action quick with extra {\"grams\": 5.72, \"hours\": 0.3, \"qty\": 1} (hours = minutes / 60). manual ADDS a part to an existing order (needs ref): never use it for a plain price. action: quick | manual | model (a file path) | options (part number + extra settings) | status | reprice. Labels what's an estimate, slicer figure or agreed price.",
+@tool("erp_quote", "Quote a job. For a price from grams and hours with no order (a slicer screenshot, \"how much for 5 g, 20 min?\") use action quick with extra {\"grams\": 5.72, \"hours\": 0.3, \"qty\": 1} (hours = minutes / 60). manual ADDS a part to an existing order (needs ref): never use it for a plain price. A SPLIT-UP, breakdown or budget of a set made of several parts (what each part weighs and takes, what a set costs to print, filament and hours for the whole run, profit) = action split with extra {\"parts\": [{\"name\": \"Front medallion\", \"grams\": 5.72, \"hours\": 0.295}, ...], \"qty\": 40, \"price_each\": 60}: take the grams and minutes from the pictures and quotes earlier in this chat, never invent them; if you don't have them, ask. action: quick | split | manual | model (a file path) | options (part number + extra settings) | status | reprice. Labels what's an estimate, slicer figure or agreed price.",
       COMMON, ("action",), tags=WORDS, acts=True, needs=WORDS)
 def t_quote(app, action: str, ref: str = "", text: str = "", amount: float = 0, number: int = 0, qty: int = 1, confirm: bool = False, extra: str = "", **kw):
     m = {"manual": {"name": text, "qty": qty}, "model": {"path": text, "qty": qty}, "options": {"part": number, "qty": qty}, "status": {"part": number}}.get(action, {})
     if action == "quick":
         m = {"qty": qty}
+    elif action == "split":
+        m = {"qty": qty} if qty > 1 else {}
     return _run(app, "quote", action, {"ref": ref, "confirm": confirm, "extra": extra}, **m)
 
 

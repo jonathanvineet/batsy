@@ -5,7 +5,7 @@
   batsy shop ask "question"         the business brain (local model, Claude Code when it's hard)
   batsy shop key                    PrintDesk Pro's proxy key (its .env.local BATSY_SHOP_KEY)
   batsy shop staff add LOGIN NAME   let a tailnet login use PrintDesk (staff); `staff admin LOGIN NAME`; `staff rm LOGIN`
-  batsy shop whatsapp add PHONE NAME [--admin]   who may talk to Batsy in the WhatsApp group; `whatsapp` lists, `rm PHONE`, `key`
+  batsy shop whatsapp add PHONE NAME [--admin] [--title "co-founder"]   who may talk to Batsy in the WhatsApp group; `whatsapp` lists, `rm PHONE`, `key`
   batsy shop supabase --env FILE    Supabase credentials for when PrintDesk's site isn't running (SUPABASE_URL +
                                     SUPABASE_SERVICE_ROLE_KEY from that .env and the .env.local beside it). While
                                     the site runs, Batsy goes through its cached database gateway instead.
@@ -159,7 +159,9 @@ def main(argv: list[str]) -> None:
 
         sub = argv[1] if len(argv) > 1 else "list"
         if sub == "add" and len(argv) >= 4:
-            r = whatsapp.add(argv[2], " ".join(a for a in argv[3:] if a != "--admin"), "admin" if "--admin" in argv else "staff")
+            title = argv[argv.index("--title") + 1] if "--title" in argv and argv.index("--title") + 1 < len(argv) else None
+            rest = [a for i, a in enumerate(argv[3:], 3) if a not in ("--admin", "--title") and not (title and argv[i - 1] == "--title")]
+            r = whatsapp.add(argv[2], " ".join(rest), "admin" if "--admin" in argv else "staff", title)
             print(f"{r['name']} ({r['role']}) on +{r['phone']}")
         elif sub in ("rm", "remove") and len(argv) >= 3:
             whatsapp.remove(argv[2])

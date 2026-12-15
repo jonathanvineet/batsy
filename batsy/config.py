@@ -155,7 +155,7 @@ DEFAULTS = {
         "device": None,         # force /dev/videoN by number
         "snapshot_edge": 768,   # px sent to Claude per webcam look (~450 tokens)
         "printer_height": 1080,    # the printer camera's picture height: 1080 (content, ~15 pictures/s) or 720 (30 pictures/s)
-        "timelapse_exposure": 300,  # the timelapse's fixed exposure (x 0.1 ms): 300 = 30 ms (three 50 Hz light cycles: no flicker; the longest that keeps 30 pictures a second); lower = darker
+        "timelapse_exposure": 100,  # the timelapse starts at this exposure and presence._tune_film steps it (100/200/300) by how much of the picture is burnt white; the old fixed exposure (x 0.1 ms): 300 = 30 ms (three 50 Hz light cycles: no flicker; the longest that keeps 30 pictures a second); lower = darker
         "screen_edge": 1280,    # px per screenshot (readable text, ~1200 tokens)
     },
     "voice": {

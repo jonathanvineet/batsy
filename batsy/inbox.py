@@ -645,6 +645,12 @@ class Inbox:
             found = projects.Store().find(what) or (projects.identify(what, self.cfg).get("best") or {})
             if found.get("path"):
                 return Path(found["path"])
+        if re.search(r"time[- ]?lapses?|\bfilm\b|\bvideo\b", what, re.I) and not re.search(r"\.\w{2,4}$", what):
+            films = sorted((Path.home() / "Batsy" / "timelapse").glob("*.mp4"), key=lambda f: f.stat().st_mtime, reverse=True)
+            words = [w for w in re.findall(r"[a-z0-9]+", what.lower()) if w not in {"the", "my", "last", "latest", "new", "newest", "time", "lapse", "timelapse", "timelapses", "film", "video", "of", "a"}]
+            named = [f for f in films if words and all(w in f.name.lower() for w in words)]
+            if named or films:
+                return (named or films)[0]  # the newest film, not code that has "timelapse" in its name
         hits = projects.find_files(what)
         return Path(hits[0]["path"]) if hits else None
 

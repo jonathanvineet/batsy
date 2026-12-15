@@ -141,6 +141,18 @@ RETRY = re.compile(r"^(?:ok(?:ay)?,? |please |batsy,? )?(?:try (?:it |that )?aga
                    r"one more time|commit (?:it )?again|push (?:it )?again)(?: please| now)?$")
 
 
+def _done(app, text: str) -> None:
+    """The outcome of a git command: announced, and written into the conversation (the web chat only lists the
+    conversation, so without this "commit and push" showed "On it" and never an answer)."""
+    app.announce(text)
+    try:
+        from batsy.memory_store import get_store
+
+        get_store().add_exchange("alert", "", text, [])
+    except Exception:
+        pass
+
+
 def _fail(app, path: Path, push: bool, text: str) -> None:
     _failed.update(t=time.time(), path=str(path), push=push)
     app.announce(text)
@@ -159,10 +171,10 @@ def _run(app, path: Path, push: bool, job) -> None:
     job.step("Checking what changed")
     code, status = _git(path, "status", "--porcelain")
     if code:
-        app.announce(f"{name} isn't a git folder I can use: {status[:120]}")
+        _done(app, f"{name} isn't a git folder I can use: {status[:120]}")
         return
     if not status and not push:
-        app.announce(f"Nothing to commit in {name}.")
+        _done(app, f"Nothing to commit in {name}.")
         return
     if status:
         job.step("Staging the changes")
@@ -190,7 +202,7 @@ def _run(app, path: Path, push: bool, job) -> None:
                 ok, said = _resolve_with_claude(app, path, job)
                 if not ok:
                     _git(path, "rebase", "--abort")
-                    app.announce(f"Committed, but the push needs a merge Claude couldn't finish: {said} "
+                    _done(app, f"Committed, but the push needs a merge Claude couldn't finish: {said} "
                                  f"I put everything back as it was.")
                     return
                 app.announce(f"Claude merged the clash: {said} Pushing it now.")
@@ -204,9 +216,9 @@ def _run(app, path: Path, push: bool, job) -> None:
             _fail(app, path, True, f"Committed {name}, but the push failed: {out[-200:]}")
             return
         job.result("Committed and pushed" if status else "Pushed")
-        app.announce(f"Committed and pushed {name}." if status else f"Pushed {name}.")
+        _done(app, f"Committed and pushed {name}." if status else f"Pushed {name}.")
     else:
-        app.announce(f"Committed {name}. Say push it when you want it on GitHub.")
+        _done(app, f"Committed {name}. Say push it when you want it on GitHub.")
 
 
 def _resolve_with_claude(app, path: Path, job) -> tuple[bool, str]:

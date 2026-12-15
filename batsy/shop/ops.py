@@ -36,8 +36,16 @@ def orders_find(app, actor, ref: str = "", status: str = "", limit: int = 20, **
             return bad
         full = jobs.order(o["id"], money=actor["role"] == "admin")
         return receipt("completed", f"{o['code']} {o['title']}: {o['status']}, owed ₹{_owed(o):g}.", record=full)
-    rows = jobs.orders(status, limit)
-    return receipt("completed", f"{len(rows)} orders.", record=[_brief(r) for r in rows])
+    real = {"quote", "confirmed", "printing", "ready", "delivered", "cancelled"}
+    want = [x.strip().lower() for x in (status or "").split(",") if x.strip()]
+    if not want or not set(want) <= real or {"pending", "open", "active", "ongoing", "current"} & set(want):
+        # "pending", "open", "active" are not statuses: they mean everything still going (not delivered or cancelled)
+        want = ["quote", "confirmed", "printing", "ready"] if want else []
+    rows = jobs.orders(",".join(want), limit)
+    brief = [_brief(r) for r in rows]
+    lines = [f"{b['code']} {b['title']}{' (' + b['customer'] + ')' if b['customer'] else ''}: {b['status']}"
+             + (f", owed ₹{b['owed']:g}" if b["owed"] else "") for b in brief]
+    return receipt("completed", f"{len(rows)} orders" + (":\n" + "\n".join(lines) if lines else "."), record=brief)
 
 
 def orders_create(app, actor, customer: str = "", title: str = "", due: str = "", notes: str = "", kind: str = "custom",
@@ -99,6 +107,8 @@ def orders_link(app, actor, erp_row: dict | None = None, erp_id: str = "", **_):
 
 def orders_status(app, actor, ref: str = "", status: str = "", **_):
     """The business status. Physical printing is production.start/stop, never this."""
+    if not ref:  # no order named: that is a question about the orders ("pending orders"), not a change
+        return orders_find(app, actor, status=status)
     o, bad = erp.pick(ref)
     if bad:
         return bad
@@ -318,6 +328,32 @@ def quote_quick(app, actor, grams: float = 0, hours: float = 0, qty: int = 1, ma
     b = erp_price(float(grams) * int(qty), float(hours) * int(qty))
     return receipt("drafted", f"Estimate only: Batsy ₹{a.get('price')}, pricing page ₹{b['final_price']}. Nothing is agreed.",
                    record={"batsy": {"price": a.get("price"), "basis": PRICE_NOTE["formula"]}, "erp": b})
+
+
+def quote_split(app, actor, parts: list | None = None, qty: int = 1, price_each: float = 0, material: str = "PLA", title: str = "", **_):
+    """The split-up of a set: each part's grams and time, what a set costs to print, the whole run's filament and hours,
+    and the profit against the price agreed for a set. parts: [{name, grams, hours}] (hours = minutes / 60)."""
+    parts = [p for p in (parts or []) if isinstance(p, dict) and float(p.get("grams") or 0) > 0]
+    if not parts:
+        return receipt("failed", "Which parts make up a set? I need each part's grams and print time.")
+    qty = max(int(qty or 1), 1)
+    r = costing.rates()
+    lines, g_set, h_set, c_set, mat_set = [], 0.0, 0.0, 0.0, 0.0
+    for p in parts:
+        g, h = float(p.get("grams") or 0), float(p.get("hours") or 0)
+        c = costing.part_cost(g, h, p.get("material") or material, 1, 0, r)
+        g_set, h_set, c_set, mat_set = g_set + g, h_set + h, c_set + c["each"], mat_set + c["material"]
+        lines.append(f"{p.get('name') or 'Part'}: {g:g} g, {round(h * 60):g} min, costs ₹{c['each']:.0f}")
+    total_cost, total_g, total_h = c_set * qty, g_set * qty, h_set * qty
+    out = [f"{title + ': ' if title else ''}{qty} sets" + (f" at ₹{price_each:g} = ₹{price_each * qty:,.0f}" if price_each else ""),
+           *lines,
+           f"One set: {g_set:.2f} g, {round(h_set * 60)} min, ₹{c_set:.0f} to print (filament ₹{mat_set:.0f}, machine, power and upkeep the rest)",
+           f"All {qty}: {total_g / 1000:.2f} kg of filament, {total_h:.1f} h on the printer, ₹{total_cost:,.0f} to print"]
+    if price_each:
+        profit = price_each * qty - total_cost
+        out.append(f"Profit ₹{profit:,.0f} ({profit / (price_each * qty) * 100:.0f}% of the price, ₹{profit / qty:.0f} a set)")
+    return receipt("drafted", "\n".join(out), record={"parts": parts, "qty": qty, "cost_each_set": round(c_set, 2),
+                                                       "cost_total": round(total_cost, 2), "grams": round(total_g, 1), "hours": round(total_h, 2)})
 
 
 # =========================================================================================================== production
@@ -563,7 +599,7 @@ GROUPS = {
                "deliver": orders_deliver, "cancel": orders_cancel, "delete": orders_delete, "balance": orders_balance,
                "pay": orders_pay, "collect": orders_collect},
     "quote": {"manual": quote_manual, "model": quote_model, "options": quote_options, "status": quote_status,
-              "reprice": quote_reprice, "quick": quote_quick},
+              "reprice": quote_reprice, "quick": quote_quick, "split": quote_split},
     "production": {"status": prod_status, "move": prod_move, "batch": prod_batch, "start": prod_start, "control": prod_control,
                    "cancel": prod_cancel, "reprint": prod_reprint, "outcome": prod_outcome, "log_failure": prod_log_failure},
     "reports": {"dashboard": reports_dashboard, "pnl": reports_pnl, "misc": reports_misc, "reconcile": admin_reconcile},

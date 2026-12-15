@@ -166,6 +166,7 @@ def stop(wait: bool = False) -> str:
 
     def build():
         r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS), "-i", str(d / "f%05d.jpg"),
+                            "-vf", "deflicker=size=9:mode=am,hqdn3d=2:1.5:3:3,unsharp=5:5:0.7:5:5:0.0",
                             "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p",
                             "-movflags", "+faststart", str(out)], capture_output=True, text=True)
         if r.returncode == 0 and out.exists():

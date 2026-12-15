@@ -115,6 +115,7 @@ class Presence(threading.Thread):
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.dev = f"/dev/video{int(dev if dev is not None else find_camera(self.app.cfg.get('camera.name')))}"
         self.gain_level = 0
+        self.film_exp, self.film_trim = None, 0
         subprocess_set = __import__("subprocess").run  # a fresh start: no boost until the room asks for it
         # the picture at its normal settings (brightness had been left at its maximum, 64: everything washed out),
         # and 50 Hz mains (India) so lamps don't flicker
@@ -123,7 +124,7 @@ class Presence(threading.Thread):
         if self.tl_mode:
             # a fixed, lower exposure and white balance for the whole film: the automatic ones brighten and dim as the
             # head and the light move, and the film flickers (and the white wall behind the printer burns out)
-            exp = int(self.app.cfg.get("camera.timelapse_exposure") or 300)  # units of 0.1 ms: 300 = 30 ms, three 50 Hz cycles: no flicker, keeps 30 fps; was (60 was too dark, 150 a bit dim)
+            exp = int(self.app.cfg.get("camera.timelapse_exposure") or 100)  # units of 0.1 ms: 300 = 30 ms, three 50 Hz cycles: no flicker, keeps 30 fps; was (60 was too dark, 150 a bit dim)
             subprocess_set(["v4l2-ctl", "-d", self.dev, f"--set-ctrl=auto_exposure=1,exposure_time_absolute={exp},"
                             "white_balance_automatic=1,backlight_compensation=0,sharpness=4"],
                            capture_output=True)
@@ -131,6 +132,48 @@ class Presence(threading.Thread):
             subprocess_set(["v4l2-ctl", "-d", self.dev, "--set-ctrl=auto_exposure=3,white_balance_automatic=1"],
                            capture_output=True)
         return cap
+
+    def _tune_film(self, small) -> None:
+        """The timelapse's exposure follows the print: white filament on a dark bed burns out at the exposure a dark
+        part needs. Every ~20 s it looks at how much of the picture is pure white (or too dark) and steps the exposure
+        through the flicker-free values (multiples of 10 ms under 50 Hz lamps), then trims the brightness; a change holds a minute."""
+        import subprocess
+
+        import cv2
+        import numpy as np
+
+        now = time.time()
+        if now - getattr(self, "film_t", 0) < 20 or now - getattr(self, "film_changed", 0) < 60:
+            return
+        self.film_t = now
+        g = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        burnt = float((g >= 250).mean())
+        p99 = float(np.percentile(g, 99))
+        mean = float(g.mean())
+        steps = (100, 200, 300)
+        exp = getattr(self, "film_exp", None) or int(self.app.cfg.get("camera.timelapse_exposure") or 100)
+        trim = getattr(self, "film_trim", 0)
+        if burnt > 0.012:  # white blown out: darker
+            if exp > steps[0]:
+                exp = max(s for s in steps if s < exp)
+            elif trim > -24:
+                trim -= 8
+            else:
+                return
+        elif p99 < 175 and mean < 70:  # everything dim: brighter
+            if trim < 0:
+                trim += 8
+            elif exp < steps[-1]:
+                exp = min(s for s in steps if s > exp)
+            else:
+                return
+        else:
+            return
+        self.film_exp, self.film_trim, self.film_changed = exp, trim, now
+        subprocess.run(["v4l2-ctl", "-d", getattr(self, "dev", "/dev/video0"),
+                        f"--set-ctrl=exposure_time_absolute={exp},brightness={trim}"], capture_output=True)
+        log.info("timelapse camera: %.1f%% burnt white, brightest %d, average %d: exposure %d, brightness %d",
+                 burnt * 100, p99, mean, exp, trim)
 
     def _tune(self, raw) -> None:
         """The camera follows the room, not the clock: it measures how bright the picture is and steps the gain
@@ -247,6 +290,7 @@ class Presence(threading.Thread):
                             continue
                         small = cv2.resize(half, (640, 360), interpolation=cv2.INTER_AREA)
                     img = small
+                    self._tune_film(small)
                 elif ok:
                     from batsy import timelapse
 

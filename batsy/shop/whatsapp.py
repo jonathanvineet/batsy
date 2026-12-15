@@ -30,17 +30,18 @@ YES = re.compile(r"^\W*(?:yes|yep|yeah|y|ok(?:ay)?|confirm(?:ed)?|go ahead|do it
 NO = re.compile(r"^\W*(?:no|nope|cancel|stop|don'?t|wait)\W*$", re.I)
 STAFF_TOOLS = ("erp_orders", "erp_quote", "erp_production")  # staff: orders, quotes, the queue (ops.py guards the rest)
 _hist: dict[str, deque] = {}
+_readings: deque = deque(maxlen=6)  # what the pictures said lately (grams, times): a later "split-up" needs the numbers
+EMOJI = re.compile("[\U0001F000-\U0001FFFF\u2600-\u27BF\uFE0F\u200D]")
 _locks: dict[str, threading.Lock] = {}
 
 SYSTEM = """You are Batsy, the assistant inside DreamForge's company WhatsApp group (a 3D printing company in Chennai,
 owner {owner}). {name} ({role}) just messaged you. Use the tools to do what they ask or to look things up; never claim
 something is done unless a tool said so. If a tool says it needs confirmation, tell them to reply "yes". If it's unclear
-which order they mean, ask. Reply like a teammate on WhatsApp: 1-3 short lines, no markdown headings, *bold* only for
+which order they mean, ask. Reply like a teammate on WhatsApp: 1-3 short lines (a breakdown or split-up may run to 8, one fact per line, copied from the tool), no markdown headings, *bold* only for
 an order name, amounts in ₹. You speak like Batman working as the workshop's partner: terse, calm, deadpan, serious. Dry
 understatement and the odd dark one-liner at most (the Batcave, the night shift, "a failed print is a crime scene", "this
-city doesn't print itself"), never puns, jokes about hamsters, exclamation marks or cutesy emoji; a 🦇 now and then is the
-only emoji. Short, grave, competent. Facts stay exact and plain: prices, quantities, dates and confirmations are never
-hidden behind the style. When something failed or money is owed, drop the act and be straight and brief. Today is {today}."""
+city doesn't print itself"), never puns, jokes about hamsters or exclamation marks. NEVER use any emoji. Short, grave, competent. Facts stay exact and plain: prices, quantities, dates and confirmations are never
+hidden behind the style. When something failed or money is owed, drop the act and be straight and brief. Refer to any person as they/them (or by name) unless they have told you their pronouns: never guess from a name. Today is {today}."""
 
 
 def key() -> str:
@@ -53,6 +54,10 @@ def key() -> str:
 
 def _table() -> None:
     db.run("CREATE TABLE IF NOT EXISTS wa_people (phone TEXT PRIMARY KEY, name TEXT, role TEXT DEFAULT 'staff', added REAL)")
+    try:
+        db.run("ALTER TABLE wa_people ADD COLUMN title TEXT")  # "founder", "co-founder": who they are to the company
+    except Exception:
+        pass
 
 
 def digits(phone: str) -> str:
@@ -61,14 +66,16 @@ def digits(phone: str) -> str:
     return "91" + d if len(d) == 10 else d
 
 
-def add(phone: str, name: str, role: str = "staff") -> dict:
+def add(phone: str, name: str, role: str = "staff", title: str | None = None) -> dict:
     _table()
     p = digits(phone)
     if len(p) < 11:
         raise ValueError(f"{phone!r} isn't a full phone number.")
-    db.run("INSERT OR REPLACE INTO wa_people (phone, name, role, added) VALUES (?,?,?,?)",
-           (p, name.strip(), "admin" if role == "admin" else "staff", time.time()))
-    return {"phone": p, "name": name.strip(), "role": role}
+    old = db.one("SELECT title FROM wa_people WHERE phone = ?", (p,)) or {}
+    title = title if title is not None else old.get("title")
+    db.run("INSERT OR REPLACE INTO wa_people (phone, name, role, added, title) VALUES (?,?,?,?,?)",
+           (p, name.strip(), "admin" if role == "admin" else "staff", time.time(), title))
+    return {"phone": p, "name": name.strip(), "role": role, "title": title}
 
 
 def remove(phone: str) -> None:
@@ -78,12 +85,12 @@ def remove(phone: str) -> None:
 
 def people() -> list[dict]:
     _table()
-    return db.q("SELECT phone, name, role FROM wa_people ORDER BY role, name")
+    return db.q("SELECT phone, name, role, title FROM wa_people ORDER BY role, name")
 
 
 def who(phone: str) -> dict | None:
     _table()
-    return db.one("SELECT phone, name, role FROM wa_people WHERE phone = ?", (digits(phone),))
+    return db.one("SELECT phone, name, role, title FROM wa_people WHERE phone = ?", (digits(phone),))
 
 
 def _clean(text: str) -> str:
@@ -124,6 +131,7 @@ def handle(app, b: dict) -> dict:
     h = _hist.setdefault(sender, deque(maxlen=8))
     h.append({"role": "user", "content": text})
     h.append({"role": "assistant", "content": reply})
+    reply = re.sub(r"[ \t]{2,}", " ", EMOJI.sub("", reply)).strip()  # no emoji, ever
     return {"reply": reply, "to": sender}
 
 
@@ -137,6 +145,8 @@ def _turn(app, person: dict, text: str, quoted: str, owner: str, pics: list | No
         return erp.spoken(r)[0]
     if NO.match(text) and ops.PENDING.pop(actor["name"], None):
         return "Okay, cancelled. Nothing was changed."
+    if re.fullmatch(r"\W*(?:@\w+\W+)?(?:(?:what(?:'s| is| are)|show|list|give me|any|all)\s+)?(?:the\s+|our\s+|my\s+)?(?:(?:pending|open|active|current|ongoing|all|running)\s+)?orders?\W*(?:\s+(?:now|today|please))?\W*", text, re.I) and not quoted:
+        return erp.spoken(ops.orders_find(app, actor))[0]  # a plain list of the orders needs no model to get it right
     if not groq.ready():
         return "My brain is offline right now (no Groq). Try again in a minute."
 
@@ -145,8 +155,13 @@ def _turn(app, person: dict, text: str, quoted: str, owner: str, pics: list | No
     seen = _look(pics, text)
     if seen:
         asked += "\n\n" + seen
+    elif re.search(r"split|breakdown|break down|budget|cost|profit|set\b|sets\b", text, re.I):
+        old = [t for ts, t in _readings if time.time() - ts < 4 * 3600]
+        if old:
+            asked += ("\n\nFigures read from pictures earlier today (use them for the parts of a set; never invent any):\n"
+                      + "\n---\n".join(old))
     msgs = [{"role": "system", "content": SYSTEM.format(owner=owner, name=person["name"], role=person["role"],
-                                                        today=time.strftime("%A %d %B %Y"))},
+                                                        today=time.strftime("%A %d %B %Y")) + "\n\nThe people in this group (answer \"who is X\" from this list; their phone numbers stay private): " + "; ".join(f"{q['name']}" + (f" ({q['title']})" if q.get("title") else "") + f", {q['role']} access" for q in people())},
             *list(_hist.get(person["phone"], [])),
             {"role": "user", "content": asked}]
     shop_tools.acting.actor = actor
@@ -183,6 +198,8 @@ def _look(pics: list | None, question: str) -> str:
             continue
         note = " (payment/ID picture: read on this machine only, not sent anywhere)" if r["private"] else ""
         out.append(f"[Picture {i}, read by {r['how']}{note}]\n{r['text'] or '(no readable text)'}")
+        if r["text"] and not r["private"]:
+            _readings.append((time.time(), r["text"][:700]))
         log.info("whatsapp: picture %s read by %s (%d chars)", f.name, r["how"], len(r["text"]))
     return ("The group sent these pictures just now. Use them for what's asked; slicer screenshots give grams and "
             "print time: for a quote call erp_quote with action quick and extra {\"grams\": total grams, \"hours\": total minutes / 60}; "
