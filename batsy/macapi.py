@@ -219,6 +219,65 @@ def _to_vault(d: str) -> None:
     threading.Thread(target=write, daemon=True, name="mac-vault").start()
 
 
+def forget() -> str:
+    """Wipe everything Batsy kept from watching his computers' screens: what's on screen now (app, title, page,
+    OCR text), time per app, the "On the Mac" / "On the Windows PC" blocks in the daily notes, screenshots and
+    pictures sent with questions, and pending screen watches. The apps keep running; new data starts from zero."""
+    import shutil
+
+    done = []
+    for st in DEVICES.values():
+        st["ctx"], st["ctx_t"] = None, 0.0
+    n_w = len(_watches)
+    _watches.clear()
+    _shots.clear()
+    _vault_t.clear()
+    with _act_lock:
+        try:
+            ACTIVITY.unlink()
+            done.append("time per app")
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log.warning("forget: %s: %s", ACTIVITY, e)
+    files = 0
+    for folder in (SHOTS, ASKED):
+        if folder.is_dir():
+            files += sum(1 for p in folder.rglob("*") if p.is_file())
+            shutil.rmtree(folder, ignore_errors=True)
+    if files:
+        done.append(f"{files} screenshot{'s' if files != 1 else ''} and attachments")
+    notes = 0
+    try:
+        from batsy import vault
+
+        names = set(NAMES) | set(DEVICES)
+        heads = {f"## On the {nm}" for nm in NAMES.values()} | {f"## On the {st.get('name')}" for st in DEVICES.values()}
+        for p in (vault.ROOT / vault.DIRS["daily"]).rglob("*.md"):
+            text = vault.read(p)
+            new = vault.BLOCK.sub(lambda m: "" if m.group("name") in names else m.group(0), text)
+            if new == text:
+                continue
+            lines = new.splitlines()
+            kept = []
+            for i, ln in enumerate(lines):  # its heading too, when nothing is left under it
+                nxt = next((x for x in lines[i + 1:] if x.strip()), "")
+                if ln.strip() in heads and (not nxt or nxt.startswith("#")):
+                    continue
+                kept.append(ln)
+            vault.write(p, re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).rstrip("\n") + "\n")
+            notes += 1
+    except Exception as e:
+        log.warning("forget: daily notes: %s", e)
+    if notes:
+        done.append(f"the computer-time part of {notes} daily note{'s' if notes != 1 else ''}")
+    if n_w:
+        done.append(f"{n_w} screen watch{'es' if n_w != 1 else ''}")
+    done.insert(0, "what's on your screens")
+    log.info("forget: wiped %s", ", ".join(done))
+    return "Wiped " + ", ".join(done) + "."
+
+
 # --- telling the Mac to do things -----------------------------------------------------------------------------------------
 def send(kind: str, to: str | None = None, **data) -> bool:
     """Queue a command for one computer (`to`, else the one he's using). False when no app is running."""

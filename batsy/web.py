@@ -497,6 +497,10 @@ def remote_action(app, body: dict) -> dict:
 
         threading.Thread(target=later, daemon=True).start()
         return {"ok": True, "say": "Updating and restarting…" if a == "update" else "Restarting…"}
+    if a == "forget_screen":  # wipe what Batsy kept from watching the Mac's / PC's screen
+        from batsy import macapi
+
+        return {"ok": True, "say": macapi.forget()}
     if a == "stop":
         app.end_conversation()
         return {"ok": True, "say": "Stopped."}
