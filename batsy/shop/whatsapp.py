@@ -167,7 +167,11 @@ def handle(app, b: dict) -> dict:
             shop_tools.acting.files = []  # files the tools want posted with this reply
             hint = ("[This is the World's Finest group, where the daily hackathon digest is posted. Questions about events, 'IRL', "
                     "prizes, hardware, blockchain, deadlines are about the hackathon radar: answer from erp_hackathons (action list, "
-                    "value = what they asked for; IRL means in person). Keep it short, but ALWAYS put each event's link under it, dates as DD-MM-YYYY. ] ") if finest else ""
+                    "value = what they asked for; IRL means in person). 'We are doing this hack' with a picture means the hackathon on the picture "
+                    "(poster or screenshot): take its name from the picture, never ask 'which one' while a picture came with the message, "
+                    "and queue it on the watch list. A message they replied to is only context: if they NAME a hackathon ('add the stellar hack', "
+                    "'remove QNX') act on that name, never on the replied-to message's links. If a name is not stored and no link came with it, "
+                    "ask for its link. Only say queued/removed when the erp_hackathons tool answered Watching / No longer watching; never claim it before. Keep it short, but ALWAYS put each event's link under it, dates as DD-MM-YYYY. ] ") if finest else ""
             reply = _turn(app, person, hint + text, quoted, owner, pics)
             files = list(shop_tools.acting.files or [])
             shop_tools.acting.files = None

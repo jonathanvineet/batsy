@@ -33,5 +33,12 @@
   "why": "tool erp_instagram failed: 49 of 103 Instagram DM conversations are waiting for our reply (they wrote last)",
   "when": "2026-12-16 16:02",
   "expect": {}
+ },
+ {
+  "id": "auto-1797427756",
+  "say": "What is the Czech Rubrik UI from UI internship?",
+  "why": "tool ask_claude failed: Not done: he asked a question, he didn't ask you to do anything. Answer the ques",
+  "when": "2026-12-16 18:59",
+  "expect": {}
  }
 ]

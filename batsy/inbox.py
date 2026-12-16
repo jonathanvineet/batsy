@@ -654,7 +654,48 @@ class Inbox:
         hits = projects.find_files(what)
         return Path(hits[0]["path"]) if hits else None
 
+    LINKISH = re.compile(r"^(?:(?:this|that|the|my|the last|that last|the same) )?(?:link|url|page|site|website|web page|webpage|listing|article)(?: you (?:just )?(?:said|gave|mentioned|showed))?$"
+                         r"|^https?://\S+$")
+
+    def _last_link(self) -> str:
+        """The newest web address in what Batsy and he just said to each other."""
+        import sqlite3
+
+        from batsy.config import DATA_DIR
+
+        pat = re.compile(r"https?://[^\s)>\]\"']+")
+        texts = [getattr(self.app, "last_said", "") or ""]
+        try:
+            db = sqlite3.connect(str(DATA_DIR / "memory.db"), timeout=3)
+            for reply, user in db.execute("SELECT reply, user FROM exchanges WHERE source != 'alert' ORDER BY id DESC LIMIT 8"):
+                texts += [reply or "", user or ""]
+            db.close()
+        except Exception:
+            log.exception("last link")
+        for t in texts:
+            found = pat.findall(t)
+            if found:
+                return found[-1].rstrip(".,;")
+        return ""
+
+    def _send_link(self, what: str, dev: str) -> bool:
+        """'send that link to my Mac': the link opens in the browser on that computer (the Batsy app there does it)."""
+        from batsy import macapi
+
+        url = what.strip() if re.match(r"https?://", what.strip()) else self._last_link()
+        if not url:
+            self.app._reply("I don't have a link from what we just talked about. Say the address, or what the link is for.")
+            return True
+        target = macapi.pick("mac" if "mac" in dev else dev)
+        if not target or not macapi.send("open", target, url=url):
+            self.app._reply("The Batsy app isn't running on that computer right now, so I can't open it there.")
+            return True
+        self.app._reply(f"Opened {url} in the browser on your {macapi.name(target)}.")
+        return True
+
     def _send(self, what: str, dev: str) -> bool:
+        if self.LINKISH.match(what.strip()):
+            return self._send_link(what, dev)
         name, say = self._device(dev)
         if not tailscale():
             self.app._reply("Tailscale isn't installed on this laptop, so I can't send files yet.")
