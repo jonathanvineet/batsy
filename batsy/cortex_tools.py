@@ -73,6 +73,10 @@ def select(text: str, limit: int = 20) -> list[str]:
         return base + [n for n in TOOLS if n.startswith("erp_")]
     if re.search(r"hackathon|buildathon|devpost|dorahacks|devfolio|unstop|\bctf\b|competition|prize pool", text or "", re.I) and "erp_hackathons" in TOOLS:
         return base + ["erp_hackathons"]  # the hackathon radar is his own, in any chat
+    if re.search(r"\bleads?\b|prospect|outreach|potential customers?|instagram dm", text or "", re.I) and "erp_leads" in TOOLS:
+        return base + ["erp_leads"]
+    if re.search(r"insta(?:gram)?\b.*(?:dms?|inbox|messages?|connected)|\bdms?\b|direct messages?", text or "", re.I) and "erp_instagram" in TOOLS:
+        return base + ["erp_instagram"]
     return base
 
 

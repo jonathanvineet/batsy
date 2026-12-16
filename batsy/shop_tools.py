@@ -198,6 +198,59 @@ def t_hackathons(app, action: str, key: str = "", value: str = "", **kw):
     return f"Saved: {k} = {v}.", True
 
 
+@tool("erp_leads", "DreamForge's customer leads (businesses and people who could order custom 3D printing) and the messages to them. action list (value = a status such as drafted, approved, sent, replied: empty = the best open ones); stats; find = look for new leads now (a few minutes); add (ref = name, text = why they fit, value = their Instagram handle); draft (ref = the lead, writes a short personal message); approve (ref = the lead: admin only, the message may then be sent); sent (ref: it was sent, a follow-up is set for 3 days); replied / won / lost / skip (ref); stop (ref: they asked not to be contacted, never again); followups = sent ones with no reply yet. Nothing is ever sent without an approve, and cold Instagram DMs to strangers are never sent automatically: an approved message is handed over to be sent by hand, or sent as a reply where the person wrote first.",
+      {"action": _s("list | stats | find | add | draft | approve | sent | replied | won | lost | skip | stop | followups"), "ref": _s("the lead's name or #id"),
+       "text": _s("why they fit"), "value": _s("a status for list, or the Instagram handle for add")}, ("action",),
+      tags=r"lead|customers?|prospect|outreach|dm|instagram|potential", acts=True, needs=r"lead|prospect|outreach|dm\b|potential customer")
+def t_leads(app, action: str, ref: str = "", text: str = "", value: str = "", **kw):
+    from batsy.shop import leads
+
+    action = (action or "").lower()
+    if action == "stats":
+        return (", ".join(f"{k}: {v}" for k, v in leads.stats().items()) or "No leads yet."), False
+    if action == "list":
+        rows = leads.top(value.strip().lower() if value.strip().lower() in leads.STATUSES else "", 8)
+        return ("\n\n".join(leads.line(l) for l in rows) if rows else "No leads yet. Say 'find leads now'."), False
+    if action == "followups":
+        rows = leads.due_followups()
+        return ("\n".join(f"#{l['id']} {l['name']} {l['handle']}" for l in rows) if rows else "No follow-ups are due."), False
+    if action == "find":
+        import threading
+
+        def work():
+            try:
+                r = leads.morning(app)
+                from batsy.shop import whatsapp
+
+                whatsapp.say(app, f"Lead search done: {r['found']} new, {r['drafted']} with a message drafted. Ask me to show the leads.")
+            except Exception:
+                import logging
+
+                logging.getLogger("batsy.leads").exception("find now")
+
+        threading.Thread(target=work, daemon=True, name="leads-now").start()
+        return "Searching for leads now. It takes a few minutes, and I'll say here when it is done.", True
+    if action == "add":
+        try:
+            l = leads.add(ref, value, why=text, source="added by " + _actor(app)["name"])
+        except ValueError as e:
+            return str(e), False
+        return (f"{l['name']} is already a lead (#{l['id']}, {l['status']})." if l.get("existing") else f"Added lead #{l['id']}: {l['name']}."), not l.get("existing")
+    lead = leads.get(ref)
+    if action == "draft":
+        if not lead:
+            return "I don't know that lead.", False
+        m = leads.draft(app, lead)
+        return (f"Draft for {lead['name']}: {m}" if m else "I couldn't write that one."), bool(m)
+    if action == "approve":
+        erp.need_admin(_actor(app), "approve a message to a customer")
+        r = leads.approve(ref)
+        return r, r.startswith("Approved")
+    if action in ("sent", "replied", "won", "lost", "skip", "stop"):
+        return leads.setstatus(ref, action, text), True
+    return "I can list, stats, find, add, draft, approve, sent, replied, won, lost, skip, stop or followups.", False
+
+
 @tool("erp_sendfile", "Send a file into the company group: 'send the slicer presets' (what = presets, or process presets / filament presets), a timelapse ('the Left Horn timelapse', 'the latest timelapse'), or the shop's order files ('the gcode for the Face Shell', 'the stl of the right horn'), or a live camera picture of the print ('the latest image / photo of the print', what = 'photo of the print'; this is a picture, NOT a timelapse video). Only those: never any other file on the machine. The file is posted in the group with the reply; say in one line what is being sent.",
       {"what": _s("what to send: presets | a timelapse by name | a gcode/stl by part name")}, ("what",),
       tags=r"send|share|post|presets?|profiles?|gcode|stl|timelapse|video|file|image|photo|picture|pull up", acts=True, needs=r"send|share|post")
@@ -211,3 +264,31 @@ def t_sendfile(app, what: str, **kw):
         return "I can only post files from the group chat.", False
     acting.files.append(sendfile.payload(got))
     return f"Posting {got['about']} in the group.", True
+
+
+@tool("erp_instagram", "DreamForge's Instagram account (dreamforgetech): is it connected, and its DM inbox. action inbox = the DMs waiting for OUR reply that look like orders or questions (story mentions/replies, photos, small talk and promos are left out; Instagram has no opened/unopened flag); status = is the account connected. Reading only: it never sends a message.",
+      {"action": _s("inbox | status")}, ("action",),
+      tags=r"insta|instagram|dms?\b|direct messages?|inbox", acts=False, needs=r"insta|\bdms?\b")
+def t_instagram(app, action: str = "inbox", **kw):
+    from batsy.shop import instagram
+
+    if (action or "").lower() == "status":
+        s = instagram.status()
+        return (f"Instagram is connected as {s['username']} ({s['expires_in_days']} days left on the token)." if s.get("connected")
+                else f"Instagram isn't connected: {s.get('reason')}."), False
+    d, scanning = instagram.waiting()
+    if d is None:
+        return "I'm going through the Instagram inbox now (about 3 minutes, it's 100+ conversations). Ask me again shortly.", False
+    w = d["waiting"]
+    keep = [r for r in w if instagram.worth_answering(r["text"]) == "order"]
+    skipped = len(w) - len(keep)
+    head = (f"{len(keep)} Instagram DMs look like orders or questions and are waiting for our reply. I left out {skipped} others "
+            f"(story mentions and replies, photos, small talk, promos). Instagram doesn't say which are opened.")
+    if not keep:
+        return "No order-type Instagram DMs are waiting for a reply. " + head.split(". ", 1)[1], False
+    lines = [head + (" (refreshing the list now)" if scanning else "")]
+    for r in keep[:10]:
+        lines.append(f"- @{r['user']}: {r['text'][:90]} [{r['at'][:10]}]")
+    if len(keep) > 10:
+        lines.append(f"...and {len(keep) - 10} more.")
+    return "\n".join(lines), False

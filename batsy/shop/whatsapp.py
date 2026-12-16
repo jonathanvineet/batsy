@@ -28,7 +28,7 @@ KEY_FILE = db.HOME / "whatsapp.key"
 MAX_STEPS = 5
 YES = re.compile(r"^\W*(?:yes|yep|yeah|y|ok(?:ay)?|confirm(?:ed)?|go ahead|do it|haan|ha|sari)\W*$", re.I)
 NO = re.compile(r"^\W*(?:no|nope|cancel|stop|don'?t|wait)\W*$", re.I)
-STAFF_TOOLS = ("erp_orders", "erp_quote", "erp_production", "erp_followup", "erp_sendfile")  # staff: orders, quotes, the queue (ops.py guards the rest)
+STAFF_TOOLS = ("erp_orders", "erp_quote", "erp_production", "erp_followup", "erp_sendfile", "erp_hackathons", "erp_leads", "erp_instagram")  # staff: orders, quotes, the queue (ops.py guards the rest)
 _hist: dict[str, deque] = {}
 _chat: deque = deque(maxlen=40)  # the group's last messages (memory only, never on disk): what "track this" or "what was decided" refers to
 _readings: deque = deque(maxlen=6)  # what the pictures said lately (grams, times): a later "split-up" needs the numbers

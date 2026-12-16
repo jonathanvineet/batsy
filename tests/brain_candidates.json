@@ -12,5 +12,26 @@
   "why": "tool tracker failed: Not done: nothing he said asks for tracker. Don't guess what he wants: answer or",
   "when": "2026-12-15 00:25",
   "expect": {}
+ },
+ {
+  "id": "auto-1797408560",
+  "say": "start printing the file 01 Face Shell turned - detail-fast reslice 3 shop PLA.gcode from the Face Shell order. The bed is clear, I confirm.",
+  "why": "tool erp_production failed: Failed: There's nothing waiting for your confirmation.",
+  "when": "2026-12-16 13:39",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797416444",
+  "say": "how many insta dms do we have",
+  "why": "tool erp_instagram failed: I couldn't read the Instagram inbox: Please reduce the amount of data you're ask",
+  "when": "2026-12-16 15:50",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797417149",
+  "say": "which instagram dms are waiting for our reply",
+  "why": "tool erp_instagram failed: 49 of 103 Instagram DM conversations are waiting for our reply (they wrote last)",
+  "when": "2026-12-16 16:02",
+  "expect": {}
  }
 ]

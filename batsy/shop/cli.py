@@ -143,9 +143,21 @@ def main(argv: list[str]) -> None:
         elif sub == "code":  # the code Instagram redirected back with; the app secret comes from the environment only
             print(instagram.exchange_code(env["INSTAGRAM_APP_ID"], env["INSTAGRAM_APP_SECRET"], env["INSTAGRAM_REDIRECT"], argv[2]))
         elif sub == "token":  # a long-lived token you already have: from INSTAGRAM_TOKEN (never from the command line)
-            me = instagram._call("GET", "me", env["INSTAGRAM_TOKEN"], {"fields": "user_id,username"})
-            instagram.connect(str(me["user_id"]), me.get("username", ""), env["INSTAGRAM_TOKEN"], time.time() + 60 * 86400)
-            print("Connected as", me.get("username"))
+            if env["INSTAGRAM_TOKEN"].startswith("EAA"):  # Facebook login: through the linked Page
+                if env.get("INSTAGRAM_ID"):  # the account id is given: no Page lookup (the login config offers no Page permissions)
+                    ig = instagram._call("GET", env["INSTAGRAM_ID"], env["INSTAGRAM_TOKEN"], {"fields": "username"})
+                    fa = {"id": env["INSTAGRAM_ID"], "username": ig.get("username", ""), "token": env["INSTAGRAM_TOKEN"], "page_id": "", "page": "(none)"}
+                else:
+                    fa = instagram.facebook_account(env["INSTAGRAM_TOKEN"])
+                instagram.connect(fa["id"], fa["username"], fa["token"], time.time() + 60 * 86400)
+                st = instagram._load()
+                st["accounts"][fa["id"]]["page_id"] = fa["page_id"]
+                instagram._save(st)
+                print("Connected as", fa["username"], "through the Page", fa["page"])
+            else:
+                me = instagram._call("GET", "me", env["INSTAGRAM_TOKEN"], {"fields": "user_id,username"})
+                instagram.connect(str(me["user_id"]), me.get("username", ""), env["INSTAGRAM_TOKEN"], time.time() + 60 * 86400)
+                print("Connected as", me.get("username"))
         elif sub == "tick":
             print(social.tick())
         else:

@@ -442,9 +442,10 @@ def start(app) -> None:
             time.sleep(60)
 
     threading.Thread(target=rates_loop, daemon=True, name="shop-rates").start()
-    from batsy.shop import chatreview, followup, hackathons, social
+    from batsy.shop import chatreview, followup, hackathons, leads, social
 
     chatreview.start(app)  # twice a day: the group chat read by Claude, what matters kept
+    leads.start(app)  # customer leads: found at 6 AM, drafted, waiting for a yes
     hackathons.start(app)  # the morning hackathon radar (check 5-7 AM, digest 9 AM)
     followup.start(app)  # the group's reminders: text, then phone after an hour
     social.start(app)  # the Instagram scheduler: approved posts go out when due; uncertain ones are reconciled

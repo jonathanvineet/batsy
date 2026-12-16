@@ -207,6 +207,12 @@ def check(app, only: str = "") -> dict:
             continue
         try:
             t = _fetch(url)
+            if len(t) <= 400 or re.search(r"verify you are human|security check|enable javascript", t[:600], re.I):
+                from batsy import webread  # a page that needs a browser: opened in a real one (never past a bot check)
+
+                t = webread.render(url, limit=14000)
+                if re.search(r"confirm you are human|verify you are human|security check|not a bot", t[:600], re.I):
+                    t = ""  # the site asks for a human: left alone
             (fetched if len(t) > 400 else failed).append(((name, url), t) if len(t) > 400 else name)
         except Exception as e:
             log.info("hackathons: %s: %s", name, e)
