@@ -169,7 +169,7 @@ final class PushToTalk: NSObject, AVAudioRecorderDelegate {
         limit = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: w)
         // shown only once it's clearly a hold, so a tap doesn't flash anything
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self, self.recorder != nil, self.keyHeld || Prefs.talkToggle else { return }
             HUD.shared.listening()
             self.meterTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
@@ -193,7 +193,7 @@ final class PushToTalk: NSObject, AVAudioRecorderDelegate {
         guard recorder != nil else { return }
         let held = Date().timeIntervalSince(started)
         finishRecording()
-        if cancelled || held < (force ? 0.5 : Prefs.minHold) {
+        if cancelled || held < (force ? 0.3 : Prefs.minHold) {
             HUD.shared.hide()
             return
         }

@@ -251,7 +251,7 @@ struct SettingsView: View {
                 if !talkToggle {
                     HStack {
                         Text("Ignore taps shorter than")
-                        Slider(value: $minHold, in: 0.15...1.0, step: 0.05).onChange(of: minHold) { _, v in Prefs.minHold = v }
+                        Slider(value: $minHold, in: 0.05...1.0, step: 0.05).onChange(of: minHold) { _, v in Prefs.minHold = v }
                         Text(String(format: "%.2f s", minHold)).monospacedDigit().frame(width: 52)
                     }
                 }

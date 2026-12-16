@@ -33,7 +33,7 @@ enum Prefs {
     }
     /// Shorter holds are taps, not talking (seconds).
     static var minHold: Double {
-        get { d.object(forKey: "minHold") as? Double ?? 0.35 }
+        get { d.object(forKey: "minHold") as? Double ?? 0.15 }
         set { d.set(newValue, forKey: "minHold") }
     }
     /// Where the answer card shows up: top, bottom, topRight, bottomRight.
