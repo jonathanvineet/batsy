@@ -115,8 +115,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(action("Open Batsy's website") {
             if let u = try? Batsy.shared.url("/web/") { NSWorkspace.shared.open(u) }
         })
+        menu.addItem(action("Update Batsy (pull and restart)") { self.remote("update", "arrow.down.circle") })
+        menu.addItem(action("Restart Batsy") { self.remote("restart", "arrow.clockwise") })
+        menu.addItem(.separator())
         menu.addItem(action("Settings…", key: ",") { self.openSettings() })
         menu.addItem(action("Quit Batsy", key: "q") { NSApp.terminate(nil) })
+    }
+
+    /// Update / restart Batsy on the laptop (the website's Remote buttons). It's back in a few seconds.
+    private func remote(_ what: String, _ symbol: String) {
+        Task {
+            let say: String
+            do {
+                let r = try await Batsy.shared.call("/api/web/remote", method: "POST", json: ["action": what], timeout: 20)
+                say = r["say"] as? String ?? "Done."
+            } catch {
+                say = "Couldn't reach Batsy: \(error.localizedDescription)"
+            }
+            await MainActor.run { HUD.shared.flash(say, symbol: symbol) }
+        }
     }
 
     /// A menu item for a shortcut action, showing its keys as set in Settings.
