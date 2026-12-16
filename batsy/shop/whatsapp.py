@@ -28,7 +28,7 @@ KEY_FILE = db.HOME / "whatsapp.key"
 MAX_STEPS = 5
 YES = re.compile(r"^\W*(?:yes|yep|yeah|y|ok(?:ay)?|confirm(?:ed)?|go ahead|do it|haan|ha|sari)\W*$", re.I)
 NO = re.compile(r"^\W*(?:no|nope|cancel|stop|don'?t|wait)\W*$", re.I)
-STAFF_TOOLS = ("erp_orders", "erp_quote", "erp_production", "erp_followup", "erp_sendfile", "erp_hackathons", "erp_leads", "erp_instagram")  # staff: orders, quotes, the queue (ops.py guards the rest)
+STAFF_TOOLS = ("erp_invoice", "erp_color", "erp_orders", "erp_quote", "erp_production", "erp_followup", "erp_sendfile", "erp_hackathons", "erp_leads", "erp_instagram")  # staff: orders, quotes, the queue (ops.py guards the rest)
 _hist: dict[str, deque] = {}
 _chat: deque = deque(maxlen=40)  # the group's last messages (memory only, never on disk): what "track this" or "what was decided" refers to
 _readings: deque = deque(maxlen=6)  # what the pictures said lately (grams, times): a later "split-up" needs the numbers
@@ -141,6 +141,17 @@ def handle(app, b: dict) -> dict:
             pics = [vision.save(base64.b64decode(b["image"]), sender, ext)]
         except Exception:
             log.exception("whatsapp: picture not saved")
+    if b.get("file") and b.get("file_name") and person:  # a model file (3MF/STL): kept, for erp_color to view, slice and quote
+        try:
+            import base64
+
+            from batsy import colorjob
+
+            kept = colorjob.save_upload(str(b["file_name"]), base64.b64decode(b["file"]), person["name"])
+            log.info("whatsapp: %s sent %s", person["name"], kept.name)
+            _chat.append((time.time(), person["name"], f"[sent the file {kept.name}]"))
+        except Exception:
+            log.exception("whatsapp: file not saved")
     if not text and person and b.get("addressed") is not False:
         # a bare tag: they wrote the request just before and then tagged her, so it is that last line of theirs
         for t0, who0, said in reversed(_chat):
@@ -165,13 +176,22 @@ def handle(app, b: dict) -> dict:
             from batsy import shop_tools
 
             shop_tools.acting.files = []  # files the tools want posted with this reply
-            hint = ("[This is the World's Finest group, where the daily hackathon digest is posted. Questions about events, 'IRL', "
+            hint = ("[This is the World's Finest group, where the daily hackathon digest is posted. If the message holds a document ('the document ... in full'), that is what they want read: it is a project idea or notes. Read it and answer what they ask (the use case, what it does, who it is for, how to build it in a hackathon, what is weak); no tool is needed and never say you can't see it. Questions about events, 'IRL', "
                     "prizes, hardware, blockchain, deadlines are about the hackathon radar: answer from erp_hackathons (action list, "
                     "value = what they asked for; IRL means in person). 'We are doing this hack' with a picture means the hackathon on the picture "
                     "(poster or screenshot): take its name from the picture, never ask 'which one' while a picture came with the message, "
                     "and queue it on the watch list. A message they replied to is only context: if they NAME a hackathon ('add the stellar hack', "
                     "'remove QNX') act on that name, never on the replied-to message's links. If a name is not stored and no link came with it, "
-                    "ask for its link. Only say queued/removed when the erp_hackathons tool answered Watching / No longer watching; never claim it before. Keep it short, but ALWAYS put each event's link under it, dates as DD-MM-YYYY. ] ") if finest else ""
+                    "ask for its link. 'get info about this' / 'find out about this' means research the thing they posted just before (it is in the message as 'what they posted just before'): read the link they posted with read_page (Instagram post links work) and use the words they wrote with it (e.g. 'SSN college IRL hack'): dates, place, prize, how to register, link. Never answer such a question by listing the radar. If it is a hackathon worth keeping, offer to queue it. Only say queued/removed when the erp_hackathons tool answered Watching / No longer watching; never claim it before. Keep it short, but ALWAYS put each event's link under it, dates as DD-MM-YYYY. ] ") if finest else ""
+            try:
+                from batsy import colorjob
+
+                got = [f.name for f in colorjob.recent(30)]
+                if got:
+                    hint += (f"[Model files the team sent in the last 30 minutes, already saved: {'; '.join(got)}. Use erp_color to view them, slice "
+                             "them for the company's colour printer (Bambu P1S) and quote: never say how many files there are unless the tool says. ] ")
+            except Exception:
+                pass
             reply = _turn(app, person, hint + text, quoted, owner, pics)
             files = list(shop_tools.acting.files or [])
             shop_tools.acting.files = None
@@ -211,6 +231,7 @@ def _turn(app, person: dict, text: str, quoted: str, owner: str, pics: list | No
         return "My brain is offline right now (no Groq). Try again in a minute."
 
     names = [n for n in T.TOOLS if n.startswith("erp_") and (person["role"] == "admin" or n in STAFF_TOOLS)]
+    names.append("read_page")  # reads a public page someone shared (an Instagram post, an event page)
     asked = text if not quoted else f"{text}\n\n(They're replying to: \"{quoted}\")"
     if re.search(r"\b(track|remind|follow ?up|given|assigned|tasks?|works?|what (?:was|did)|decided|summar|catch me up|chase)\b", text, re.I):
         recent = [f"{n}: {t}" for ts, n, t in _chat if time.time() - ts < 6 * 3600][-25:]

@@ -61,7 +61,9 @@ def order(oid: int, money: bool = True) -> dict | None:
     if money:
         runs = db.q("SELECT outcome, cost, loss FROM runs WHERE order_id = ?", (oid,))
         o["spent"] = round(sum(r["cost"] or 0 for r in runs), 2)
-        o["lost"] = round(sum(r["loss"] or 0 for r in runs), 2)
+        from batsy.shop import sync
+
+        o["lost"] = round(sum(r["loss"] or 0 for r in runs) + sync.team_lost(oid), 2)  # (+ failures the team logged by hand)
     else:
         o.pop("price", None), o.pop("price_override", None), o.pop("discount", None)
     return o

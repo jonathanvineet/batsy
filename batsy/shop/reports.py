@@ -28,6 +28,15 @@ def pnl(days: int | None = 30, start: float | None = None, end: float | None = N
     bad = [r for r in runs if r["outcome"] in ("failed", "cancelled")]
     print_cost = sum(r["cost"] or 0 for r in good)
     loss = sum(r["loss"] or 0 for r in bad)
+    if b >= time.time() - 86400:  # (the failures the team logged by hand on the site count too: they are real losses, only not Batsy's runs)
+        try:
+            import json
+
+            from batsy.config import DATA_DIR
+
+            loss += sum(float(v) for v in json.loads((DATA_DIR / "shop" / "team_lost.json").read_text()).values())
+        except (OSError, ValueError):
+            pass
     exp = db.q("SELECT * FROM expenses WHERE t BETWEEN ? AND ?", (a, b))
     expenses = sum(e["amount"] or 0 for e in exp)
     hours = sum(r["hours"] or 0 for r in runs)

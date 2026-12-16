@@ -223,6 +223,32 @@ def dedupe_failures(theirs: list[dict], fails: list[dict]) -> tuple[list[dict], 
     return out, extra
 
 
+def _team_lost(oid: int, kept: list) -> None:
+    """The failures the team logged by hand on the site (not Batsy's runs): kept per order so the order sheets can take them off the profit."""
+    import json
+
+    from batsy.config import DATA_DIR
+
+    f = DATA_DIR / "shop" / "team_lost.json"
+    try:
+        d = json.loads(f.read_text())
+    except (OSError, ValueError):
+        d = {}
+    d[str(oid)] = round(sum(float(k.get("cost") or 0) for k in kept if not k.get("duplicate_of")), 2)
+    f.write_text(json.dumps(d))
+
+
+def team_lost(oid: int) -> float:
+    import json
+
+    from batsy.config import DATA_DIR
+
+    try:
+        return float(json.loads((DATA_DIR / "shop" / "team_lost.json").read_text()).get(str(oid), 0))
+    except (OSError, ValueError):
+        return 0.0
+
+
 def _marker(code: str) -> str:
     return f"[Batsy {code}]"
 
@@ -260,6 +286,7 @@ def push(oid: int) -> None:
             row = cur[0] if cur else {}
             theirs = [f for f in (row.get("failed_prints") or []) if not f.get("batsy_run")]
             kept, extra = dedupe_failures(theirs, p["fails"])
+            _team_lost(oid, kept)
             send = dict(body)
             send["failed_prints"] = kept + p["fails"]
             send["production_cost"] = round(body["production_cost"] + extra, 2)

@@ -75,6 +75,8 @@ def select(text: str, limit: int = 20) -> list[str]:
         return base + ["erp_hackathons"]  # the hackathon radar is his own, in any chat
     if re.search(r"\bleads?\b|prospect|outreach|potential customers?|instagram dm", text or "", re.I) and "erp_leads" in TOOLS:
         return base + ["erp_leads"]
+    if re.search(r"3mf|colou?r (?:print|job|file|quote)|multi.?colou?r|\bp1s\b|bambu|\bams\b|medallion|snooker|karuna", text or "", re.I) and "erp_color" in TOOLS:
+        base = base + ["erp_color"]
     if re.search(r"insta(?:gram)?\b.*(?:dms?|inbox|messages?|connected)|\bdms?\b|direct messages?", text or "", re.I) and "erp_instagram" in TOOLS:
         return base + ["erp_instagram"]
     return base
@@ -407,6 +409,89 @@ def t_mail(app):
     from batsy import context
 
     return "\n".join(context._mail()) or "No important mail."
+
+
+@tool("mail_link", "Open a link from an email in the browser on his Mac (or the laptop): 'download the certificate', 'open the apply link from "
+      "the Rubrik email', 'open the dashboard link'. Finds the email by what it is about, takes the button or link that fits, and opens it "
+      "there so he can sign in or download. Use this instead of asking him for a folder or link.",
+      {"about": _s("what the email is about: a word or two from its subject or sender (certificate, Rubrik, Scaler)"),
+       "link": _s("which link in it, if said: certificate, apply, dashboard, download (optional)"),
+       "device": _s("mac or laptop (default: the Mac if its app is running)")},
+      ("about",), tags=r"certificate|link|download|apply|open.*(?:email|mail)|(?:email|mail).*open", acts=True,
+      needs=r"(?i)certificate|link|download|apply|open|button")
+def t_mail_link(app, about: str, link: str = "", device: str = ""):
+    import base64
+    import html as _html
+    import re as _re
+
+    from batsy import mail, macapi
+
+    words = [w for w in _re.findall(r"[a-z0-9]+", (about or "").lower()) if len(w) > 2 and w not in {"the", "email", "mail", "from", "that"}]
+    if not words:
+        return "Which email? Give me a word from its subject or sender.", False
+    db = mail._db()
+    row = None
+    for r in db.execute("SELECT id, account, subject, sender, body FROM mail ORDER BY t DESC LIMIT 300"):
+        hay = f"{r['subject']} {r['sender']} {(r['body'] or '')[:400]}".lower()
+        if all(w in hay for w in words):
+            row = r
+            break
+    if not row:
+        return f"I don't see a recent email about {about}.", False
+    msg = mail._service(row["account"]).users().messages().get(userId="me", id=row["id"], format="full").execute()
+    links = []
+
+    def walk(part):
+        data = (part.get("body") or {}).get("data")
+        if data and part.get("mimeType") == "text/html":
+            t = base64.urlsafe_b64decode(data + "==").decode("utf8", "ignore")
+            for a in _re.finditer(r'<a [^>]*href="([^"]+)"[^>]*>(.*?)</a>', t, _re.S):
+                text = _re.sub(r"<[^>]+>", " ", a.group(2))
+                text = " ".join(_html.unescape(text).split())
+                url = _html.unescape(a.group(1))
+                if text and url.startswith("http") and not _re.search(r"unsubscribe|preferences|privacy|view in browser|resubscribe", text + url, _re.I):
+                    links.append((text, url))
+        for q in part.get("parts") or []:
+            walk(q)
+
+    walk(msg["payload"])
+    if not links:
+        return f"The email '{row['subject']}' has no link to open.", False
+    want = [w for w in _re.findall(r"[a-z]+", (link or about or "").lower()) if len(w) > 3]
+    best = next((l for l in links if any(w in l[0].lower() for w in want)), None) or \
+        next((l for l in links if _re.search(r"download|certificate|apply|dashboard|view|open|register|join|claim", l[0], _re.I)), None) or links[0]
+    dev = device if device and macapi.online(device) else macapi.pick("mac")
+    if not dev or not macapi.send("open", dev, url=best[1]):
+        return "The Batsy app isn't running on the Mac, so I can't open it there.", False
+    return f"Opened '{best[0]}' from the email '{row['subject']}' in the browser on your {macapi.name(dev)}. (It may ask you to sign in first.)", True
+
+
+@tool("read_page", "READ a public web page someone shared (an Instagram post or reel link, an event page, an article): returns what it says "
+      "(caption, dates, place, how to register). Use it for 'get info about this' when a link came with it. Instagram share links "
+      "(/share/...) work too. No sign-in is used: a page that needs one says so.",
+      {"url": _s("the link")}, ("url",), tags=r"https?://|link|page|post|reel|info about this|get info|read this|what is this",
+      needs=r"(?i)https?://|link|page|post|reel|info|this")
+def t_read_page(app, url: str):
+    import re as _re
+    import urllib.request
+
+    from batsy import webread
+
+    url = (url or "").strip().split()[0] if (url or "").strip() else ""
+    if not _re.match(r"https?://", url):
+        return "I need the link itself.", False
+    try:
+        if _re.search(r"instagram\.com/(?:share|s)/", url):  # a share link: where it points is the post
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            url = urllib.request.urlopen(req, timeout=15).geturl().split("?")[0]
+        text = webread.render(url, limit=6000)
+    except Exception as e:
+        return f"I couldn't open that page: {str(e)[:120]}", False
+    text = _re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)  # links keep their words, lose the addresses
+    text = _re.sub(r"\s+", " ", text).strip()
+    if not text or _re.search(r"log in to continue|sign in to continue", text[:400], _re.I):
+        return f"{url} needs a sign-in, so I can't read it.", False
+    return f"{url}\n{text[:3500]}", True
 
 
 @tool("recall", "Search what Jonathan and Batsy talked about before (days or weeks ago).", {"query": _s("what to look for")},

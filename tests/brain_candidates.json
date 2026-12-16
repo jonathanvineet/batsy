@@ -47,5 +47,33 @@
   "why": "tool command failed: No command matched 'list the contents of the Batman drive'.",
   "when": "2026-12-16 19:51",
   "expect": {}
+ },
+ {
+  "id": "auto-1797435633",
+  "say": "Download the certificate for a portfolio.",
+  "why": "you corrected it: 'No, sir, download the Certificate of Scaler Hackathon.'",
+  "when": "2026-12-16 21:10",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797435635",
+  "say": "No, sir, download the Certificate of Scaler Hackathon.",
+  "why": "tool command failed: No command matched 'download certificate of Scaler Hackathon'.",
+  "when": "2026-12-16 21:10",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797452442",
+  "say": "log the stopped face shell print as a failure and tell me what it cost",
+  "why": "tool erp_production failed: Failed: I can't find an order matching '01 Face Shell turned'. Open issues: not_",
+  "when": "2026-12-17 01:50",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797452457",
+  "say": "log a failure on order PD-2612-002: 70 grams, 10.5 hours wasted, reason: Face Shell stopped at 41 percent; top layers had to be removed and the restart from layer 172 had a Z gap",
+  "why": "tool erp_production failed: The extra details weren't valid JSON.",
+  "when": "2026-12-17 01:50",
+  "expect": {}
  }
 ]

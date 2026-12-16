@@ -344,7 +344,7 @@ async function openOrder(id) {
     <div class="co-money">
       <div><span>${suggested ? 'Suggested price' : 'Price'}</span><b>${price ? inr(price) : '—'}</b></div>
       <div><span>${spent ? 'Print cost' : 'Est. cost'}</span><b>${inr(cost)}</b></div>
-      <div><span>Profit</span><b class="${(price || 0) - cost < 0 ? 'bad' : 'good'}">${price ? inr(price - cost) : '—'}</b></div>
+      <div><span>Profit${o.lost ? ' (after losses)' : ''}</span><b class="${(price || 0) - cost - (o.lost || 0) < 0 ? 'bad' : 'good'}">${price ? inr(price - cost - (o.lost || 0)) : '—'}</b></div>
       ${o.paid ? `<div><span>Paid</span><b>${inr(o.paid)}</b></div>` : ''}
     </div>
     <h2>Parts</h2><ul class="co-parts">${lines.map(l => `<li><b>${l.qty || 1}×</b><span>${esc(l.name)}</span>

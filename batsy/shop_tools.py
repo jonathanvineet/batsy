@@ -66,6 +66,137 @@ def t_quote(app, action: str, ref: str = "", text: str = "", amount: float = 0, 
     return _run(app, "quote", action, {"ref": ref, "confirm": confirm, "extra": extra}, **m)
 
 
+@tool("erp_color", "COLOUR 3MF files (several filaments: gold, black, red...) that the team sent in WhatsApp, for a job the company's colour printer (Bambu P1S with AMS) will print: Jonathan has no colour printer, so this slices them for that machine and gives real time and plastic. action files = the model files received lately; view = what a file is (colours, size, plastic per colour) and its 3D viewer link (value = part of the file name); invoice = the INTERNAL invoice PDF (DreamForge logo: making cost split in 2 between DreamForge and Eucreate3D, profit split in 4: Jonathan, Rehaan, Karan, Eucreate3D) for the order the files belong to (value = order code or customer, e.g. PD-2612-003 or Karuna) and posts it in the chat; quote = slice every file received lately (or those matching value) for the P1S and price the set (number = how many sets, e.g. 40; each file is one part of a set). For 'quote the Karuna print' call quote directly, with number = the quantity. Say the printer is the P1S and that the figures include colour-change waste.",
+      {"action": {"type": "string", "enum": ["files", "view", "quote", "invoice"]}, "value": {"type": "string", "description": "part of a file name, or empty for all lately received"},
+       "number": {"type": "integer", "description": "how many sets to quote (default 1)"}}, ("action",),
+      tags=r"3mf|colou?r|multi.?colou?r|p1s|bambu|ams|karuna|medallion|snooker|files? (?:i|we) sent|viewer", acts=False, needs=r"(?i)3mf|colou?r|p1s|bambu|file|medallion|snooker|karuna|quote|view")
+def t_color(app, action: str, value: str = "", number: int = 1, **kw):
+    import json as _json
+    from urllib.parse import quote as _q
+
+    from batsy import colorjob
+
+    if action == "invoice":
+        from batsy.shop import internal_invoice, sendfile
+
+        try:
+            pdf = internal_invoice.build(value or "Karuna")
+        except Exception as e:
+            return f"I couldn't make the internal invoice: {str(e)[:200]}", False
+        if acting.files is not None:
+            acting.files.append(sendfile.payload({"name": pdf.name, "mime": "application/pdf", "data": pdf.read_bytes()}))
+        return (f"Made the internal invoice {pdf.stem} (DreamForge logo, job by part, making cost, profit, the split: cost ÷ 2 between DreamForge and "
+                f"Eucreate3D, profit ÷ 4 between Jonathan, Rehaan, Karan and Eucreate3D). It is attached in the chat." if acting.files is not None
+                else f"Made the internal invoice: {pdf}"), True
+    files = colorjob.recent(24 * 7)
+    if value:
+        words = [w for w in value.lower().replace("_", " ").split() if len(w) > 2 and w not in {"the", "file", "files", "print", "set", "sets", "3mf"}]
+        hit = [f for f in files if all(w in f.name.lower().replace("_", " ") for w in words)] if words else []
+        files = hit or files
+    files = [f for f in files if f.suffix.lower() == ".3mf"] or files
+    # the same name sent twice: the newest copy only
+    seen, uniq = set(), []
+    for f in files:
+        k = f.name.replace(" (1)", "").lower()
+        if k not in seen:
+            seen.add(k)
+            uniq.append(f)
+    files = uniq
+    if not files:
+        return "I haven't received any 3MF files in WhatsApp lately. Send them in the group again.", False
+    if action == "files":
+        return "Received lately: " + "; ".join(f"{f.name}" for f in files), True
+    rows, parts = [], []
+    for f in files[:6]:
+        try:
+            a = colorjob.analyze(f)
+        except Exception as e:
+            rows.append(f"{f.name}: couldn't read it ({str(e)[:80]})")
+            continue
+        names = ", ".join(f"{p['name']} {p['color']}" for p in a["parts"])
+        link = f"/app/color.html?file={_q(f.name)}"
+        if action == "view":
+            rows.append(f"{a['title']}: {a['colors']} colours ({names}), {a['size_mm'][0]} x {a['size_mm'][1]} x {a['size_mm'][2]} mm, "
+                        f"about {sum(p['solid_grams'] for p in a['parts']):.1f} g solid. 3D viewer: {link}")
+            continue
+        try:
+            fits = colorjob.fit_copies(colorjob.parse(f)["parts"])[0]
+            per = max(1, min(fits, 12, number if number > 1 else 12))  # as many to a plate as fit: that is how they would really be printed
+            r = colorjob.slice(f, quantity=max(1, number), per_plate=per, label=f"x{per}")
+        except Exception as e:
+            rows.append(f"{a['title']}: couldn't slice it for the P1S ({str(e)[:100]})")
+            continue
+        hrs, gms = r.get("hours", 0) / per, r.get("grams", 0) / per
+        parts.append({"name": a["title"].replace("QPOWER ", ""), "grams": round(gms, 2), "hours": round(hrs, 3)})
+        rows.append(f"{a['title']} ({a['colors']} colours): {per} per plate = {r.get('time')} and {r.get('grams')} g a plate, "
+                    f"{hrs * 60:.0f} min and {gms:.1f} g each piece, {r.get('changes')} colour changes. Viewer: {link}")
+    head = "Sliced on the Bambu Lab P1S (AMS), 0.20 mm, Bambu PLA; colour-change waste is in the numbers."
+    deal = None
+    if action == "quote" and parts and number <= 1:  # no quantity said: the order already in the books for these parts has it, and the agreed price
+        try:
+            from batsy.shop import jobs as _jobs
+
+            names = {p["name"].lower() for p in parts}
+            for o_ in _jobs.orders("", 100):
+                if o_.get("status") in ("delivered", "cancelled"):
+                    continue
+                have = {(x.get("name") or "").lower().replace("qpower ", "") for x in o_.get("parts") or []}
+                if names and names <= have:
+                    q_ = max((x.get("qty") or 1) for x in o_["parts"])
+                    deal = {"code": o_["code"], "customer": (o_.get("customer") or {}).get("name") or o_.get("notes") or "", "qty": int(q_),
+                            "price": float(o_.get("price_override") or o_.get("charge") or o_.get("price") or 0)}
+                    number = deal["qty"]
+                    break
+        except Exception:
+            log.exception("erp_color: order lookup") if "log" in globals() else None
+    if action == "quote" and parts:
+        q = t_quote(app, "split", extra=_json.dumps({"parts": parts, "qty": max(1, number)}), qty=max(1, number))
+        money = ""
+        try:
+            import re as _re
+
+            m_ = _re.findall(r"₹([\d,]+(?:\.\d+)?) to print", q[0] if isinstance(q, tuple) else str(q))
+            cost = float(m_[-1].replace(",", "")) if m_ else 0.0
+            if deal and cost:
+                profit = deal["price"] - cost
+                money = (f"\nThe order is already in the books: {deal['code']} {deal['customer']}, {deal['qty']} sets, agreed price Rs {deal['price']:,.0f} "
+                         f"(Rs {deal['price'] / deal['qty']:,.0f} a set). Making cost Rs {cost:,.0f}, profit Rs {profit:,.0f} (Rs {profit / deal['qty']:,.0f} a set). "
+                         f"As they split it: making cost / 2 = Rs {cost / 2:,.0f} each; profit / 4 = Rs {profit / 4:,.0f} each. Say this, do not ask for the quantity or price again.")
+        except Exception:
+            pass
+        out = (head + money + "\nTELL THEM THIS, as written (the cost to print, not a selling price):\n" + (q[0] if isinstance(q, tuple) else str(q)) +
+               "\n\nPer file (the viewer link is for them to open):\n" + "\n".join(rows) +
+               "\n\nDo not work out any figure of your own and do not mix the per-plate numbers into the per-set ones. If they want a selling "
+               "price, ask what they want per set.")
+        return out, True
+    out = head + "\n" + "\n".join(rows)
+    return out, True
+
+
+@tool("erp_invoice", "Make an INVOICE PDF (with the DreamForge logo) for an order and post it in the chat. kind customer (the default: 'invoice', 'bill', 'make the invoice for Karuna') = what the CUSTOMER gets: the item, quantity, price for 1, the total, paid and balance; it never shows costs or profit. kind internal = the team's INTERNAL invoice (making cost, profit and who gets what: only for the team, never send it to a customer). ref = the order code or the customer's name (PD-2612-003, Karuna).",
+      {"ref": {"type": "string", "description": "order code or customer name"}, "kind": {"type": "string", "enum": ["customer", "internal"]}}, ("ref",),
+      tags=r"invoice|bill\b|receipt", acts=False, needs=r"(?i)invoice|bill|receipt")
+def t_invoice(app, ref: str, kind: str = "customer", **kw):
+    from batsy.shop import sendfile
+
+    try:
+        if kind == "internal":
+            from batsy.shop import internal_invoice
+
+            pdf = internal_invoice.build(ref)
+        else:
+            from batsy.shop import customer_invoice
+
+            pdf = customer_invoice.build(ref)
+    except Exception as e:
+        return f"I couldn't make the invoice: {str(e)[:200]}", False
+    if acting.files is None:
+        return f"Made {pdf.stem} ({pdf}).", True
+    acting.files.append(sendfile.payload({"name": pdf.name, "mime": "application/pdf", "data": pdf.read_bytes()}))
+    return (f"Made {pdf.stem}: the customer invoice with the price for 1 and the total, no costs or profit. It is attached." if kind != "internal"
+            else f"Made the internal invoice {pdf.stem} (team only). It is attached."), True
+
+
 @tool("erp_production", "Production and the printer. action: status|move|batch|start|control (extra {\"action\":\"pause|resume|stop\"})|cancel|reprint|outcome|log_failure|confirm. start asks first and needs the bed clear; say confirm with bed_clear true.",
       COMMON, ("action",), tags=WORDS, acts=True, needs=WORDS)
 def t_production(app, action: str, ref: str = "", text: str = "", number: int = 0, confirm: bool = False, extra: str = "", **kw):

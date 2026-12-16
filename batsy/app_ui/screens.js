@@ -240,7 +240,7 @@ screens.company = {
   async refresh() { drawCompany($('#view'), await load('company')); },
 };
 function moneyBlock(o, price) {
-  const cost = ocost(o), charge = price ?? 0, profit = charge - cost, q = o.quote || {};
+  const cost = ocost(o), charge = price ?? 0, profit = charge - cost - (o.lost || 0), q = o.quote || {};
   const lines = (o.parts || []).map(p => p.cost ? `<tr><td>${p.qty || 1}× ${esc(p.name || '')}</td><td>${Math.round(p.cost.grams)} g</td><td>${(p.cost.hours || 0).toFixed(1)} h</td><td>${inr(p.cost.manufacturing)}</td></tr>` : '').join('');
   const L = q.lines || [], sum = k => L.reduce((a, x) => a + (x[k] || 0), 0), pc = k => (o.parts || []).reduce((a, p) => a + ((p.cost && p.cost[k]) || 0), 0);
   const row = (a, b, cls = '') => `<tr class="${cls}"><td>${a}</td><td align="right">${b}</td></tr>`;

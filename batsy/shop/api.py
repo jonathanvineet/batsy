@@ -158,7 +158,7 @@ def _whatsapp(h, app, method: str) -> bool:
         h._send(403, {"error": "WhatsApp bridge key needed."})
         return True
     try:
-        n = min(int(h.headers.get("Content-Length") or 0), 8 * 1024 * 1024)  # (a photo rides along: the usual 64 KB is too small)
+        n = min(int(h.headers.get("Content-Length") or 0), 96 * 1024 * 1024)  # (a photo or a model file rides along: the usual 64 KB is too small)
         try:
             body = json.loads(h.rfile.read(n) or b"{}")
         except ValueError:
@@ -317,6 +317,43 @@ def route(app, p: dict, method: str, path: str, q: dict, b: dict, h):
         _file(h, str(f) if f else None, "model/stl", zipped=True)
         return None
 
+    # partners and the split; invoices as PDFs
+    if path == "/api/shop/partners":
+        from batsy.shop import partners
+
+        if post:
+            if p.get("role") != "admin":
+                raise ValueError("Only the admin changes the split.")
+            return partners.save(b.get("cost") or [], b.get("profit") or [])
+        return partners.get()
+    if path == "/api/shop/invoice":
+        from batsy.shop import customer_invoice, internal_invoice
+
+        kind = q.get("kind", "customer")
+        if kind == "internal" and p.get("role") != "admin":
+            raise ValueError("The internal invoice (costs and profit) is for the admin only.")
+        pdf = (internal_invoice if kind == "internal" else customer_invoice).build(q.get("order", ""))
+        _file(h, str(pdf), "application/pdf")
+        return None
+
+    # colour 3MF files from WhatsApp: viewer data, what they are, and the P1S slice
+    if path.startswith("/api/shop/color/"):
+        from batsy import colorjob
+
+        name = q.get("file", "")
+        f = next((x for x in colorjob.recent(24 * 30) if x.name == name), None)
+        if path == "/api/shop/color/files":
+            return {"files": [{"name": x.name, "kb": x.stat().st_size // 1024, "t": int(x.stat().st_mtime)} for x in colorjob.recent(24 * 30)]}
+        if not f:
+            raise ValueError("that file isn't in the WhatsApp inbox")
+        if path == "/api/shop/color/model":
+            return colorjob.viewer_json(f)
+        if path == "/api/shop/color/analyze":
+            return colorjob.analyze(f)
+        if path == "/api/shop/color/slice" and post:
+            return colorjob.slice(f, quantity=int(b.get("qty") or q.get("qty") or 1), per_plate=int(b.get("per_plate") or 1), label="viewer")
+        raise ValueError(f"Unknown colour action {path}")
+
     # the queue and the printer
     if path == "/api/shop/queue":
         if not post:
@@ -343,6 +380,14 @@ def route(app, p: dict, method: str, path: str, q: dict, b: dict, h):
         if a == "resume":
             return jobs.resume(app)
         raise ValueError(f"Unknown action {a}")
+    if path == "/api/shop/printer" and post and b.get("resume_file"):  # carry on a print from a layer (a file Batsy made in prints/)
+        _admin(p)
+        from batsy.config import DATA_DIR
+
+        g = (DATA_DIR / "prints" / Path(str(b["resume_file"])).name)
+        if not g.exists():
+            raise ValueError("No such file in the print library.")
+        return {"say": app.printer3d.print_now(g, str(b.get("job") or g.stem), start=int(b.get("start", 1)))}
     if path == "/api/shop/printer":
         pr = getattr(app, "printer3d", None)
         return {"printer": pr.snapshot() if pr else None,

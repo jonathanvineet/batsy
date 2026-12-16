@@ -19,48 +19,73 @@ _down: dict[str, float] = {}  # model -> until when it's resting (its minute's t
 _down_until = 0.0  # every model failing (offline): the HP for a while
 
 
+def _keys() -> list[str]:
+    """Every Groq key: GROQ_API_KEY, plus any in GROQ_API_KEYS (comma-separated). Each key has its own rate limit, so
+    when one is at its limit the next one answers."""
+    out = []
+    for k in [os.environ.get("GROQ_API_KEY", "")] + os.environ.get("GROQ_API_KEYS", "").split(","):
+        k = k.strip()
+        if k and k not in out:
+            out.append(k)
+    return out
+
+
 def ready() -> bool:
-    return bool(os.environ.get("GROQ_API_KEY")) and time.time() > _down_until and bool(_up())
+    return bool(_keys()) and time.time() > _down_until and bool(_up())
+
+
+def _combos(prefer: str | None = None) -> list[tuple[str, int]]:
+    """(model, key number) pairs that aren't resting, best model first, every key tried before a lesser model."""
+    order = ([prefer] if prefer else []) + [m for m in MODELS if m != prefer]
+    n = len(_keys())
+    return [(m, i) for m in order for i in range(n) if time.time() > _down.get(f"{m}#{i}", 0)]
 
 
 def _up(prefer: str | None = None) -> list[str]:
-    order = ([prefer] if prefer else []) + [m for m in MODELS if m != prefer]
-    return [m for m in order if time.time() > _down.get(m, 0)]
+    seen: list[str] = []
+    for m, _ in _combos(prefer):
+        if m not in seen:
+            seen.append(m)
+    return seen
 
 
-def _rest(model: str, e: Exception) -> None:
-    """A model failed: rested for the rest of the minute if it's the rate limit, else a while; all out = offline."""
+def _rest(model: str, e: Exception, ki: int = 0) -> None:
+    """A model failed on one key: rested for the rest of the minute if it's the rate limit, else a while; all out = offline."""
     global _down_until
-    _down[model] = time.time() + (30 if "429" in str(e) else 120)
+    if "413" in str(e):  # the request itself is too big for this model: every key would say the same, so the model rests, not one key
+        for i in range(len(_keys())):
+            _down[f"{model}#{i}"] = time.time() + 20
+    else:
+        _down[f"{model}#{ki}"] = time.time() + (30 if "429" in str(e) else 120)
     if not _up():
         _down_until = time.time() + 30
-    log.warning("groq %s: %s", model, e)
+    log.warning("groq %s (key %d): %s", model, ki + 1, e)
 
 
 def stream(messages: list[dict], max_tokens: int = 200, model: str | None = None, effort: str = "low"):
     """The answer's text as it arrives, from the first model with tokens left (raises if none could answer)."""
     last = None
-    for m in _up(model):
+    for m, ki in _combos(model):
         said = False
         try:
-            for piece in _stream_one(messages, max_tokens, m, effort):
+            for piece in _stream_one(messages, max_tokens, m, effort, _keys()[ki]):
                 said = True
                 yield piece
             return
         except Exception as e:
-            _rest(m, e)
+            _rest(m, e, ki)
             last = e
             if said:  # half an answer already spoken: no second voice starting over
                 raise
     raise last or RuntimeError("no Groq model available")
 
 
-def _stream_one(messages: list[dict], max_tokens: int, model: str, effort: str = "low"):
+def _stream_one(messages: list[dict], max_tokens: int, model: str, effort: str = "low", key: str = ""):
     body = {"model": model, "messages": messages, "stream": True, "temperature": 0.4, "max_completion_tokens": max_tokens}
     if model.startswith("openai/gpt-oss"):
         body["reasoning_effort"] = effort  # it thinks first (hidden): a little ("low"), so the first word stays quick
     req = urllib.request.Request(URL, json.dumps(body).encode(), {
-        "Authorization": f"Bearer {os.environ['GROQ_API_KEY']}", "Content-Type": "application/json",
+        "Authorization": f"Bearer {key or _keys()[0]}", "Content-Type": "application/json",
         "User-Agent": "batsy"})
     with urllib.request.urlopen(req, timeout=15) as r:
         for line in r:
@@ -92,14 +117,14 @@ def chat(messages: list[dict], tools: list[dict] | None = None, max_tokens: int 
         else:
             out.append({"role": m["role"], "content": m.get("content", "")})
     msg, last = None, None
-    for model in _up(prefer):
+    for model, ki in _combos(prefer):
         body = {"model": model, "messages": out, "temperature": 0.3, "max_completion_tokens": max_tokens}
         if model.startswith("openai/gpt-oss"):
             body["reasoning_effort"] = "low"
         if tools:
             body["tools"] = tools
         req = urllib.request.Request(URL, json.dumps(body).encode(), {
-            "Authorization": f"Bearer {os.environ['GROQ_API_KEY']}", "Content-Type": "application/json",
+            "Authorization": f"Bearer {_keys()[ki]}", "Content-Type": "application/json",
             "User-Agent": "batsy"})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -114,10 +139,10 @@ def chat(messages: list[dict], tools: list[dict] | None = None, max_tokens: int 
                     body_txt = ""
                 log.info("groq %s: 400, trying the next model: %s", model, body_txt)
                 continue
-            _rest(model, e)
+            _rest(model, e, ki)
             last = e
         except Exception as e:
-            _rest(model, e)
+            _rest(model, e, ki)
             last = e
     if msg is None:
         raise last or RuntimeError("no Groq model available")
