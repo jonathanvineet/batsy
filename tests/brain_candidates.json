@@ -40,5 +40,12 @@
   "why": "tool ask_claude failed: Not done: he asked a question, he didn't ask you to do anything. Answer the ques",
   "when": "2026-12-16 18:59",
   "expect": {}
+ },
+ {
+  "id": "auto-1797430884",
+  "say": "what's on the batman drive",
+  "why": "tool command failed: No command matched 'list the contents of the Batman drive'.",
+  "when": "2026-12-16 19:51",
+  "expect": {}
  }
 ]
