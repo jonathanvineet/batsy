@@ -15,6 +15,7 @@ WORDS = (r"order|orders|quote|quotes|slice|reslice|print|printing|queue|printer|
 
 class _As(threading.local):
     actor: dict | None = None
+    group: str = ""  # 'finest' when the WhatsApp turn is in World's Finest: follow-ups post back there
     files: list | None = None  # files this turn wants posted with the reply (the WhatsApp group)
 
 
@@ -235,10 +236,10 @@ def t_social(app, action: str, ref: str = "", text: str = "", when: str = "", co
     return _run(app, "social", action, {"confirm": confirm, "extra": extra}, **m)
 
 
-@tool("erp_followup", "Follow-ups in the company group. action add: ref = who (a team member's name), text = what they must do, number = minutes from now until Batsy texts them in the group asking for an update (60 if no time was given; for a deadline ask a bit before it). She texts the group tagging them; if they write nothing for an hour after that, she phones them for an update. action list = what is being followed. action cancel (ref = the person, or empty for all) / done (the same: the work is finished).",
+@tool("erp_followup", "Follow-ups in the company group. action add: ref = who (a team member's name), text = what they must do, at = the clock time when the user names one (for 'at 8pm' pass at='8pm': it is worked out exactly), else number = minutes from now until Batsy texts them in the group asking for an update (60 if no time was given; for a deadline ask a bit before it). She texts the group tagging them; if they write nothing for an hour after that, she phones them for an update. action list = what is being followed. action cancel (ref = the person, or empty for all) / done (the same: the work is finished).",
       {"action": _s("add | list | cancel | done"), "ref": _s("the team member's name"), "text": _s("what they must do"),
-       "number": {"type": "integer"}}, ("action",), tags=WORDS + r"|remind|reminder|track|follow|update|deadline|chase", acts=True, needs=WORDS + r"|remind|track|follow")
-def t_followup(app, action: str, ref: str = "", text: str = "", number: int = 0, **kw):
+       "number": {"type": "integer"}, "at": _s("a clock time the user gave, e.g. '8pm' or '20:30'")}, ("action",), tags=WORDS + r"|remind|reminder|track|follow|update|deadline|chase", acts=True, needs=WORDS + r"|remind|track|follow")
+def t_followup(app, action: str, ref: str = "", text: str = "", number: int = 0, at: str = "", **kw):
     from batsy.shop import followup
 
     me = _actor(app)
@@ -254,13 +255,14 @@ def t_followup(app, action: str, ref: str = "", text: str = "", number: int = 0,
     who = followup.person(ref) or (followup.person(me["name"]) if not ref else None)
     if not who:
         return f"I don't know who {ref or 'that'} is in the group. Say their name.", False
-    r = followup.add(who, text, number or 60, me["name"])
+    mins = followup.minutes_until(at) if at else 0
+    r = followup.add(who, text, mins or number or 60, me["name"], grp=getattr(acting, "group", "") or "", explicit=bool(mins or number))
     return (f"Got it. I'll text {who['name']} in the group at {followup.when_text(r['due'])} about: {r['what']}. "
             "If they haven't written back an hour after that, I'll phone them."), True
 
 
-@tool("erp_hackathons", "The hackathon radar. Every morning Batsy checks about 25 hackathon and competition sites (5-7 AM) and posts the best ones in the World's Finest group at 9 AM. Always give the link of every event you mention (it is in the result), dates as DD-MM-YYYY. action check = run the check now (value = one source name to read only that site, e.g. 'DoraHacks') (takes a few minutes: say so, the answer is posted in the group when it is done); list = the best ones stored right now, or only those that fit a question (value = 'in person', 'hardware', 'blockchain', 'India', a name: 'IRL' / in person / offline means mode offline or hybrid); queue = put a hackathon on the WATCH LIST (the user says 'put it on que', 'queue it', 'shortlist it', 'keep an eye on it': it looks good and she should watch it: remind in its last 3 days before the deadline and say if its deadline or prize changes); call it DIRECTLY, never call list first (that would replace the list the number refers to) (value = its number from the last list, 'the 1st one', its name, or a link to it: a link works for any event, e.g. a DoraHacks one; she reminds the group in the last 3 days before its deadline); unqueue = take it off; queued = what is on the watch list; post = post the digest to the World's Finest group now; prefs = show the settings; set = change one: key interests (comma list, e.g. 'hardware, blockchain, ai'), min_prize (dollars), top (how many per digest), digest_hour, travel_funded (yes/no), add_source (value 'Name | https://url'), remove_source (the name).",
-      {"action": _s("check | list | queue | unqueue | queued | post | prefs | set"), "key": _s("for set: interests | min_prize | top | digest_hour | travel_funded | add_source | remove_source"),
+@tool("erp_hackathons", "The hackathon radar. Every morning Batsy checks about 25 hackathon and competition sites (5-7 AM) and posts the best ones in the World's Finest group at 9 AM. Always give the link of every event you mention (it is in the result), dates as DD-MM-YYYY. action check = run the check now (value = one source name to read only that site, e.g. 'DoraHacks') (takes a few minutes: say so, the answer is posted in the group when it is done); info = one named hackathon: its stored details and what its page says (value = its name): use it to compare an idea with a hackathon's requirements; list = the best ones stored right now, or only those that fit a question (value = 'in person', 'hardware', 'blockchain', 'India', a name: 'IRL' / in person / offline means mode offline or hybrid); queue = put a hackathon on the WATCH LIST (the user says 'put it on que', 'queue it', 'shortlist it', 'keep an eye on it': it looks good and she should watch it: remind in its last 3 days before the deadline and say if its deadline or prize changes); call it DIRECTLY, never call list first (that would replace the list the number refers to) (value = its number from the last list, 'the 1st one', its name, or a link to it: a link works for any event, e.g. a DoraHacks one; she reminds the group in the last 3 days before its deadline); unqueue = take it off; queued = what is on the watch list; post = post the digest to the World's Finest group now; prefs = show the settings; set = change one: key interests (comma list, e.g. 'hardware, blockchain, ai'), min_prize (dollars), top (how many per digest), digest_hour, travel_funded (yes/no), add_source (value 'Name | https://url'), remove_source (the name).",
+      {"action": _s("check | list | info | queue | unqueue | queued | post | prefs | set"), "key": _s("for set: interests | min_prize | top | digest_hour | travel_funded | add_source | remove_source"),
        "value": _s("the new value")}, ("action",), tags=r"hackathon|hack|competition|challenge|prize|buildathon|radar", acts=True, needs=r"hackathon|competition|challenge|radar")
 def t_hackathons(app, action: str, key: str = "", value: str = "", **kw):
     from batsy.shop import hackathons as hk
@@ -290,6 +292,23 @@ def t_hackathons(app, action: str, key: str = "", value: str = "", **kw):
         return hk.queue(value or key), True
     if action == "unqueue":
         return hk.queue(value or key, False), True
+    if action == "info":  # one named hackathon: its stored details and what its page says (requirements, tracks, rules)
+        h = hk.find(value or key) or hk.find(re.sub(r"\b(the|hack(?:athon)?s?|please|about|for)\b", " ", value or key, flags=re.I).strip())
+        if not h:
+            return f"I don't have '{value or key}' stored. Send me its link and I'll read it.", False
+        out = f"{hk.line(h)}\nLink: {h.get('link')}"
+        try:
+            from batsy import webread
+
+            page = webread.render(h["link"], limit=6000) if h.get("link") else ""
+            if page and re.search(r"not a bot|security check|verify you are human|captcha", page[:600], re.I):
+                out += ("\n\n(Its page is behind a bot check, so I can't read the requirements from it, and I won't try to get round that. "
+                        "Ask them to paste the requirements or the rules text and I'll compare.)")
+            elif page:
+                out += "\n\nWhat its page says:\n" + re.sub(r"\s+", " ", page)[:3500]
+        except Exception as e:
+            out += f"\n(couldn't read its page: {str(e)[:80]})"
+        return out, False
     if action == "queued":
         q = hk.queued()
         return ("\n\n".join(f"{i}. {hk.line(h)}" for i, h in enumerate(q, 1)) if q else "The queue is empty."), False

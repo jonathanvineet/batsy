@@ -26,7 +26,11 @@ _warned: dict = {}
 
 def _tables() -> None:
     db.run("CREATE TABLE IF NOT EXISTS wa_follow (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT, name TEXT, what TEXT, "
-           "due REAL, state TEXT DEFAULT 'waiting', asked REAL, created REAL, created_by TEXT)")
+           "due REAL, state TEXT DEFAULT 'waiting', asked REAL, created REAL, created_by TEXT, grp TEXT DEFAULT '')")
+    try:  # older tables: which group the ask came from (the text goes back to that group)
+        db.run("ALTER TABLE wa_follow ADD COLUMN grp TEXT DEFAULT ''")
+    except Exception:
+        pass
     db.run("CREATE TABLE IF NOT EXISTS wa_seen (phone TEXT PRIMARY KEY, t REAL)")
 
 
@@ -83,7 +87,27 @@ def person(ref: str) -> dict | None:
     return None
 
 
-def add(who: dict, what: str, minutes: float, by: str) -> dict:
+def minutes_until(at: str) -> float:
+    """'8pm', '8:30 pm', '20:00' -> minutes from now (tomorrow if that time has passed today). 0 = not a clock time."""
+    m = re.search(r"(\d{1,2})(?::(\d{2}))?\s*([ap])?\.?m?\b", (at or "").lower())
+    if not m:
+        return 0
+    h, mi, ap = int(m.group(1)), int(m.group(2) or 0), m.group(3)
+    if ap == "p" and h < 12:
+        h += 12
+    elif ap == "a" and h == 12:
+        h = 0
+    if h > 23 or mi > 59:
+        return 0
+    now = time.time()
+    t = time.localtime(now)
+    due = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, h, mi, 0, 0, 0, -1))
+    if due <= now:
+        due += 86400
+    return (due - now) / 60
+
+
+def add(who: dict, what: str, minutes: float, by: str, grp: str = "", explicit: bool = False) -> dict:
     _tables()
     now = time.time()
     due = now + max(float(minutes or 60), 1) * 60
@@ -92,9 +116,13 @@ def add(who: dict, what: str, minutes: float, by: str) -> dict:
     for f in open_items():  # the same ask said again (a thank-you, a rephrase) is the same reminder, not a second one
         if f["phone"] == who["phone"] and now - (f["created"] or 0) < 6 * 3600 and mine and \
                 len(mine & words(f["what"])) >= max(2, len(mine) // 2):
+            if explicit:  # the same task with a new time ("text me at 8pm"): the time moves, it is not ignored
+                db.run("UPDATE wa_follow SET due = ?, state = 'waiting', asked = NULL, grp = ? WHERE id = ?", (due, grp, f["id"]))
+                brain()
+                return {"id": f["id"], "name": who["name"], "what": f["what"], "due": due, "again": True}
             return {"id": f["id"], "name": who["name"], "what": f["what"], "due": f["due"], "again": True}
     fid = db.insert("wa_follow", phone=who["phone"], name=who["name"], what=(what or "the work").strip()[:300], due=due,
-                    state="waiting", created=now, created_by=by)
+                    state="waiting", created=now, created_by=by, grp=grp)
     brain()
     return {"id": fid, "name": who["name"], "what": what, "due": due}
 
@@ -142,7 +170,7 @@ def _tick_inner(app, now: float) -> None:
     for f in open_items():
         if f["state"] == "waiting" and now >= f["due"]:
             text = f"Update on: {f['what']}. Reply here when you can."
-            if whatsapp.say(app, text, mention=f["phone"]):
+            if whatsapp.say(app, text, mention=f["phone"], group=f.get("grp") or ""):
                 db.run("UPDATE wa_follow SET state = 'asked', asked = ? WHERE id = ?", (now, f["id"]))
                 log.info("follow-up: asked %s about %s", f["name"], f["what"])
             elif now - _warned.get(f["id"], 0) > 900:  # never fail silently: she couldn't post, and says so
@@ -172,7 +200,7 @@ def _call(app, f: dict) -> None:
             log.exception("follow-up announce")
         return
     db.run("UPDATE wa_follow SET state = 'called' WHERE id = ?", (f["id"],))
-    whatsapp.say(app, "No reply in an hour, so I'm calling.", mention=f["phone"])
+    whatsapp.say(app, "No reply in an hour, so I'm calling.", mention=f["phone"], group=f.get("grp") or "")
     purpose = (f"ask for an update on: {f['what']}. They were asked in the company WhatsApp group an hour ago and haven't "
                "answered. Ask how it's going and when it will be done, then say thanks and end the call.")
     log.info("follow-up: calling %s about %s", f["name"], f["what"])

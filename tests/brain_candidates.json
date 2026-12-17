@@ -75,5 +75,12 @@
   "why": "tool erp_production failed: The extra details weren't valid JSON.",
   "when": "2026-12-17 01:50",
   "expect": {}
+ },
+ {
+  "id": "auto-1797536805",
+  "say": "Uh open that link in my Mac Today.",
+  "why": "tool mail_link failed: I don't see a recent email about Senior Python Engineer application - Senior Sum",
+  "when": "2026-12-18 01:16",
+  "expect": {}
  }
 ]

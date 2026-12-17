@@ -19,6 +19,8 @@ import re
 import secrets
 import threading
 import time
+
+from batsy.config import DATA_DIR
 from collections import deque
 
 from batsy.shop import db
@@ -42,7 +44,7 @@ which order they mean, ask. Reply like a teammate on WhatsApp: 1-3 short lines (
 an order name, amounts in ₹. You speak like Batman working as the workshop's partner: terse, calm, deadpan, serious. Dry
 understatement and the odd dark one-liner at most (the Batcave, the night shift, "a failed print is a crime scene", "this
 city doesn't print itself"), never puns, jokes about hamsters or exclamation marks. NEVER use any emoji. Short, grave, competent. Facts stay exact and plain: prices, quantities, dates and confirmations are never
-hidden behind the style. When something failed or money is owed, drop the act and be straight and brief. "@batsy track this" or "remind X to finish Y": use erp_followup action add (ref = who: the person's name, or the person whose message was replied to, or the sender when it is about themselves; text = what; number = minutes from now until she should first text them in the group: 60 if no time is given, else the time they give (a deadline: ask a bit before it; "after lunch" = about 2 hours); work out the minutes from the current time). Say plainly when she will text, and that she will phone if they have not replied an hour later. Refer to any person as they/them (or by name) unless they have told you their pronouns: never guess from a name. Today is {today}."""
+hidden behind the style. A task belongs to the person it was said to (a name or tag in the conversation: 'Rehaan, write the file' then 'track this' means Rehaan), not to the person who asks you to track it; only when nobody else was named is it the sender's.  When something failed or money is owed, drop the act and be straight and brief. "@batsy track this" or "remind X to finish Y": use erp_followup action add (ref = who: the person's name, or the person whose message was replied to, or the sender when it is about themselves; text = what; number = minutes from now until she should first text them in the group: 60 if no time is given, else the time they give (a deadline: ask a bit before it; "after lunch" = about 2 hours); work out the minutes from the current time). Say plainly when she will text, and that she will phone if they have not replied an hour later. Refer to any person as they/them (or by name) unless they have told you their pronouns: never guess from a name. Today is {today}."""
 
 
 def key() -> str:
@@ -96,13 +98,68 @@ def who(phone: str) -> dict | None:
 
 def _clean(text: str) -> str:
     """The message without the @mentions WhatsApp puts in it (@9198xxxxxxxx or @Batsy)."""
-    return re.sub(r"@\S+", "", text or "").strip(" ,:-\n")
+    def name(m):  # @<phone> of a team member -> their name ("@Rehaan write the file"): who a message is for matters
+        p = who(m.group(1)) if m.group(1) else None
+        return (p["name"] + " ") if p else m.group(0)
+
+    return re.sub(r"@\S+", "", re.sub(r"@(\d{10,15})\b", name, text or "")).strip(" ,:-\n")
+
+
+MEM = DATA_DIR / "shop" / "chat_memory.json"
+
+
+def _mem_load() -> dict:
+    try:
+        return json.loads(MEM.read_text())
+    except (OSError, ValueError):
+        old = DATA_DIR / "shop" / "finest_memory.json"  # (the first version kept only World's Finest)
+        try:
+            return {"finest": json.loads(old.read_text())}
+        except (OSError, ValueError):
+            return {}
+
+
+def _mem_save(m: dict) -> None:
+    try:
+        MEM.parent.mkdir(parents=True, exist_ok=True)
+        MEM.write_text(json.dumps(m))
+    except OSError:
+        log.exception("chat memory")
+
+
+def _mem_note(group: str, who_: str, raw_text: str, text: str, reply: str = "") -> None:
+    """Every group's conversation is kept on disk: what each person said (tagged or not), what Batsy answered, and every document
+    read. A restart, or an hour later, Batsy still knows what "this" and "it" were."""
+    m = _mem_load()
+    g = m.setdefault(group, {"docs": [], "talk": []})
+    mt = re.search(r'\(the document "([^"]+)" they are talking about, in full:\n(.*)\)\s*$', raw_text, re.S)
+    if mt:
+        g["docs"] = ([d for d in g["docs"] if d["title"] != mt.group(1)] + [{"title": mt.group(1), "text": mt.group(2)[:9000], "t": time.time()}])[-4:]
+    q = re.sub(r"\(the document .*", "", text, flags=re.S).strip()[:300]
+    if q or reply:
+        g["talk"] = (g["talk"] + [{"t": time.time(), "who": who_, "q": q, "a": reply[:700]}])[-40:]
+    _mem_save(m)
+
+
+def _mem_context(group: str) -> str:
+    g = _mem_load().get(group) or {"docs": [], "talk": []}
+    out = ""
+    if g["docs"]:
+        last = g["docs"][-1]
+        out += (f"[Documents read in this group (remember them): {', '.join(d['title'] for d in g['docs'])}. The latest, \"{last['title']}\", in full:\n"
+                f"{last['text'][:6000]}\n] ")
+    talk = [t for t in g["talk"] if time.time() - t["t"] < 24 * 3600][-16:]
+    if talk:
+        out += ("[The conversation so far in this group, oldest first (it is what 'this', 'that' and 'it' refer to):\n"
+                + "\n".join(f"{t['who']}: {t['q']}" + (f"\nBatsy: {t['a']}" if t.get("a") else "") for t in talk) + "\n] ")
+    return out
 
 
 def handle(app, b: dict) -> dict:
     """{from, name, text, quoted?} -> {reply, to}. `reply` empty = say nothing."""
     sender = digits(str(b.get("from", "")))
-    text = _clean(str(b.get("text", "")))[:2000]
+    raw_text = str(b.get("text", ""))
+    text = _clean(raw_text)[:16000 if "they are talking about, in full" in raw_text else 2000]  # (a document sent along is read whole)
     person = who(sender)
     finest = str(b.get("group") or "") == "finest"   # World's Finest (the hackathon group): not the company's chat
     if person and sender and not finest:
@@ -128,6 +185,8 @@ def handle(app, b: dict) -> dict:
             chatreview.record(person["name"], "[photo]", "photo")
         except Exception:
             pass
+    if text or raw_text:  # (people who aren't on the team list, like Superman in World's Finest, are remembered by their WhatsApp name)
+        _mem_note("finest" if finest else "company", (person or {}).get("name") or str(b.get("name") or "someone"), raw_text, text)  # (tagged or not: the conversation is what Batsy understands)
     if b.get("seen_only"):
         return {"reply": "", "to": sender}
     pics = []
@@ -176,7 +235,7 @@ def handle(app, b: dict) -> dict:
             from batsy import shop_tools
 
             shop_tools.acting.files = []  # files the tools want posted with this reply
-            hint = ("[This is the World's Finest group, where the daily hackathon digest is posted. If the message holds a document ('the document ... in full'), that is what they want read: it is a project idea or notes. Read it and answer what they ask (the use case, what it does, who it is for, how to build it in a hackathon, what is weak); no tool is needed and never say you can't see it. Questions about events, 'IRL', "
+            hint = ("[This is the World's Finest group, where the daily hackathon digest is posted. When they name a hackathon ('the stellar hack') and want it compared, checked or explained, call erp_hackathons with action info and value = its name: it is stored (with its link) and the result holds what its page says: never ask them for a link for a hackathon that is on the list. If the message holds a document ('the document ... in full'), that is what they want read: it is a project idea or notes. Read it and answer what they ask (the use case, what it does, who it is for, how to build it in a hackathon, what is weak); no tool is needed and never say you can't see it. Questions about events, 'IRL', "
                     "prizes, hardware, blockchain, deadlines are about the hackathon radar: answer from erp_hackathons (action list, "
                     "value = what they asked for; IRL means in person). 'We are doing this hack' with a picture means the hackathon on the picture "
                     "(poster or screenshot): take its name from the picture, never ask 'which one' while a picture came with the message, "
@@ -192,6 +251,8 @@ def handle(app, b: dict) -> dict:
                              "them for the company's colour printer (Bambu P1S) and quote: never say how many files there are unless the tool says. ] ")
             except Exception:
                 pass
+            hint += _mem_context("finest" if finest else "company")
+            shop_tools.acting.group = "finest" if finest else ""
             reply = _turn(app, person, hint + text, quoted, owner, pics)
             files = list(shop_tools.acting.files or [])
             shop_tools.acting.files = None
@@ -202,6 +263,8 @@ def handle(app, b: dict) -> dict:
     h.append({"role": "user", "content": text})
     h.append({"role": "assistant", "content": reply})
     reply = re.sub(r"[ \t]{2,}", " ", EMOJI.sub("", reply)).strip()  # no emoji, ever
+    if reply:
+        _mem_note("finest" if finest else "company", "Batsy", "", "", reply)
     if reply:
         try:
             from batsy.shop import chatreview
