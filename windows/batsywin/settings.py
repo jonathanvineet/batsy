@@ -72,8 +72,13 @@ def open_settings():
 
         def run():
             try:
-                client.call("/api/mac/state", timeout=8)
-                msg = "✅ Connected. Batsy knows this PC is you."
+                me = client.who(fresh=True)
+                if me.get("owner"):
+                    client.call("/api/mac/state", timeout=8)
+                    msg = "✅ Connected. Batsy knows this PC is you."
+                else:
+                    msg = (f"✅ Connected as {me.get('name') or 'a friend'} (friend mode): your own chat and brain, "
+                           "nothing of the owner's.")
             except Exception as ex:
                 msg = "❌ " + str(ex)
             ui.call(lambda: result.winfo_exists() and result.config(text=msg))
@@ -82,8 +87,8 @@ def open_settings():
 
     ttk.Button(t, text="Test connection", command=test).grid(row=2, column=0, sticky="w", pady=8)
     result.grid(row=2, column=1, columnspan=2, sticky="w")
-    note(t, "The laptop's Tailscale name and Batsy's port: http://workstation:8765. This PC must be signed in to "
-            "your own Tailscale account: that's how Batsy knows it's you.", 3)
+    note(t, "The laptop's Tailscale name and Batsy's port: http://workstation:8765. Batsy knows who this PC is by "
+            "its Tailscale account: the laptop's owner gets everything; a friend they've added gets friend mode.", 3)
     check(t, "Start Batsy when I sign in to Windows", "start_at_login", 4, after=winapi.start_at_login)
 
     # --- talking
@@ -229,6 +234,13 @@ def open_settings():
     ex.bind("<FocusOut>", save_ex)
     note(t, "Password managers are on it already. Find a program's name in Task Manager → Details.", 4)
 
+    # --- brain (friend mode: theirs)
+    t = tab("Brain")
+    note(t, "On a friend's PC, Batsy keeps its own brain for you: how it should answer you and what it knows about "
+            "you. Only you see it, and none of it is the laptop owner's. Batsy adds to it when you tell it things "
+            "(\"remember that…\", or /note in the bar).", 0)
+    ttk.Button(t, text="Open my brain…", command=open_brain).grid(row=1, column=0, sticky="w", pady=6)
+
     def close():
         save_ex()
         config.set("host", host.get().strip())
@@ -237,4 +249,82 @@ def open_settings():
         _win[0] = None
 
     w.protocol("WM_DELETE_WINDOW", close)
+    winapi.bring_to_front(w)
+
+
+_brain_win: list = [None]
+
+
+def open_brain():
+    """A friend's own brain: how Batsy answers them, and what it knows about them (one thing per line)."""
+    if _brain_win[0] is not None and _brain_win[0].winfo_exists():
+        _brain_win[0].lift()
+        winapi.bring_to_front(_brain_win[0])
+        return
+    w = tk.Toplevel(ui.root)
+    _brain_win[0] = w
+    w.title("Batsy: my brain")
+    w.geometry("560x560")
+    f = ttk.Frame(w, padding=14)
+    f.pack(fill="both", expand=True)
+    f.columnconfigure(0, weight=1)
+    f.rowconfigure(3, weight=1)
+    mono = ("Segoe UI" if winapi.IS_WIN else "Helvetica", 10)
+    ttk.Label(f, text="How Batsy should answer you").grid(row=0, column=0, sticky="w")
+    instr = tk.Text(f, height=4, wrap="word", font=mono)
+    instr.grid(row=1, column=0, sticky="ew", pady=(2, 10))
+    ttk.Label(f, text="What Batsy knows about you (one thing per line)").grid(row=2, column=0, sticky="w")
+    mem = tk.Text(f, height=14, wrap="word", font=mono)
+    mem.grid(row=3, column=0, sticky="nsew", pady=(2, 10))
+    row = ttk.Frame(f)
+    row.grid(row=4, column=0, sticky="ew")
+    status = ttk.Label(row, text="Loading…", foreground="#666")
+    status.pack(side="left")
+    save_btn = ttk.Button(row, text="Save", state="disabled")
+    save_btn.pack(side="right")
+
+    def alive():
+        return w.winfo_exists()
+
+    def show(b, msg):
+        if not alive():
+            return
+        for box, val in ((instr, b.get("instructions") or ""), (mem, "\n".join(b.get("memories") or []))):
+            box.delete("1.0", "end")
+            box.insert("1.0", val)
+        status.config(text=msg)
+        save_btn.config(state="normal")
+
+    def failed(msg):
+        alive() and status.config(text="⚠ " + msg)
+
+    def load():
+        try:
+            me = client.who(fresh=True)
+            if me.get("owner"):
+                return ui.call(failed, "This PC is the owner's: your brain is Batsy's own vault, not this.")
+            b = client.brain()
+            ui.call(show, b, f"{len(b.get('memories') or [])} things remembered.")
+        except Exception as e:
+            ui.call(failed, str(e))
+
+    def save():
+        save_btn.config(state="disabled")
+        status.config(text="Saving…")
+        i, m = instr.get("1.0", "end").strip(), mem.get("1.0", "end").strip()
+
+        def run():
+            try:
+                b = client.save_brain(i, m)
+                if b.get("error"):
+                    raise client.BatsyError(b["error"])
+                ui.call(show, b, f"Saved. {len(b.get('memories') or [])} things remembered.")
+            except Exception as e:
+                ui.call(failed, str(e))
+                ui.call(lambda: alive() and save_btn.config(state="normal"))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    save_btn.config(command=save)
+    threading.Thread(target=load, daemon=True).start()
     winapi.bring_to_front(w)

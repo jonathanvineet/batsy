@@ -220,6 +220,7 @@ def confirm(oid: int, who: str) -> dict:
     db.update("orders", oid, status="confirmed", confirmed=now, updated=now)
     db.event(who, "confirmed", f"{o['code']} confirmed: {len(parts)} part(s) queued", f"order:{oid}")
     sync.later(oid)
+    from batsy.shop import weborders; weborders.confirmed(oid)  # a website order: the customer hears it's confirmed
     return order(oid)
 
 

@@ -34,6 +34,13 @@ class Loop:
     def _loop(self):
         while True:
             try:
+                me = client.who(fresh=not State.connected)
+                if not me.get("owner"):  # a friend's PC: nothing to wait for (Batsy doesn't act on it)
+                    State.connected, State.error = True, ""
+                    State.batsy = f"friend mode ({me.get('name') or 'friend'})"
+                    time.sleep(60)
+                    State.connected = False  # (asks who again: the login may have changed)
+                    continue
                 r = client.call(f"/api/mac/wait?timeout=25&after={self.after}", timeout=45)
                 State.connected, State.error = True, ""
                 if r.get("last"):
@@ -53,6 +60,9 @@ class Loop:
 
     def _status(self):
         while True:
+            if client.friend():  # Batsy's status and Spotify are the owner's
+                time.sleep(15)
+                continue
             try:
                 st = client.call("/api/status", timeout=15)
                 b, sp = st.get("batsy") or {}, st.get("spotify") or {}

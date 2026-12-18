@@ -43,6 +43,9 @@ class Ambient:
             time.sleep(5)
 
     def sense(self):
+        if client.friend():  # what's on screen is only told to the owner's Batsy
+            self.current = {"app": "", "title": "", "url": ""}
+            return
         idle, locked = winapi.idle_seconds(), winapi.locked()
         hwnd = winapi.foreground()
         if hwnd and winapi.pid_of(hwnd) == self.me:

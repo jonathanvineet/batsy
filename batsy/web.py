@@ -7,7 +7,13 @@ Nobody signs in. Tailscale tells Batsy who each visitor is (`tailscale whois`), 
 - Friends: the people in [files] senders (Tailscale login -> name; the same list that may send you files). Each
   gets their own space: a chat with Batsy, their own research with a map of it, their own reminders (sent to
   their browser), the files they've sent you, and the printer's status. Their chats and research run in Claude
-  with web search only: no shell, no files, nothing on your machines, none of your memories or conversations.
+  with web search only: no shell, no files, nothing on your machines, none of your memories or conversations (and
+  none of the laptop's own Claude settings or CLAUDE.md: see _claude).
+  Each friend also has their own brain (web/<person>/brain.json): what Batsy should know about them and how it
+  should answer them. They edit it (the Brain panel, the Windows app's settings, or "remember ..." / "forget ...")
+  and Batsy adds to it as they chat. It's theirs only: nothing of yours goes in, and it's never shown to anyone else.
+  The Windows app works for friends too: on someone else's Tailscale login it runs in friend mode, on these routes
+  (/api/web/ask with a picture, /api/web/voice), instead of the Mac API that drives your own computers.
 - Anyone else on the tailnet: a page saying to ask you to be added.
 
 Data: web.db (chats, reminders, research) and web/<person>/ in Batsy's data folder.
@@ -123,16 +129,31 @@ def _say(who: str, role: str, text: str) -> None:
 
 
 # --- the friends' sandbox: Claude with web search, and nothing else --------------------------------------------------
-FRIEND_BRIEF = """You are Batsy, {owner}'s assistant, chatting on a web page with {owner}'s friend {name}. You can
-search the web. You have no access to {owner}'s computers, files, messages, calendar or memories, and you don't
-know anything private about {owner}: if asked, say so kindly. Be friendly and direct; answer what was asked.
-Markdown is fine. {name} can also start a research ("research <topic>") and set reminders ("remind me at 5 to ...")
-on this page, which Batsy handles itself.
+FRIEND_BRIEF = """You are Batsy, {name}'s assistant. (Batsy is {owner}'s; {name} is {owner}'s friend and uses it
+too, on the web page or the Batsy app on their PC.) You can search the web{picture_tool}. You have no access to
+{owner}'s computers, files, messages, calendar or memories, and you don't know anything private about {owner}: if
+asked, say so kindly. Be friendly and direct; answer what was asked. Markdown is fine. {name} can also start a
+research ("research <topic>") and set reminders ("remind me at 5 to ...") which Batsy handles itself.
+
+{name}'s own brain: what they've asked you to remember, and how they want you to answer. It belongs to {name}.
+How {name} wants you to answer: {instructions}
+What you know about {name}:
+{memories}
+
+When {name} tells you something about themselves worth keeping (a preference, a project, a fact they'd want you to
+recall later), or asks you to remember something, add it at the very end of your reply as
+<remember>one short fact, in the third person</remember> (one tag per fact). If they ask you to forget something,
+add <forget>words from that memory</forget>. Use these tags only for {name}; never store anything about {owner}.
+Don't mention the tags; {name} sees a short note that you saved it.
 
 The conversation so far (oldest first):
 {history}
 
 {name}: {text}"""
+
+PICTURE = """
+
+{name} attached a picture ({what}): it's the file {file} in your working folder. Read it, then answer about it."""
 
 RESEARCH_BRIEF = """Research this thoroughly for {name}: "{topic}"
 
@@ -150,17 +171,130 @@ The map is a concept map of the topic: 12-30 nodes, the topic itself as the one 
 and tools around it, open questions, and the key sources linked to what they support. weight 1-3 = importance."""
 
 
-def _claude(prompt: str, label: str, tools: str, timeout: int) -> str:
+_SANDBOX: list[list[str]] = []
+
+
+def _sandbox_flags() -> list[str]:
+    """The flags (this laptop's Claude Code has) that keep a friend's chat away from your Claude setup: --safe-mode
+    skips your CLAUDE.md (~/.claude/CLAUDE.md is about you), skills, plugins, hooks and auto-memory; --restricted
+    ignores your settings files and keeps the file tools inside the empty working folder. Asked once."""
+    if not _SANDBOX:
+        import shutil
+        import subprocess
+
+        try:
+            out = subprocess.run([shutil.which("claude") or "claude", "--help"], capture_output=True, text=True,
+                                 timeout=30).stdout
+        except Exception:
+            out = ""
+        have = [f for f in ("--safe-mode", "--restricted") if f in out]
+        if "--safe-mode" not in have:
+            log.warning("this Claude Code has no --safe-mode: friends' chats may see ~/.claude/CLAUDE.md (update it)")
+        _SANDBOX.append(have)
+    return _SANDBOX[0]
+
+
+def _claude(prompt: str, label: str, tools: str, timeout: int, picture: tuple[bytes, str] | None = None) -> str:
+    """Claude for a friend. picture = (bytes, ".jpg"): put in the working folder for it to look at (Read, there only)."""
+    import shutil
+
     from batsy import claude_code
 
     work = Path(tempfile.mkdtemp(prefix="batsy-web-"))  # an empty folder: nothing of yours to read even by accident
-    none = work / "no-mcp.json"
-    none.write_text('{"mcpServers": {}}')
-    # Only the tools named: no shell or files (--tools), and no MCP servers at all, including your claude.ai
-    # connectors (Gmail, Drive...): --strict-mcp-config with an empty list. Anything else is refused (dontAsk).
-    return claude_code.run(prompt, label, cwd=work, timeout=timeout,
-                           args=["--tools", tools, "--allowedTools", tools, "--permission-mode", "dontAsk",
-                                 "--strict-mcp-config", "--mcp-config", str(none)])
+    try:
+        none = work / "no-mcp.json"
+        none.write_text('{"mcpServers": {}}')
+        allowed = tools
+        if picture:
+            (work / f"picture{picture[1]}").write_bytes(picture[0])
+            tools += ",Read"
+            allowed += f",Read(./picture{picture[1]})"  # that one file: anything else is refused (dontAsk)
+        # Only the tools named: no shell or files (--tools), and no MCP servers at all, including your claude.ai
+        # connectors (Gmail, Drive...): --strict-mcp-config with an empty list. Anything else is refused (dontAsk).
+        return claude_code.run(prompt, label, cwd=work, timeout=timeout,
+                               args=[*_sandbox_flags(), "--tools", tools, "--allowedTools", allowed,
+                                     "--permission-mode", "dontAsk", "--strict-mcp-config", "--mcp-config", str(none)])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# --- a friend's own brain ------------------------------------------------------------------------------------------------
+BRAIN_MEMORIES, MEMORY_LEN, INSTRUCTIONS_LEN = 200, 300, 3000
+
+
+def _brain_file(p: Person) -> Path:
+    return DATA_DIR / "web" / p.key / "brain.json"
+
+
+def brain(p: Person) -> dict:
+    """{instructions: str, memories: [str]}: theirs, and only ever put in their own chats."""
+    try:
+        d = json.loads(_brain_file(p).read_text())
+    except (OSError, ValueError):
+        d = {}
+    mem = [str(m) for m in d.get("memories") or [] if str(m).strip()]
+    return {"instructions": str(d.get("instructions") or ""), "memories": mem}
+
+
+def set_brain(p: Person, instructions: str | None = None, memories: list | str | None = None) -> dict:
+    if p.owner:
+        return {"error": "Your brain is Batsy's own (the vault), not this one."}
+    with _lock:
+        b = brain(p)
+        if instructions is not None:
+            b["instructions"] = str(instructions).strip()[:INSTRUCTIONS_LEN]
+        if memories is not None:
+            if isinstance(memories, str):
+                memories = memories.splitlines()
+            seen, out = set(), []
+            for m in memories:
+                m = re.sub(r"\s+", " ", str(m)).strip(" -•*\t")[:MEMORY_LEN]
+                if m and m.lower() not in seen:
+                    seen.add(m.lower())
+                    out.append(m)
+            b["memories"] = out[-BRAIN_MEMORIES:]
+        f = _brain_file(p)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(b, indent=1, ensure_ascii=False))
+        tmp.replace(f)
+    return b
+
+
+def remember(p: Person, fact: str) -> bool:
+    fact = re.sub(r"\s+", " ", fact).strip(" .")
+    if not fact or p.owner:
+        return False
+    set_brain(p, memories=brain(p)["memories"] + [fact])
+    return True
+
+
+def forget(p: Person, words: str) -> int:
+    words = words.strip(" .").lower()
+    if not words or p.owner:
+        return 0
+    mem = brain(p)["memories"]
+    keep = [m for m in mem if words not in m.lower()]
+    if len(keep) != len(mem):
+        set_brain(p, memories=keep)
+    return len(mem) - len(keep)
+
+
+def _brain_tags(p: Person, reply: str) -> str:
+    """Saves what Claude marked <remember>/<forget> into their brain, and leaves a short note in its place."""
+    saved, dropped = [], 0
+    for m in re.finditer(r"<remember>(.*?)</remember>", reply, re.S | re.I):
+        if remember(p, m.group(1)):
+            saved.append(m.group(1).strip())
+    for m in re.finditer(r"<forget>(.*?)</forget>", reply, re.S | re.I):
+        dropped += forget(p, m.group(1))
+    reply = re.sub(r"\s*<(remember|forget)>.*?</\1>", "", reply, flags=re.S | re.I).rstrip()
+    notes = []
+    if saved:
+        notes.append("🧠 Remembered: " + "; ".join(saved))
+    if dropped:
+        notes.append(f"🧠 Forgot {dropped} thing{'s' if dropped != 1 else ''}.")
+    return reply + ("\n\n" + "\n".join(f"_{n}_" for n in notes) if notes else "")
 
 
 def _over_daily(app, p: Person) -> bool:
@@ -176,14 +310,23 @@ def _over_daily(app, p: Person) -> bool:
 RESEARCH_ASK = re.compile(r"^(?:please |can you |could you )?(?:start (?:a |an |some )?)?(?:new )?research(?:ing)?"
                           r"(?: on| about| into| for)?\s+(?P<topic>.{3,})$", re.I)
 REMIND_ASK = re.compile(r"^(?:please |can you )?remind me (?P<rest>.+)$", re.I)
+REMEMBER_ASK = re.compile(r"^(?:please |can you |batsy,? )?remember(?: that)?[: ]\s*(?P<fact>.{3,})$", re.I)
+FORGET_ASK = re.compile(r"^(?:please |can you |batsy,? )?forget(?: that| about)?[: ]\s*(?P<words>.{2,})$", re.I)
+BRAIN_ASK = re.compile(r"^(?:what do you (?:remember|know) about me|show (?:me )?my brain|my brain)\??$", re.I)
+PICTURE_KINDS = {"screen": "a screenshot of their screen", "window": "a screenshot of one window",
+                 "region": "a part of their screen", "clipboard": "a picture from their clipboard", "photo": "a picture"}
 
 
-def chat(app, p: Person, text: str) -> dict:
+def chat(app, p: Person, text: str, picture: tuple[bytes, str] | None = None, kind: str = "") -> dict:
+    """picture (friends only: the Windows app's screenshots): (bytes, ".jpg"/".png")."""
     text = text.strip()[:4000]
-    if not text:
+    if not text and not picture:
         return {"say": ""}
-    _say(p.key, "you", text)
-    reply = _local(app, p, text)
+    if not text:
+        text = "What's this?"
+    what = PICTURE_KINDS.get(kind, PICTURE_KINDS["photo"]) if picture else ""
+    _say(p.key, "you", text + (f"\n\n_(with {what})_" if picture else ""))
+    reply = None if picture else _local(app, p, text)
     if reply is None:
         if p.owner:  # you: the real Batsy, with everything it can do
             web_turn.active = True
@@ -196,9 +339,15 @@ def chat(app, p: Person, text: str) -> dict:
         else:
             hist = _q("SELECT role, text FROM chats WHERE who = ? ORDER BY id DESC LIMIT 13", (p.key,))[::-1][:-1]
             lines = "\n".join(f"{p.name if h['role'] == 'you' else 'Batsy'}: {h['text'][:600]}" for h in hist) or "(new)"
-            reply = _claude(FRIEND_BRIEF.format(owner=app.cfg.get("user.name") or "Jonathan", name=p.name,
-                                                history=lines, text=text),
-                            f"web chat: {p.name}", "WebSearch,WebFetch", 240)
+            b = brain(p)
+            prompt = FRIEND_BRIEF.format(owner=app.cfg.get("user.name") or "Jonathan", name=p.name,
+                                         picture_tool=" and look at pictures they attach" if picture else "",
+                                         instructions=b["instructions"] or "(nothing set: be yourself)",
+                                         memories="\n".join(f"- {m}" for m in b["memories"]) or "(nothing yet)",
+                                         history=lines, text=text)
+            if picture:
+                prompt += PICTURE.format(name=p.name, what=what, file=f"picture{picture[1]}")
+            reply = _brain_tags(p, _claude(prompt, f"web chat: {p.name}", "WebSearch,WebFetch", 240, picture))
     _say(p.key, "batsy", reply)
     return {"say": reply}
 
@@ -213,6 +362,22 @@ def _local(app, p: Person, text: str) -> str | None:
     if m:
         r = add_reminder(p, m.group("rest"))
         return r.get("error") or f"Okay, I'll remind you {r['when']}."
+    if p.owner:
+        return None
+    m = REMEMBER_ASK.match(text)
+    if m:
+        remember(p, m.group("fact"))
+        return f"🧠 Okay, I'll remember that: {m.group('fact').strip(' .')}."
+    m = FORGET_ASK.match(text)
+    if m:
+        n = forget(p, m.group("words"))
+        return f"🧠 Forgot {n} thing{'s' if n != 1 else ''}." if n else "I didn't have anything like that remembered."
+    if BRAIN_ASK.match(text):
+        b = brain(p)
+        if not b["memories"] and not b["instructions"]:
+            return "Your brain is empty so far. Tell me things to remember, or fill it in under Brain."
+        return ("**How you want me to answer:** " + (b["instructions"] or "(not set)") + "\n\n**What I remember:**\n"
+                + ("\n".join(f"- {m}" for m in b["memories"]) or "(nothing yet)"))
     return None
 
 
@@ -600,7 +765,8 @@ def serve(h, app, method: str) -> bool:
     if p.owner:
         CONFIRMS.owner_seen = time.time()
     q = {k: v[0] for k, v in parse_qs(url.query).items()}
-    body = h._body() if method == "POST" else {}
+    raw_body = method == "POST" and path in ("/api/web/ask", "/api/web/voice")  # big: read in _route, not here
+    body = h._body() if method == "POST" and not raw_body else {}
     owner_only = path.startswith(("/api/web/remote", "/api/web/admin"))
     if owner_only and not p.owner:
         h._send(403, {"error": "only for " + (app.cfg.get("user.name") or "Jonathan")})
@@ -624,6 +790,45 @@ def _route(app, p: Person, method: str, path: str, q: dict, body: dict, h):
         return live(app, p)
     if path == "/api/web/chat":
         return chat(app, p, body.get("text", "")) if method == "POST" else {"messages": history(p)}
+    if path == "/api/web/brain":  # a friend's own brain (yours is the vault)
+        if method == "POST":
+            return set_brain(p, body.get("instructions"), body.get("memories"))
+        return {**brain(p), "owner": p.owner, "max_memories": BRAIN_MEMORIES}
+    if path == "/api/web/brain/add" and method == "POST":  # /note in the Windows app's bar, in friend mode
+        text = str(body.get("text") or "").strip()
+        if p.owner or not text:
+            return {"error": "Nothing to remember." if text else "Your notes go to the vault (/api/brain)."}
+        remember(p, text[:MEMORY_LEN])
+        return {"say": "🧠 Remembered."}
+    if path == "/api/web/ask" and method == "POST":  # the Windows app in friend mode: {text, image?, kind?}
+        if p.owner:
+            return {"error": "Your computers use /api/mac/ask."}
+        try:
+            data = json.loads(_raw(h, 25_000_000) or b"{}")
+        except ValueError:
+            return {"error": "bad request"}
+        picture = None
+        if data.get("image"):
+            import base64
+
+            try:
+                img = base64.b64decode(str(data["image"]).split(",")[-1], validate=False)
+            except ValueError:
+                img = b""
+            ext = ".png" if img[:8] == b"\x89PNG\r\n\x1a\n" else ".jpg" if img[:3] == b"\xff\xd8\xff" else ""
+            if not ext:
+                return {"say": "That picture didn't come through."}
+            picture = (img, ext)
+        return chat(app, p, str(data.get("text") or ""), picture, str(data.get("kind") or ""))
+    if path == "/api/web/voice" and method == "POST":  # raw audio: heard here, answered like the chat
+        if p.owner:
+            return {"error": "Your computers use /api/mac/voice."}
+        from batsy import macapi
+
+        text = macapi._transcribe(app, _raw(h, 20_000_000), f"{p.name}'s PC")
+        if not text:
+            return {"heard": "", "say": "I didn't catch that."}
+        return {"heard": text, **chat(app, p, text)}
     if path == "/api/web/reminders":
         if method == "POST":
             if body.get("action") == "delete":
@@ -684,6 +889,13 @@ def _route(app, p: Person, method: str, path: str, q: dict, body: dict, h):
     if path.startswith("/api/web/admin"):  # yours only (checked above): the printer, the company, everything
         return admin(app, path, method, body)
     return {"error": "no such thing"}
+
+
+def _raw(h, limit: int) -> bytes:
+    n = int(h.headers.get("Content-Length") or 0)
+    if n > limit:
+        raise ValueError(f"too big ({n // 1_000_000} MB, the most is {limit // 1_000_000} MB)")
+    return h.rfile.read(n)
 
 
 def admin(app, path: str, method: str, body: dict) -> dict:

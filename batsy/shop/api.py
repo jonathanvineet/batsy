@@ -493,6 +493,7 @@ def start(app) -> None:
     leads.start(app)  # customer leads: found at 6 AM, drafted, waiting for a yes
     hackathons.start(app)  # the morning hackathon radar (check 5-7 AM, digest 9 AM)
     followup.start(app)  # the group's reminders: text, then phone after an hour
+    from batsy.shop import weborders; weborders.start(app)  # DreamForge website orders: customer WhatsApp + memory
     social.start(app)  # the Instagram scheduler: approved posts go out when due; uncertain ones are reconciled
 
 def ask_route(app, p: dict, b: dict) -> dict:

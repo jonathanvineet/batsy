@@ -155,6 +155,19 @@
     <ul id="rem-list" class="items narrow"></ul>
   </section>
 
+  <!-- BRAIN (friends: their own) ------------------------------------------------------------------- -->
+  <section id="brain" class="tab" hidden>
+    <form id="brain-form" class="narrow">
+      <p class="dim small">This is your own Batsy brain. Only you see it, and it goes into your chats only. Batsy adds
+        to it when you tell it things (“remember that I’m vegetarian”), and you can change or delete anything here.</p>
+      <label for="brain-instr"><b>How Batsy should answer you</b></label>
+      <textarea id="brain-instr" rows="3" maxlength="3000" placeholder="Short answers. Explain code step by step. Call me Rehaan."></textarea>
+      <label for="brain-mem" style="display:block;margin-top:14px"><b>What Batsy knows about you</b> <span class="dim small">one thing per line</span></label>
+      <textarea id="brain-mem" rows="14" placeholder="Studies mechanical engineering&#10;Plays football on Sundays"></textarea>
+      <div class="row" style="margin-top:10px"><button class="primary">Save</button><span class="dim small" id="brain-note"></span></div>
+    </form>
+  </section>
+
   <!-- FILES ----------------------------------------------------------------------------------------- -->
   <section id="files" class="tab" hidden>
     <p class="dim small narrow" id="files-note"></p>

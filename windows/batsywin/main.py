@@ -127,6 +127,24 @@ class App:
             yield I(head, lambda: None, enabled=False)
             if not State.connected and State.error:
                 yield I("  " + State.error[:70], lambda: None, enabled=False)
+            if client.friend():  # a friend's PC: their own chat and brain, nothing of the owner's
+                yield Menu.SEPARATOR
+                yield I("Ask Batsy…" + keys("bar"), on(self.bar.show), default=True)
+                yield I("Ask about my screen" + keys("screen"), on(self.actions["screen"]))
+                yield I("Ask about this window" + keys("window"), on(self.actions["window"]))
+                yield I("Ask about an area…" + keys("area"), on(self.actions["area"]))
+                yield I("Send clipboard to Batsy" + keys("clipboard"), on(self.actions["clipboard"]))
+                yield I("Copy text from an area" + keys("text"), on(self.region_to_text))
+                yield Menu.SEPARATOR
+                yield I("My brain…", on(self.brain))
+                yield I("Offer to explain errors I copy",
+                        lambda: config.set("smart_clipboard", not config.get("smart_clipboard")),
+                        checked=lambda item: bool(config.get("smart_clipboard")))
+                yield Menu.SEPARATOR
+                yield I("Open Batsy's website", lambda: webbrowser.open(client.url("/web/")))
+                yield I("Settings…", on(self.settings))
+                yield I("Quit Batsy", self.quit)
+                return
             if State.playing:
                 yield I("♪ " + State.playing[:60], Menu(
                     I("Play / pause", lambda: threading.Thread(target=client.spotify, args=("toggle",)).start()),
@@ -169,6 +187,11 @@ class App:
             yield I("Quit Batsy", self.quit)
 
         return pystray.Menu(items)
+
+    def brain(self):
+        from batsywin.settings import open_brain
+
+        open_brain()
 
     def settings(self):
         from batsywin.settings import open_settings

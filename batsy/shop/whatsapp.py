@@ -160,7 +160,11 @@ def handle(app, b: dict) -> dict:
     if b.get("lead_reply"):   # a private message from someone we wrote to first (a lead): noted, never answered by Batsy
         from batsy.shop import leads
 
-        return {"reply": "", "lead": leads.heard(app, digits(str(b.get("from", ""))), str(b.get("text", ""))[:1000])}
+        from batsy.shop import weborders  # (or a website customer: the group is told who it is and which order)
+
+        n, t = digits(str(b.get("from", ""))), str(b.get("text", ""))[:1000]
+        lead = leads.heard(app, n, t)
+        return {"reply": "", "lead": lead, "customer": "" if lead else weborders.heard(app, n, t)}
     sender = digits(str(b.get("from", "")))
     raw_text = str(b.get("text", ""))
     text = _clean(raw_text)[:16000 if "they are talking about, in full" in raw_text else 2000]  # (a document sent along is read whole)

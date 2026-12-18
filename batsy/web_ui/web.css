@@ -470,3 +470,4 @@ a.stat:hover { transform: translateY(-2px); border-color: var(--signal); }
 .holo-angle { position: absolute; left: 0; right: 0; bottom: -26px; display: flex; align-items: center; gap: 8px; font: 600 12px var(--display); letter-spacing: .12em; text-transform: uppercase; color: var(--steel); }
 .holo-angle input { flex: 1; padding: 0; height: 18px; border: 0; background: transparent; accent-color: var(--signal); } .holo-angle b { min-width: 34px; color: var(--bone); }
 .holo-wrap { margin-bottom: 26px; }
+#brain textarea { width: 100%; box-sizing: border-box; resize: vertical; margin-top: 6px; }

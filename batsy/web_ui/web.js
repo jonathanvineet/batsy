@@ -4,6 +4,7 @@
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
 let token = (() => { try { return JSON.parse(localStorage.getItem('token')) || ''; } catch { return ''; } })();
+const FRIEND_TABS = ['brain'];  // friends only: yours is the vault
 const OWNER_TABS = ['remote', 'printer', 'company', 'orders', 'customers', 'radar', 'leads', 'followups', 'team', 'activity'];
 let me = null;
 
@@ -50,7 +51,8 @@ async function camUpdate() {
 }
 function show() {
   const [tab, arg] = (location.hash.slice(1) || 'live').split('/');
-  const name = document.getElementById(tab) && (!OWNER_TABS.includes(tab) || me?.owner) ? tab : 'live';
+  const name = document.getElementById(tab) && (!OWNER_TABS.includes(tab) || me?.owner)
+    && (!FRIEND_TABS.includes(tab) || !me?.owner) ? tab : 'live';
   document.querySelectorAll('.tab').forEach(s => s.hidden = s.id !== name);
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === name));
   pageHead(name);
@@ -535,6 +537,22 @@ function drawMap(host, map) {
   kick();
 }
 
+// --- brain (a friend's own) -----------------------------------------------------------------------------------------
+loaders.brain = async () => {
+  const b = await api('/api/web/brain').catch(x => ({error: x.message}));
+  if (b.error) return toast(b.error);
+  $('#brain-instr').value = b.instructions || '';
+  $('#brain-mem').value = (b.memories || []).join('\n');
+  $('#brain-note').textContent = `${(b.memories || []).length} of ${b.max_memories} things remembered.`;
+};
+$('#brain-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const r = await api('/api/web/brain', {instructions: $('#brain-instr').value, memories: $('#brain-mem').value})
+    .catch(x => ({error: x.message}));
+  if (r.error) return toast(r.error);
+  toast('Saved'); loaders.brain();
+});
+
 // --- reminders ----------------------------------------------------------------------------------------------------
 loaders.reminders = async () => {
   const r = await api('/api/web/reminders').catch(() => ({reminders: []}));
@@ -707,9 +725,9 @@ const I = {  // icons (24x24, stroke)
   chat: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', research: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16M21 21l-4.35-4.35',
   reminders: 'M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0', files: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z',
   team: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', activity: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
-  remote: 'M4 17l6-6-6-6M12 19h8', bulb: 'M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z', speaker: 'M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14', mic: 'M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v4', moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z', stop: 'M6 6h12v12H6z', all: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z',
+  remote: 'M4 17l6-6-6-6M12 19h8', brain: 'M12 5a3 3 0 1 0-5.99.13 4 4 0 0 0-2.53 5.77 4 4 0 0 0 .56 6.59A4 4 0 1 0 12 18zM12 5a3 3 0 1 1 5.99.13 4 4 0 0 1 2.53 5.77 4 4 0 0 1-.56 6.59A4 4 0 1 1 12 18zM12 5v13', bulb: 'M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z', speaker: 'M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14', mic: 'M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v4', moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z', stop: 'M6 6h12v12H6z', all: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z',
 };
-// id, name, what it holds, tile colours, owner only, group
+// id, name, what it holds, tile colours, who (0 everyone, 1 you only, 2 friends only), group
 const DOCK = [
   ['live', 'Live', 'Batsy, the printer, music, machines, what is coming up', ['#ffd24a', '#ff9a1f'], 0, 0],
   ['printer', 'Printer', 'Controls, camera, filament, slices, presets', ['#ff9a1f', '#ff5c4d'], 1, 0],
@@ -722,13 +740,14 @@ const DOCK = [
   ['chat', 'Chat', 'Talk to Batsy', ['#6aa8ff', '#5a7dff'], 0, 2],
   ['research', 'Research', 'Deep research with a map of how it fits together', ['#9aa7ff', '#6a5cff'], 0, 2],
   ['reminders', 'Reminders', 'Everything Batsy will remind you of', ['#ffd24a', '#f5a000'], 0, 2],
+  ['brain', 'Brain', 'What Batsy knows about you, and how it answers you', ['#ff9ad5', '#c45cf0'], 2, 2],
   ['files', 'Files', 'Files Batsy kept, with previews', ['#8fb4ff', '#4a78d8'], 0, 2],
   ['team', 'Team & money', 'Team, partner split, expenses', ['#74e0a0', '#2fa36a'], 1, 3],
   ['activity', 'Activity', 'Everything Batsy did, newest first', ['#b4bccb', '#6b7384'], 1, 3],
   ['remote', 'Remote', 'Restart, logs, Gmail, Claude remote control, setup', ['#ff7a6b', '#d63a2f'], 1, 3],
 ];
 const svg = (k, c = '') => `<svg viewBox="0 0 24 24" class="ic ${c}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${I[k]}"/></svg>`;
-const dockItems = () => DOCK.filter(d => !d[4] || me?.owner);
+const dockItems = () => DOCK.filter(d => !d[4] || (d[4] === 2 ? !me?.owner : me?.owner));
 const badges = {};
 
 function buildDock() {
