@@ -38,6 +38,11 @@ class WebOrders(unittest.TestCase):
         whatsapp.say = lambda app, t, **k: self.f.group.append(t) or True
         db.set_setting("weborders.since", "2026-12-19T00:00:00+00:00")
 
+    def test_phone(self):  # what the website stores (+91 98765 43210) and older free-typed numbers -> one WhatsApp number
+        for typed in ("+91 98765 43210", "9876543210", "98765-43210", "09876543210", "919876543210", "+91-98765-43210"):
+            self.assertEqual(weborders.phone(typed), "919876543210", typed)
+        self.assertEqual(weborders.phone(""), "")
+
     def test_flow(self):
         self.f.rows.append({"id": SID, "type": "website_order", "order_mode": "cart", "status": "pending",
                             "created_at": "2026-12-19T10:00:00+00:00", "customer_name": "Priya Raman",
