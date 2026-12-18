@@ -4,6 +4,19 @@ A bat in the tray that lets Batsy (on the Fedora laptop) see, hear and act on yo
 the same things as the Mac app ([../mac](../mac/README.md)). There's no pairing: the laptop knows this PC is you from
 its Tailscale login.
 
+## On a friend's PC (friend mode)
+
+A friend can install the same app on their own PC, signed in to **their own** Tailscale account. The laptop's owner
+adds their login to Batsy's friends (`[files] senders` in `~/.config/batsy/config.toml` on the laptop). The app
+then runs in friend mode:
+
+- They get their own Batsy chat, with web search, voice and screenshots of their own screen.
+- They get their own **brain**: tray → **My brain…**, the website's Brain tab, "remember that…", or `/note` in the bar.
+  Only they see it.
+- Batsy can't see or act on their PC, and none of the owner's data (vault, memories, mail, files) is reachable.
+  Their chats run in a locked-down Claude: web search only, no MCP servers, and no CLAUDE.md or settings from the
+  laptop.
+
 ## Install
 
 1. Install **Tailscale** on the PC and sign in with **your own account** (the same one as the laptop).
