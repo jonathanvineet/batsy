@@ -76,24 +76,55 @@ def _items(desc: str) -> list[str]:
     return out
 
 
+_dims: dict = {}
+
+
+def _size(pid: str) -> str:
+    """A product's size as the site lists it ("14cm × 10cm × 12cm"), '' when unknown. Remembered, never raises."""
+    if pid not in _dims:
+        try:
+            from batsy.shop import sync
+
+            r = sync._req("GET", f"dreamforge_products?id=eq.{pid}&select=dimensions") or []
+            _dims[pid] = str((r[0] if r else {}).get("dimensions") or "").strip()
+        except Exception:
+            return ""
+    return _dims[pid]
+
+
+def _sized(desc: str) -> list[str]:
+    """The order's item lines, each with its size when the site knows it: "1 × Grogu Statue (…) · size 14cm × 10cm × 12cm"."""
+    out = []
+    for line in (desc or "").split("\n"):
+        m = re.search(r"\[([0-9a-f-]{36})\]\s*$", line, flags=re.I)
+        text = re.sub(r"\s*\[[0-9a-f-]{36}\]\s*$", "", line, flags=re.I).strip()
+        if text:
+            size = _size(m.group(1)) if m else ""
+            out.append(text + (f" · size {size}" if size else ""))
+    return out
+
+
 def _first(name: str) -> str:
     return (name or "").strip().split(" ")[0] if (name or "").strip() else "there"
 
 
 def received_text(row: dict, url: str) -> str:
-    items = _items(row.get("item_description") or "")
+    items = _sized(row.get("item_description") or "")
     shown = items[:4] + ([f"…and {len(items) - 4} more"] if len(items) > 4 else [])
     price = float(row.get("quoted_price") or 0)
     lines = [f"Hi {_first(row.get('customer_name'))}, this is DreamForge. We've got your order #{ref(str(row['id']))}.", ""]
     lines += [f"• {i}" for i in shown]
-    lines += ["", f"Total: ₹{price:,.0f}" if price > 0 else "Price: we'll confirm it with you after a quick review.",
+    lines += ["", f"Estimated price: ₹{price:,.0f} (just an estimate, we'll confirm the final price with you)" if price > 0
+              else "Price: we'll confirm it with you after a quick review.",
               f"Your order summary: {url}", "", "We'll message you here as soon as it's confirmed."]
     return "\n".join(lines)
 
 
 def confirmed_text(w: dict, price: float, url: str) -> str:
     money = f" at ₹{price:,.0f}" if price and price > 0 else ""
-    return (f"Hi {_first(w.get('name'))}, your DreamForge order #{ref(w['sid'])} is confirmed{money} and queued for printing.\n"
+    items = _sized(w.get("items") or "")
+    listing = ("\n" + "\n".join(f"• {i}" for i in items[:4])) if items else ""
+    return (f"Hi {_first(w.get('name'))}, your DreamForge order #{ref(w['sid'])} is confirmed{money} and queued for printing.{listing}\n"
             f"Track it here: {url}")
 
 
