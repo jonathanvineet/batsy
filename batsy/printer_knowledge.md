@@ -98,3 +98,15 @@
 
 ## Layer shift at accel 3000 (2026-12-13)
 The Ender-5 Pro shifted layers around layer 18-20 of the snowman at acceleration 3000, jerk 14/9/12, travel 200 mm/s. Safe values are accel 1500, jerk 10 (outer 5), travel 150 mm/s. gcodecheck now refuses accel above 2000. Backups of the 3000 values: *.accel3000.json.bak.
+
+## Cutting a model and printing only a part (taught 2026-12-18, the Face Shell top)
+When a print shifted or failed, only the part above the damage may need reprinting. Tool: cut_model (slicer.cut).
+- "Cut 20 cm from the bottom and keep the top": remove_mm = 200, keep top. The model (Face Shell turned) was 235 mm tall, so the
+  kept top was 35 mm. Always say the model's height and what is left: a cut that leaves a few millimetres or a tiny base is probably not what was meant.
+- The cut is flat, the piece is closed (manifold3d), and its cut face lies on the bed: it prints with no supports under the cut.
+- The piece keeps the original's fixes (brim, speeds) because slicer._model_key ignores " - top NN mm".
+- Slice it to match the part already printed: SAME layer height (say "layer height 0.2": the preset default 0.12 would not line up
+  at the glue joint), "light" for less filament, and "supports" when the preview shows overhangs. Look at the preview (the .png)
+  before saying it is good: the Face Shell top rested on four small feet with an arch and bulges hanging between them, so it needed tree supports.
+- Report: size of the piece, base area (small base + tall = wide brim and care), time, grams. Never start the print; the user says "print it" once the bed is clear.
+- The pieces are glued together afterwards: warn that a layer shift in the printed bottom means the faces may not meet.

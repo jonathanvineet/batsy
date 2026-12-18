@@ -11,57 +11,50 @@
 <body>
 <header class="top">
   <div class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.6c-.4-1.3-1.2-2.1-2.4-2.2-.6-1.5-2.1-2.3-3.9-1.9.5-1.2.2-2.6-.8-3.6C3.3 8.6 1.9 9.9 1 11.6c1.5-.4 2.8 0 3.6 1.1 1.3-.5 2.8 0 3.4 1.3 1.4 0 2.6.8 3 2.2l.5.6.5-.6c.4-1.4 1.6-2.2 3-2.2.6-1.3 2.1-1.8 3.4-1.3.8-1.1 2.1-1.5 3.6-1.1-.9-1.7-2.3-3-4.1-3.7-1 1-1.3 2.4-.8 3.6-1.8-.4-3.3.4-3.9 1.9-.4 0-.8.1-1.1.3l-.2-1.3-.5.6-.5-.6-.2 1.3c-.3-.2-.7-.3-1.1-.3z"/></svg><span>Batsy</span></div>
-  <nav id="tabs" aria-label="Sections">
-    <a href="#live" data-tab="live">Live</a>
-    <a href="#printer" data-tab="printer" class="owner-only" hidden>Printer</a>
-    <a href="#company" data-tab="company" class="owner-only" hidden>Company</a>
-    <a href="#orders" data-tab="orders" class="owner-only" hidden>Orders</a>
-    <a href="#chat" data-tab="chat">Chat</a>
-    <a href="#research" data-tab="research">Research</a>
-    <a href="#reminders" data-tab="reminders">Reminders</a>
-    <a href="#files" data-tab="files">Files</a>
-    <a href="#remote" data-tab="remote" class="owner-only" hidden>Remote</a>
-  </nav>
-  <div class="me"><span class="dot" id="link"></span><span id="me">…</span></div>
+  <button type="button" id="open-k" class="kbtn" aria-label="Search everything"><span>Search or jump to anything</span><kbd>Ctrl K</kbd></button>
+  <div class="me"><span class="clock" id="clock"></span><span class="dot" id="link"></span><span id="me">…</span></div>
 </header>
+<nav id="tabs" class="dock" aria-label="Sections"></nav>
+<div id="tip" class="dock-tip" hidden></div>
 
 <main>
   <!-- LIVE ------------------------------------------------------------------------------------------- -->
   <section id="live" class="tab">
     <div id="confirms"></div>
-    <div class="grid">
-      <article class="card wide" id="c-batsy">
-        <h2>Batsy</h2>
-        <div class="state"><span class="pulse" id="b-dot"></span><b id="b-state">—</b><span id="b-status" class="dim"></span></div>
-        <p id="b-said" class="said"></p>
-        <p id="b-you" class="dim small"></p>
-        <ul id="b-busy" class="chips"></ul>
-      </article>
-      <article class="card" id="c-printer">
-        <h2>Printer</h2>
-        <div id="p-body" class="dim">—</div>
-      </article>
-      <article class="card owner-only" id="c-music" hidden>
-        <h2>Now playing</h2>
-        <div id="m-body" class="dim">Nothing playing</div>
-      </article>
-      <article class="card owner-only" id="c-coming" hidden>
-        <h2>Coming up</h2>
-        <ul id="coming" class="lines"></ul>
-      </article>
-      <article class="card wide owner-only" id="c-track" hidden>
-        <h2>Tracking</h2>
-        <div id="track"></div>
-      </article>
-      <article class="card owner-only" id="c-claude" hidden>
-        <h2>Claude</h2>
-        <div class="meter"><span>Session</span><i><b id="cl-s"></b></i><em id="cl-sp">–</em></div>
-        <div class="meter"><span>Week</span><i><b id="cl-w"></b></i><em id="cl-wp">–</em></div>
-        <p id="cl-note" class="dim small"></p>
-      </article>
+    <div class="cockpit">
+      <div class="cp-top">
+        <div class="orb-wrap">
+          <div class="pulse" id="b-dot" aria-hidden="true"></div>
+          <div class="orb-text">
+            <b id="b-state">—</b><span id="b-status" class="dim"></span>
+            <p id="b-said" class="said"></p>
+            <p id="b-you" class="dim small"></p>
+            <ul id="b-busy" class="chips"></ul>
+          </div>
+        </div>
+        <div class="cp-print">
+          <div class="holo-wrap" id="holo-wrap"><canvas id="holo" aria-label="The print, filling in layer by layer"></canvas>
+          <label class="holo-angle" title="Camera height: 0 is level with the model, 90 is straight down">angle <input id="holo-tilt" type="range" min="-60" max="88" value="25" aria-label="Angle"> <b id="holo-deg">25°</b></label></div>
+          <div class="pr-main" id="p-body"><span class="dim">—</span></div>
+        </div>
+        <div class="cp-attn"><h2>Needs you</h2><div id="glance"></div></div>
+      </div>
+      <div class="quick owner-only" id="c-controls" hidden><div id="controls" class="q-row"></div></div>
+      <div class="runway-wrap owner-only" id="c-coming" hidden>
+        <div class="row between"><h2>Runway</h2><span class="dim small">today → 2 months · closer is left</span></div>
+        <div id="runway"></div>
+      </div>
+      <div class="systems">
+        <div class="sys"><h2>Machines</h2><div id="machines"></div></div>
+        <div class="sys owner-only" id="c-music" hidden><h2>Now playing</h2><div id="m-body" class="dim">Nothing playing</div></div>
+        <div class="sys owner-only" id="c-claude" hidden>
+          <h2>Claude</h2>
+          <div class="meter"><span>Session</span><i><b id="cl-s"></b></i><em id="cl-sp">–</em></div>
+          <div class="meter"><span>Week</span><i><b id="cl-w"></b></i><em id="cl-wp">–</em></div>
+          <p id="cl-note" class="dim small"></p>
+        </div>
+      </div>
     </div>
-    <h3 class="sub">Machines</h3>
-    <div class="grid" id="machines"></div>
   </section>
 
   <!-- PRINTER (you only): status, controls, filament, the current slice in 3D, recent slices, presets ------------ -->
@@ -137,6 +130,20 @@
         reads the best sources and maps how it all fits together. It takes a few minutes.</p></div>
     </div>
   </section>
+
+  <!-- EXTRA SECTIONS (you only): filled from /api/web/admin/everything ------------------------------------------- -->
+  <section id="customers" class="tab" hidden><div id="customers-body"></div></section>
+  <section id="radar" class="tab" hidden><div id="radar-body"></div></section>
+  <section id="leads" class="tab" hidden><div id="leads-body"></div>
+    <div class="card" id="ig-card"><h3>Instagram sign-in <span id="ig-state" class="muted"></span></h3>
+      <p class="muted">Batsy sends approved messages from the company Instagram in a browser on the workstation. Sign in here once, from any device: tap the picture to click, type below.</p>
+      <div class="row"><button id="ig-go">Open sign-in</button><button id="ig-close" class="ghost">Close</button></div>
+      <img id="ig-shot" alt="" hidden style="width:100%;max-width:900px;border-radius:10px;margin-top:10px;cursor:pointer">
+      <div class="row" id="ig-keys" hidden style="margin-top:8px"><input id="ig-text" placeholder="Type here, then Send (a password is never saved)" autocomplete="off" style="flex:1"><label class="muted" style="white-space:nowrap"><input type="checkbox" id="ig-pw"> hide</label><button id="ig-type">Send</button><button id="ig-tab" class="ghost">Tab</button><button id="ig-enter" class="ghost">Enter</button></div>
+    </div></section>
+  <section id="followups" class="tab" hidden><div id="followups-body"></div></section>
+  <section id="team" class="tab" hidden><div id="team-body"></div></section>
+  <section id="activity" class="tab" hidden><div id="activity-body"></div></section>
 
   <!-- REMINDERS ------------------------------------------------------------------------------------- -->
   <section id="reminders" class="tab" hidden>
@@ -236,6 +243,13 @@
   <div class="pv-card"><div class="row between"><b class="pv-name"></b>
     <div class="row"><a class="btn pv-dl" download>Download</a><button class="pv-x" aria-label="Close">✕</button></div></div>
     <div class="pv-body"></div></div>
+</div>
+<div id="kpal" class="kpal" hidden>
+  <div class="kbox" role="dialog" aria-label="Jump to anything">
+    <input id="k-in" placeholder="Jump to a section, or type a question for Batsy…" autocomplete="off" aria-label="Search">
+    <ul id="k-list" class="klist"></ul>
+    <p class="khint dim small">↑ ↓ to move · Enter to open · Esc to close · type a question and pick “Ask Batsy”</p>
+  </div>
 </div>
 <div id="toast" role="status"></div>
 <script src="web.js"></script>

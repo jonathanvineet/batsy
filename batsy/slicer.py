@@ -267,6 +267,53 @@ RESIZE = re.compile(r"^(?:[a-z]{1,2} |i'?ll |i will |can you |could you |please 
                     r"(?:\s+(?P<axis>tall|high|height|wide|width|long|length|across|big|size))?(?P<rest>.*)$")
 
 
+def cut(model: Path, mm: float, keep: str = "top") -> tuple[Path, str]:
+    """Cut a model flat at a height and keep one part ("cut the bottom 20 cm off and keep the top": mm = 200, keep = top;
+    keep = bottom keeps the first `mm` from the bed). Saved next to the model as "<name> top 35 mm.stl", closed, its cut face
+    flat on the bed (z = 0). Returns (the new file, what was done, in words)."""
+    import numpy as np
+    import trimesh
+
+    if model.suffix.lower() == ".3mf":
+        model = usable([model])[0]
+    m = trimesh.load(str(model), force="mesh")
+    lo, hi = m.bounds
+    height = float(hi[2] - lo[2])
+    if not 0 < mm < height:
+        raise ValueError(f"It is {height:.0f} mm tall; a cut at {mm:g} mm doesn't split it.")
+    at = float(lo[2]) + mm
+    keep = "bottom" if str(keep).lower().startswith(("b", "low")) else "top"
+    z0, z1 = (at, float(hi[2]) + 5) if keep == "top" else (float(lo[2]) - 5, at)
+    box = trimesh.creation.box(bounds=[[lo[0] - 5, lo[1] - 5, z0], [hi[0] + 5, hi[1] + 5, z1]])
+    part = None
+    for eng in ("manifold", None):  # (manifold3d keeps it closed; the default engine is the fallback)
+        try:
+            part = trimesh.boolean.intersection([m, box], engine=eng) if eng else trimesh.boolean.intersection([m, box])
+            break
+        except Exception as e:
+            log.info("cut: engine %s failed: %s", eng, e)
+    if part is None or not len(part.faces):
+        raise ValueError("The cut came out empty.")
+    part.apply_translation([0, 0, -float(part.bounds[0][2])])
+    kept = float(part.extents[2])
+    out = model.with_name(f"{model.stem} - {keep} {kept if keep == 'top' else mm:.0f} mm.stl")
+    from batsy import inbox
+
+    inbox.made(out)  # ours, not something you sent
+    part.export(str(out))
+    x, y, z = (round(float(v), 1) for v in part.extents)
+    try:
+        base = float(part.section(plane_origin=[0, 0, 0.02], plane_normal=[0, 0, 1]).to_2D()[0].area)
+    except Exception:
+        base = 0.0
+    note = (f"Cut {model.stem.replace('_', ' ')} at {mm:g} mm and kept the {keep}: {x:g} by {y:g} by {z:g} mm, "
+            f"{'closed' if part.is_watertight else 'NOT fully closed (check it)'}" + (f", lying on {base:.0f} square millimetres of flat cut face" if base else ""))
+    if base and base < 400 and z > 20:
+        note += ". Small base for its height: it may need a wide brim and supports"
+    log.info("cut %s at %.1f keep %s -> %s", model.name, mm, keep, out.name)
+    return out, note
+
+
 def resize(model: Path, num: float, unit: str, axis: str | None) -> tuple[Path, str]:
     """A scaled copy next to the model ("mask small 50mm.stl"): its biggest side (or its height/width) becomes the
     size you said, or N percent. Returns (the copy, what was done to say)."""
@@ -629,7 +676,8 @@ MODEL_SETTINGS = Path.home() / ".local/share/batsy/model_settings.json"
 
 
 def _model_key(model: Path) -> str:
-    return re.sub(r" (?:laid|turned)$", "", Path(model).stem)
+    # "01 Face Shell turned - top 35 mm" is the same model as "01 Face Shell": the fixes kept for it (brim, speeds) follow the cut piece
+    return re.sub(r" (?:laid|turned)$", "", re.sub(r" - (?:top|bottom) [\d.]+ mm$", "", Path(model).stem))
 
 
 def model_settings(model: Path) -> dict:

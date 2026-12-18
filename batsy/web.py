@@ -398,6 +398,19 @@ def live(app, p: Person) -> dict:
                             asks=b.get("asks", []), next_reminder=b.get("next_reminder"))
         out["spotify"], out["claude"] = s.get("spotify"), s.get("claude")
         out["confirm"] = CONFIRMS.pending()
+        try:
+            from batsy import home
+            ls = home.lights(app.cfg)
+            if ls and ls[0].name not in home._known:  # first look after a restart: ask the (slow) light in the background
+                def _ask(l=ls[0]):
+                    st = l.state()
+                    if st is not None:
+                        home._known[l.name] = st
+                threading.Thread(target=_ask, daemon=True, name="light-state").start()
+            out["controls"] = {"voice_muted": time.time() < app.speaker.muted_until, "mic_muted": time.time() < getattr(app, "muted_mic_until", 0.0),
+                               "volume": round(app.speaker.volume * 100), "has_light": bool(ls), "light": home._known.get(ls[0].name) if ls else None}
+        except Exception as e:
+            log.debug("controls: %s", e)
     else:
         out["batsy"]["busy"] = ["working on something"] if b.get("agents") else []
     return out
@@ -509,6 +522,16 @@ def remote_action(app, body: dict) -> dict:
 
         text = pc.setup_everything(app, str(body.get("password") or ""))
         return {"ok": text.startswith("Done"), "say": text.splitlines()[0], "text": text}
+    if a == "light":  # the light switch: on / off / toggle / state (reads the real state back)
+        from batsy import home
+
+        w = {"on": "turn on the light", "off": "turn off the light", "toggle": "toggle the light", "night": "night mode",
+             "state": "is the light on"}.get(body.get("what", ""))
+        if not w:
+            return {"ok": False, "say": "Unknown."}
+        ls = home.lights(app.cfg)
+        said = home.handle(app, w)
+        return {"ok": True, "say": said or "Done.", "light": (ls[0].state() if ls else None)}
     if a == "self":  # the self-control buttons: the same commands as saying them (batsy/selfctl.py)
         from batsy import selfctl
 
@@ -681,6 +704,49 @@ def admin(app, path: str, method: str, body: dict) -> dict:
                 out[key] = fn()
             except Exception as e:  # one part failing doesn't blank the rest
                 log.debug("admin %s: %s", key, e)
+                out[key] = None
+        return out
+    if path == "/api/web/admin/igsignin":  # sign the company Instagram in from this page (the browser stays on the workstation)
+        from batsy.shop import igdm
+
+        cmd = str(body.get("cmd") or "shot")
+        if cmd == "status":
+            return {"signed_in": igdm.signed_in() if not igdm._R["thread"] else False, **igdm.remote("shot")}
+        try:
+            return igdm.remote(cmd, **{k: body[k] for k in ("x", "y", "text", "key", "dy") if k in body})
+        except Exception as e:
+            return {"error": str(e)[:120]}
+    if path == "/api/web/admin/holo":  # the hologram's angle, shared by this page and the cockpit
+        from batsy import printshape
+
+        if method == "POST" and "tilt" in body:
+            try:
+                return {"tilt": printshape.set_tilt(float(body["tilt"]))}
+            except (TypeError, ValueError):
+                return {"error": "angle is a number of degrees"}
+        return {"tilt": printshape.tilt()}
+    if path in ("/api/web/admin/printshape", "/api/web/admin/printshape/full"):  # the hologram: the running print's shape and which layer it is on
+        from batsy import printshape
+
+        return printshape.current(full=path.endswith("/full"))
+    if path == "/api/web/admin/everything":  # the dock's extra sections: radar, leads, follow-ups, customers, team, money, activity
+        from batsy.shop import db, followup, hackathons, leads, partners
+
+        out = {}
+        for key, fn in (("followups", lambda: followup.open_items()),
+                        ("hackathons", lambda: hackathons.best(40)), ("queued", hackathons.queued),
+                        ("leads", lambda: leads.top("", 60)), ("lead_stats", leads.stats),
+                        ("customers", lambda: db.q("SELECT c.id, c.name, c.phone, c.email, COUNT(o.id) AS orders, "
+                                                   "SUM(CASE WHEN o.status='delivered' THEN coalesce(o.price_override, o.price) ELSE 0 END) AS spent "
+                                                   "FROM customers c LEFT JOIN orders o ON o.customer_id = c.id GROUP BY c.id ORDER BY spent DESC")),
+                        ("staff", lambda: db.q("SELECT login, name, role FROM staff ORDER BY name")),
+                        ("partners", partners.get),
+                        ("expenses", lambda: db.q("SELECT * FROM expenses ORDER BY t DESC LIMIT 40")),
+                        ("events", lambda: db.events(60))):
+            try:
+                out[key] = fn()
+            except Exception as e:
+                log.debug("admin everything %s: %s", key, e)
                 out[key] = None
         return out
     if path == "/api/web/admin/gmail" and method == "POST":  # sign Gmail in again from anywhere (mail.login_url)

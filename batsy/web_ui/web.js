@@ -4,7 +4,7 @@
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
 let token = (() => { try { return JSON.parse(localStorage.getItem('token')) || ''; } catch { return ''; } })();
-const OWNER_TABS = ['remote', 'printer', 'company', 'orders'];
+const OWNER_TABS = ['remote', 'printer', 'company', 'orders', 'customers', 'radar', 'leads', 'followups', 'team', 'activity'];
 let me = null;
 
 async function api(path, body, timeout = 15000) {
@@ -53,6 +53,7 @@ function show() {
   const name = document.getElementById(tab) && (!OWNER_TABS.includes(tab) || me?.owner) ? tab : 'live';
   document.querySelectorAll('.tab').forEach(s => s.hidden = s.id !== name);
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === name));
+  pageHead(name);
   if (name !== 'printer') camStop();
   loaders[name]?.(arg);
 }
@@ -73,41 +74,57 @@ loaders.live = async () => {
   $('#confirms').innerHTML = (s.confirm || []).map(c => `<div class="confirm"><p><b>Batsy asks:</b> ${esc(c.question)}</p>
     <button data-yes="${c.id}" class="primary">Yes</button><button data-no="${c.id}" class="danger">No</button></div>`).join('');
   printer(s.printer);
-  if (me?.owner) { music(s.spotify); claude(s.claude); }
+  if (me?.owner) { music(s.spotify); claude(s.claude); controls(s.controls); }
   $('#machines').innerHTML = (s.machines || []).map(machine).join('');
   if (me?.owner) liveExtras();
 };
-// yours: what's coming up (two weeks) and what you're keeping track of
+// --- the cockpit ------------------------------------------------------------------------------------------------
+const clockAt = s => new Date(Date.now() + s * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+const gauge = (label, v, goal, max) => { const pct = Math.min(100, 100 * (v || 0) / max), g = goal ? Math.min(100, 100 * goal / max) : null;
+  return `<div class="gauge"><span>${label}</span><i><b style="width:${pct}%" class="${goal && v >= goal - 3 ? 'hot' : ''}"></b>${g != null ? `<u style="left:${g}%"></u>` : ''}</i><em>${v != null ? Math.round(v) + '°' : '–'}${goal ? ` <small>/ ${Math.round(goal)}°</small>` : ''}</em></div>`; };
+function printer(p) {
+  const el = $('#p-body');
+  holoSync(p);
+  if (!p) { el.innerHTML = '<span class="dim">No printer connected.</span>'; return; }
+  if (!p.connected) { el.innerHTML = '<span class="dim">Printer off or unplugged.</span>'; return; }
+  const busy = p.printing || p.paused, pct = Math.round(p.progress || 0);
+  const head = busy ? (p.paused ? 'Paused' : 'Printing') : p.done ? 'Finished' : p.error ? 'Problem' : 'Ready';
+  const sub = busy && p.remaining_s ? `<b class="eta">${dur(p.remaining_s)}</b> left · done at <b>${clockAt(p.remaining_s)}</b>` : p.done && p.job ? esc(p.job) : p.error ? esc(p.error) : 'Nothing printing';
+  holo.pct = busy ? pct + '%' : holo.done || p.done ? '✓' : '–'; holo.paused = !!p.paused; holo.busy = busy;
+  el.innerHTML = `<span class="kicker">Printer · ${head}</span><div class="pr-job">${esc(p.job || 'No job')}</div><div class="dim">${sub}</div>
+    <div class="gauges">${gauge('Nozzle', p.hotend, p.hotend_target, 260)}${gauge('Bed', p.bed, p.bed_target, 110)}</div>`;
+}
+function machine(m) {
+  if (!m.online) return `<div class="mach off"><b>${esc(m.name)}</b><span class="dim">${m.online === false ? 'off or asleep' : 'checking…'}</span></div>`;
+  const bar = (l, v) => `<span class="mb"><u>${l}</u><i><b style="width:${Math.min(100, v || 0)}%" class="${v >= 90 ? 'full' : v >= 75 ? 'warn' : ''}"></b></i><em>${v == null ? '–' : Math.round(v)}</em></span>`;
+  const extra = [m.temp ? m.temp + '°' : '', m.battery != null ? m.battery + '%' + (m.charging ? '⚡' : '') : '', m.gpu ? 'GPU ' + Math.round(m.gpu.util) : '', m.disk_free_gb != null ? m.disk_free_gb + ' GB' : ''].filter(Boolean).join(' · ');
+  return `<div class="mach"><b>${esc(m.name)}</b>${bar('CPU', m.cpu)}${bar('RAM', m.ram)}<span class="dim small">${esc(extra)}</span></div>`;
+}
+// the runway: every deadline and to-do on one time axis (log scale: tomorrow is far from today, a month away is close to two)
+const SPAN = Math.log(1 + 62);
 async function liveExtras() {
   if (Date.now() - (liveExtras.at || 0) < 30000) return;  // these change slowly
   liveExtras.at = Date.now();
   const o = await api('/api/web/admin/overview').catch(() => null);
   if (!o) return;
-  $('#c-coming').hidden = $('#c-track').hidden = false;
-  $('#coming').innerHTML = (o.coming || []).map(c => `<li class="${c.done ? 'done' : ''}"><span>${esc(c.text)}</span><b>${esc(c.when)}</b></li>`).join('')
-    || '<li class="dim">Nothing coming up.</li>';
-  $('#track').innerHTML = (o.tracking || []).map(t => t.kind === 'project' ? `<div class="trk"><div class="grow"><b>${esc(t.name)}</b>
-      <div class="dim small">Next: ${esc(t.next_step || 'all done')}</div>
-      <div class="meter2"><b style="width:${t.total ? 100 * t.done / t.total : 0}%;background:var(--signal)"></b></div></div>
-      <div class="big">${t.done}/${t.total}</div></div>` : `<div class="trk"><div><b>${esc(t.name)}</b>
-      <div class="dim small">${t.round ? esc(t.round.what) + ' · ' + esc(t.round.when) : 'No deadline found yet'}${t.end && (!t.round || t.end.when !== t.round.when)
-        ? ' · ends ' + esc(t.end.when.slice(0, 10)) : ''}${t.repo ? ' · ' + esc(t.repo.name.split('/').pop()) + ' ' + (t.repo.today || 0) + ' commits today' : ''}</div></div>
-      <div class="big">${t.left_s == null ? '' : t.left_s <= 0 ? 'now' : t.left_s < 86400 ? Math.round(t.left_s / 3600) + 'h' : Math.floor(t.left_s / 86400) + 'd'}</div></div>`).join('')
-    || '<p class="dim">Nothing tracked. Say “keep track of …”.</p>';
-}
-function printer(p) {
-  const el = $('#p-body');
-  if (!p) { el.innerHTML = '<span class="dim">No printer connected.</span>'; return; }
-  if (!p.connected) { el.innerHTML = '<span class="dim">Printer off or unplugged.</span>'; return; }
-  const temps = `<dl class="kv"><dt>Nozzle</dt><dd>${p.hotend != null ? Math.round(p.hotend) : '–'}°${p.hotend_target ? ' / ' + p.hotend_target + '°' : ''}</dd>
-    <dt>Bed</dt><dd>${p.bed != null ? Math.round(p.bed) : '–'}°${p.bed_target ? ' / ' + p.bed_target + '°' : ''}</dd></dl>`;
-  if (p.printing || p.paused) {
-    const pct = Math.round(p.progress || 0);
-    el.innerHTML = `<div class="big">${pct}%</div><div class="bar"><b style="width:${pct}%"></b></div>
-      <div class="dim">${p.paused ? 'Paused' : p.remaining_s ? dur(p.remaining_s) + ' left' : 'Printing'}${p.job ? ' · ' + esc(p.job) : ''}</div>${temps}`;
-  } else {
-    el.innerHTML = `<div>${p.done ? '✓ Finished' + (p.job ? ': ' + esc(p.job) : '') : p.error ? '⚠ ' + esc(p.error) : 'Idle'}</div>${temps}`;
-  }
+  $('#c-coming').hidden = false;
+  const rows = [];
+  const loose = [];  // to-dos with no time of their own: one row, not seven identical ones
+  for (const c of o.coming || []) { if (!c.done && /99:99/.test(c.at || '')) { loose.push(c); continue; }
+    const t = Date.parse((c.at || '').replace(' ', 'T')); rows.push({n: c.text, s: isNaN(t) ? 86400 : (t - Date.now()) / 1000, done: c.done, kind: 'todo'}); }
+  if (loose.length) rows.push({n: `Today · ${loose.length} to-do${loose.length === 1 ? '' : 's'}`, s: (new Date().setHours(23, 59, 0, 0) - Date.now()) / 1000, kind: 'todo', sub: loose.map(c => c.text).join(' · ')});
+  for (const c of []) { const t = Date.parse((c.at || '').replace('99:99', '23:59').replace(' ', 'T')); rows.push({n: c.text, s: isNaN(t) ? 86400 : (t - Date.now()) / 1000, done: c.done, kind: 'todo'}); }
+  for (const t of o.tracking || []) { if (t.kind === 'project') rows.push({n: t.name, s: null, prog: t.total ? t.done / t.total : 0, sub: `${t.done}/${t.total} done`, kind: 'project'});
+    else if (t.left_s != null) rows.push({n: t.name, s: t.left_s, kind: 'deadline', sub: t.round ? t.round.what : ''}); }
+  rows.sort((a, b) => (a.s ?? 1e12) - (b.s ?? 1e12));
+  const tick = [['today', 0], ['3d', 3], ['1w', 7], ['2w', 14], ['1m', 30], ['2m', 60]];
+  const pos = d => Math.min(98, 100 * Math.log(1 + Math.max(0, d)) / SPAN);
+  const label = s => s <= 0 ? 'now' : s < 3600 ? Math.round(s / 60) + 'm' : s < 86400 ? Math.round(s / 3600) + 'h' : Math.floor(s / 86400) + 'd';
+  $('#runway').innerHTML = `<div class="rw-axis"><span></span><div class="rw-ticks">${tick.map(([l, d]) => `<span style="left:${pos(d)}%">${l}</span>`).join('')}</div><span></span></div>` +
+    (rows.map(r => r.s == null ? `<div class="rw ${r.kind}"><span class="rw-n">${esc(r.n)}<small>${esc(r.sub)}</small></span><i class="rw-t"><b style="width:${100 * r.prog}%"></b></i><em>${esc(r.sub)}</em></div>`
+      : `<div class="rw ${r.kind} ${r.done ? 'done' : ''} ${r.s < 86400 * 2 ? 'soon' : ''}"><span class="rw-n">${esc(r.n)}${r.sub ? `<small>${esc(r.sub)}</small>` : ''}</span>
+        <i class="rw-t">${tick.map(([, d]) => `<s style="left:${pos(d)}%"></s>`).join('')}<u style="width:${pos(r.s / 86400)}%"></u><b style="left:${pos(r.s / 86400)}%"></b></i><em>${label(r.s)}</em></div>`).join('')
+    || '<p class="dim">Nothing coming up.</p>');
 }
 function music(sp) {
   $('#c-music').hidden = false;
@@ -124,13 +141,6 @@ function claude(c) {
     $(`#cl-${id}p`).textContent = pct == null ? '–' : Math.round(pct) + '%';
   }
   $('#cl-note').textContent = c?.running?.length ? 'Working: ' + c.running.join(', ') : '';
-}
-function machine(m) {
-  if (!m.online) return `<article class="card"><h2>${esc(m.name)}</h2><p class="dim">${m.online === false ? 'Off or asleep' : 'Checking…'}</p></article>`;
-  const meter = (label, v) => `<div class="meter"><span>${label}</span><i><b style="width:${Math.min(100, v || 0)}%" class="${v >= 90 ? 'full' : v >= 75 ? 'warn' : ''}"></b></i><em>${v == null ? '–' : Math.round(v) + '%'}</em></div>`;
-  const extra = [m.temp ? m.temp + '°C' : '', m.battery != null ? m.battery + '%' + (m.charging ? ' ⚡' : ' battery') : '',
-    m.gpu ? 'GPU ' + Math.round(m.gpu.util) + '%' : '', m.disk_free_gb != null ? m.disk_free_gb + ' GB free' : ''].filter(Boolean).join(' · ');
-  return `<article class="card"><h2>${esc(m.name)}</h2>${meter('CPU', m.cpu)}${meter('RAM', m.ram)}<p class="dim small">${esc(extra)}</p></article>`;
 }
 document.addEventListener('click', async e => {
   const yes = e.target.closest('[data-yes]'), no = e.target.closest('[data-no]');
@@ -653,6 +663,8 @@ $('#pc-setup').addEventListener('submit', async e => {
   }
   $('#me').textContent = me.name;
   document.querySelectorAll('.owner-only').forEach(x => x.hidden = !me.owner);
+  buildDock();
+  if (me.owner) everything().catch(() => {});
   if (!me.owner) $('#chat-hint').textContent = 'Batsy searches the web for you. It can’t see anything on Jonathan’s computers.';
   show();
   if (me.owner) ensureToken().catch(() => {});
@@ -682,3 +694,328 @@ $('#gm-finish')?.addEventListener('click', async () => {
     $('#gm-url').value = '';
   } catch (e) { $('#gm-msg').textContent = e.message; }
 });
+
+// =====================================================================================================================
+// The dock, the launcher (Ctrl/Cmd K), the page headers, and the sections that list everything else
+// =====================================================================================================================
+const I = {  // icons (24x24, stroke)
+  live: 'M22 12h-4l-3 9L9 3l-3 9H2', printer: 'M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z',
+  company: 'M3 3v18h18M18 17V9M13 17V5M8 17v-3', orders: 'M16.5 9.4 7.5 4.21M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16zM3.27 6.96 12 12.01l8.73-5.05M12 22.08V12',
+  customers: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
+  radar: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4',
+  leads: 'M23 6l-9.5 9.5-5-5L1 18M17 6h6v6', followups: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20M12 6v6l4 2',
+  chat: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', research: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16M21 21l-4.35-4.35',
+  reminders: 'M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0', files: 'M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z',
+  team: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', activity: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
+  remote: 'M4 17l6-6-6-6M12 19h8', bulb: 'M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z', speaker: 'M11 5 6 9H2v6h4l5 4zM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14', mic: 'M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v4', moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z', stop: 'M6 6h12v12H6z', all: 'M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z',
+};
+// id, name, what it holds, tile colours, owner only, group
+const DOCK = [
+  ['live', 'Live', 'Batsy, the printer, music, machines, what is coming up', ['#ffd24a', '#ff9a1f'], 0, 0],
+  ['printer', 'Printer', 'Controls, camera, filament, slices, presets', ['#ff9a1f', '#ff5c4d'], 1, 0],
+  ['company', 'Company', 'Profit, the queue, every order and its money', ['#5bd38a', '#1f9d6b'], 1, 0],
+  ['orders', 'Parcels', 'Parcels on their way, from your mails and the courier', ['#6aa8ff', '#3d6bff'], 1, 0],
+  ['customers', 'Customers', 'Everyone who ordered, what they spent', ['#c792ea', '#8a5cf0'], 1, 0],
+  ['radar', 'Hackathons', 'The radar: best events, the watch list, deadlines and prizes', ['#ff6bb0', '#ff3d7f'], 1, 1],
+  ['leads', 'Leads', 'People and businesses Batsy found for DreamForge', ['#5fe0d0', '#18a99a'], 1, 1],
+  ['followups', 'Follow-ups', 'Who Batsy is chasing in the team group', ['#ffb35c', '#f06a1a'], 1, 1],
+  ['chat', 'Chat', 'Talk to Batsy', ['#6aa8ff', '#5a7dff'], 0, 2],
+  ['research', 'Research', 'Deep research with a map of how it fits together', ['#9aa7ff', '#6a5cff'], 0, 2],
+  ['reminders', 'Reminders', 'Everything Batsy will remind you of', ['#ffd24a', '#f5a000'], 0, 2],
+  ['files', 'Files', 'Files Batsy kept, with previews', ['#8fb4ff', '#4a78d8'], 0, 2],
+  ['team', 'Team & money', 'Team, partner split, expenses', ['#74e0a0', '#2fa36a'], 1, 3],
+  ['activity', 'Activity', 'Everything Batsy did, newest first', ['#b4bccb', '#6b7384'], 1, 3],
+  ['remote', 'Remote', 'Restart, logs, Gmail, Claude remote control, setup', ['#ff7a6b', '#d63a2f'], 1, 3],
+];
+const svg = (k, c = '') => `<svg viewBox="0 0 24 24" class="ic ${c}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${I[k]}"/></svg>`;
+const dockItems = () => DOCK.filter(d => !d[4] || me?.owner);
+const badges = {};
+
+function buildDock() {
+  const nav = $('#tabs'); let g = null, h = '';
+  for (const [id, name, , [c1, c2], , grp] of dockItems()) {
+    if (g !== null && grp !== g) h += '<i class="sep"></i>';
+    g = grp;
+    h += `<a href="#${id}" data-tab="${id}" data-name="${esc(name)}" style="--c1:${c1};--c2:${c2}"><span class="tile">${svg(id)}</span><b class="badge" hidden></b></a>`;
+  }
+  h += `<i class="sep"></i><a href="#" data-launch="1" data-name="Everything (Ctrl K)" style="--c1:#3a4152;--c2:#1c212c"><span class="tile">${svg('all')}</span></a>`;
+  nav.innerHTML = h;
+  const tip = $('#tip'), items = [...nav.querySelectorAll('a')];
+  let raf = 0, mx = null;
+  const fine = matchMedia('(hover:hover) and (pointer:fine)').matches;
+  const frame = () => {
+    raf = 0;
+    for (const a of items) {
+      const r = a.getBoundingClientRect(), d = mx == null ? 999 : Math.abs(mx - (r.left + r.width / 2));
+      const s = mx == null ? 1 : 1 + 0.28 * Math.max(0, 1 - d / 110) ** 2;
+      a.style.setProperty('--s', s.toFixed(3));
+    }
+  };
+  if (fine) {
+    nav.addEventListener('pointermove', e => { mx = e.clientX; raf ||= requestAnimationFrame(frame); });
+    nav.addEventListener('pointerleave', () => { mx = null; raf ||= requestAnimationFrame(frame); tip.hidden = true; });
+    nav.addEventListener('pointerover', e => {
+      const a = e.target.closest('a'); if (!a) return;
+      tip.textContent = a.dataset.name; tip.hidden = false;
+      const r = a.getBoundingClientRect(); tip.style.left = (r.left + r.width / 2) + 'px'; tip.style.bottom = (innerHeight - r.top + 14) + 'px';
+    });
+  }
+  nav.addEventListener('click', e => { const a = e.target.closest('a[data-launch]'); if (a) { e.preventDefault(); kOpen(); } });
+}
+function setBadge(id, n) {
+  const b = $(`#tabs a[data-tab="${id}"] .badge`); if (!b) return;
+  b.hidden = !n; b.textContent = n > 9 ? '9+' : n;
+}
+
+// page headers: the big title and what the page holds
+function pageHead(name) {
+  const sec = document.getElementById(name), d = DOCK.find(x => x[0] === name); if (!sec || !d) return;
+  document.title = d[1] + ' · Batsy';
+  if (sec.querySelector(':scope > .page-head')) return;
+  const h = document.createElement('div'); h.className = 'page-head';
+  h.style.cssText = `--c1:${d[3][0]};--c2:${d[3][1]}`;
+  h.innerHTML = `<span class="tile">${svg(name)}</span><div><h1>${esc(d[1])}</h1><p>${esc(d[2])}</p></div><div class="ph-tools"></div>`;
+  sec.prepend(h);
+}
+
+// the clock, and the launcher
+setInterval(() => { const c = $('#clock'); if (c) c.textContent = new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}); }, 1000);
+let kSel = 0, kRows = [];
+function kRender() {
+  const q = $('#k-in').value.trim().toLowerCase();
+  const rows = dockItems().filter(d => !q || (d[1] + ' ' + d[2]).toLowerCase().includes(q)).map(d => ({id: d[0], name: d[1], sub: d[2], c: d[3]}));
+  if ($('#k-in').value.trim()) rows.push({ask: $('#k-in').value.trim(), name: 'Ask Batsy', sub: '“' + $('#k-in').value.trim() + '”', c: ['#ffd24a', '#ff9a1f']});
+  kRows = rows; kSel = Math.min(kSel, Math.max(0, rows.length - 1));
+  $('#k-list').innerHTML = rows.map((r, i) => `<li data-i="${i}" class="${i === kSel ? 'on' : ''}" style="--c1:${r.c[0]};--c2:${r.c[1]}"><span class="tile">${svg(r.id || 'chat')}</span>
+    <div><b>${esc(r.name)}</b><span class="dim small">${esc(r.sub)}</span></div></li>`).join('') || '<li class="dim">Nothing matches.</li>';
+}
+function kOpen() { $('#kpal').hidden = false; $('#k-in').value = ''; kSel = 0; kRender(); $('#k-in').focus(); }
+function kClose() { $('#kpal').hidden = true; }
+function kGo(i) {
+  const r = kRows[i]; if (!r) return; kClose();
+  if (r.ask) { location.hash = '#chat'; setTimeout(() => { $('#ask-text').value = r.ask; $('#ask').requestSubmit(); }, 150); }
+  else location.hash = '#' + r.id;
+}
+$('#open-k').addEventListener('click', kOpen);
+$('#k-in').addEventListener('input', () => { kSel = 0; kRender(); });
+$('#k-list').addEventListener('click', e => { const li = e.target.closest('li[data-i]'); if (li) kGo(+li.dataset.i); });
+$('#kpal').addEventListener('click', e => { if (e.target.id === 'kpal') kClose(); });
+addEventListener('keydown', e => {
+  const inField = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#kpal').hidden ? kOpen() : kClose(); return; }
+  if (e.key === '/' && !inField && $('#kpal').hidden) { e.preventDefault(); kOpen(); return; }
+  if ($('#kpal').hidden) return;
+  if (e.key === 'Escape') kClose();
+  else if (e.key === 'ArrowDown') { e.preventDefault(); kSel = (kSel + 1) % Math.max(1, kRows.length); kRender(); $('#k-list .on')?.scrollIntoView({block: 'nearest'}); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); kSel = (kSel - 1 + kRows.length) % Math.max(1, kRows.length); kRender(); $('#k-list .on')?.scrollIntoView({block: 'nearest'}); }
+  else if (e.key === 'Enter') { e.preventDefault(); kGo(kSel); }
+});
+
+// skip a repaint when nothing changed (the polled panels were rebuilt every 4 s, which made the page stutter)
+for (const id of ['machines', 'b-busy', 'confirms', 'p-body', 'runway', 'controls', 'm-body', 'pr-body', 'fil-body', 'slices', 'history', 'presets', 'psettings', 'glance']) {
+  const el = document.getElementById(id); if (!el) continue;
+  const d = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+  Object.defineProperty(el, 'innerHTML', {configurable: true, get() { return d.get.call(el); }, set(v) { if (el._h !== v) { el._h = v; d.set.call(el, v); } }});
+}
+
+// --- everything else: one call, many sections ----------------------------------------------------------------
+let every = null, everyAt = 0;
+async function everything(force) {
+  if (!force && every && Date.now() - everyAt < 20000) return every;
+  every = await api('/api/web/admin/everything', null, 30000); everyAt = Date.now();
+  setBadge('followups', (every.followups || []).length);
+  return every;
+}
+const when = t => t ? new Date(t * 1000).toLocaleString([], {day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit'}) : '';
+const dmy = s => /^\d{4}-\d\d-\d\d$/.test(s || '') ? s.split('-').reverse().join('-') : (s || '');
+const daysTo = s => { const t = Date.parse(s); return isNaN(t) ? null : Math.ceil((t - Date.now()) / 864e5); };
+const empty = t => `<p class="empty-card dim">${esc(t)}</p>`;
+const stat = (label, v, cls = '', href = '') => `<${href ? `a href="${href}"` : 'div'} class="stat ${cls}"><span>${esc(label)}</span><b>${esc(v)}</b></${href ? 'a' : 'div'}>`;
+function mount(sec, html, after) {
+  const el = $('#' + sec + '-body'); if (el._h !== html) { el._h = html; el.innerHTML = html; } after?.(el);
+}
+async function listLoader(sec, render) {
+  let e; try { e = await everything(); } catch (x) { mount(sec, empty(x.message)); return; }
+  render(e);
+}
+
+loaders.radar = () => listLoader('radar', e => {
+  const q = ($('#radar-q')?.value || '').toLowerCase(), rows = (e.hackathons || []).filter(h => !q || JSON.stringify(h).toLowerCase().includes(q));
+  const card = h => { const d = daysTo(h.deadline);
+    return `<article class="card hk ${h.queued ? 'queued' : ''}"><div class="row between"><b class="title">${esc(h.name)}</b>${h.queued ? '<span class="tag good">watching</span>' : ''}</div>
+      <div class="dim small">${esc(h.organiser || h.source || '')}${h.field ? ' · ' + esc(h.field) : ''}</div>
+      <div class="chips2">${h.prize ? `<span>🏆 ${esc(h.prize)}</span>` : ''}${h.deadline ? `<span class="${d != null && d <= 7 ? 'hot' : ''}">⏳ ${esc(dmy(h.deadline))}${d != null ? ` · ${d}d` : ''}</span>` : ''}${h.mode ? `<span>${esc(h.mode)}</span>` : ''}${h.travel ? `<span>✈ ${esc(h.travel)}</span>` : ''}</div>
+      ${h.link ? `<a class="btn small-btn" href="${esc(h.link)}" target="_blank" rel="noopener">Open</a>` : ''}</article>`; };
+  mount('radar', `<div class="stats">${stat('On the radar', (e.hackathons || []).length)}${stat('Watching', (e.queued || []).length, 'good')}${stat('Closing within 7 days', (e.hackathons || []).filter(h => { const d = daysTo(h.deadline); return d != null && d >= 0 && d <= 7; }).length, 'bad')}</div>
+    ${(e.queued || []).length ? `<h3 class="sub">Watch list</h3><div class="grid">${e.queued.map(card).join('')}</div>` : ''}
+    <div class="row between"><h3 class="sub">Best right now</h3><input id="radar-q" class="finder" placeholder="Filter: hardware, India, prize…" value="${esc($('#radar-q')?.value || '')}"></div>
+    <div class="grid">${rows.map(card).join('') || empty('Nothing matches.')}</div>`, el => { const i = el.querySelector('#radar-q');
+      if (i && !i._b) { i._b = 1; i.addEventListener('input', () => { const p = i.selectionStart; loaders.radar(); setTimeout(() => { const n = $('#radar-q'); n.focus(); n.setSelectionRange(p, p); }); }); } });
+});
+loaders.leads = () => listLoader('leads', e => {
+  const st = e.lead_stats || {}, rows = e.leads || [];
+  mount('leads', `<div class="stats">${Object.entries(st).map(([k, v]) => stat(k, v)).join('') || stat('Leads', 0)}</div>
+    <div class="grid" style="margin-top:14px">${rows.map(l => `<article class="card"><div class="row between"><b class="title">${esc(l.name)}</b><span class="tag">${esc(l.status)}</span></div>
+      <div class="dim small">${esc([l.handle, l.kind, l.city].filter(Boolean).join(' · '))}</div>
+      ${l.why ? `<p class="small">${esc(l.why)}</p>` : ''}${l.draft ? `<details><summary class="dim small">Drafted message</summary><p class="small">${esc(l.draft)}</p></details>` : ''}</article>`).join('') || empty('No leads yet.')}</div>`);
+});
+loaders.followups = () => listLoader('followups', e => {
+  const rows = e.followups || [];
+  mount('followups', rows.length ? `<ul class="items">${rows.map(f => `<li><span class="av">${esc((f.name || '?')[0])}</span><div class="grow"><b>${esc(f.name)}</b>
+    <div class="dim small">${esc(f.what)}</div></div><div class="eta2"><span class="tag ${f.state === 'asked' ? 'running' : ''}">${f.state === 'asked' ? 'asked · waiting for a reply' : 'texts ' + esc(when(f.due))}</span>
+    <span class="dim small">${f.grp === 'finest' ? "World's Finest" : 'DreamForge group'}</span></div></li>`).join('')}</ul>` : empty('Nobody is being chased. Say “@batsy remind Rehaan to … at 6pm” in the group.'));
+});
+loaders.customers = () => listLoader('customers', e => {
+  const rows = e.customers || [], total = rows.reduce((a, c) => a + (c.spent || 0), 0);
+  mount('customers', `<div class="stats">${stat('Customers', rows.length)}${stat('Delivered so far', inr(total), 'good')}${stat('Repeat customers', rows.filter(c => c.orders > 1).length)}</div>
+    <div class="grid" style="margin-top:14px">${rows.map(c => `<article class="card"><div class="row between"><b class="title">${esc(c.name)}</b><b class="amt">${inr(c.spent || 0)}</b></div>
+      <div class="dim small">${c.orders} order${c.orders === 1 ? '' : 's'}${c.phone ? ' · ' + esc(c.phone) : ''}${c.email ? ' · ' + esc(c.email) : ''}</div></article>`).join('') || empty('No customers yet.')}</div>`);
+});
+loaders.team = () => listLoader('team', e => {
+  const p = e.partners || {}, ex = e.expenses || [], list = a => (a || []).map(x => `<span class="pill">${esc(x)}</span>`).join('');
+  mount('team', `<div class="grid"><article class="card"><h2>Team</h2><ul class="items">${(e.staff || []).map(s => `<li><span class="av">${esc((s.name || '?')[0])}</span><div class="grow"><b>${esc(s.name)}</b><div class="dim small">${esc(s.login)}</div></div><span class="tag">${esc(s.role)}</span></li>`).join('') || '<li class="dim">No team yet.</li>'}</ul></article>
+    <article class="card"><h2>Partner split</h2><p class="dim small">Cost shared by</p><div class="pills">${list(p.cost)}</div><p class="dim small" style="margin-top:14px">Profit shared by</p><div class="pills">${list(p.profit)}</div>
+      <p class="small dim" style="margin-top:14px">Edit it in PrintDesk Pro → Colour &amp; invoices.</p></article>
+    <article class="card wide"><h2>Recent expenses</h2><ul class="lines">${ex.map(x => `<li><span>${esc(x.category)}${x.note ? ' · ' + esc(x.note) : ''} <em class="dim small">${esc(when(x.t))}</em></span><b>${inr(x.amount)}</b></li>`).join('') || '<li class="dim">Nothing logged.</li>'}</ul></article></div>`);
+});
+loaders.activity = () => listLoader('activity', e => {
+  const ev = e.events || [];
+  mount('activity', ev.length ? `<ol class="timeline">${ev.map(x => `<li><i></i><div><b>${esc(x.kind)}</b> <span class="dim small">${esc(x.who || '')} · ${esc(when(x.t))}</span><p class="small">${esc(x.text)}</p></div></li>`).join('')}</ol>` : empty('Nothing yet.'));
+});
+
+// the strip on Live: what needs you, in one look, each a link
+async function glance() {
+  const g = $('#glance');
+  if (!me?.owner) { g.innerHTML = ''; return; }
+  let e; try { e = await everything(); } catch { return; }
+  const hot = (e.hackathons || []).filter(h => { const d = daysTo(h.deadline); return d != null && d >= 0 && d <= 7; });
+  const asks = $('#confirms')?.children.length || 0, chase = (e.followups || []).length;
+  const rows = [[asks, 'question' + (asks === 1 ? '' : 's') + ' waiting for your yes/no', '', 'hot'], [chase, 'follow-up' + (chase === 1 ? '' : 's') + ' being chased', '#followups', ''],
+    [hot.length, 'hackathon' + (hot.length === 1 ? '' : 's') + ' closing within a week', '#radar', 'hot'], [(e.leads || []).filter(l => l.status === 'drafted' || l.status === 'found').length, 'leads to look at', '#leads', ''],
+    [(e.queued || []).length, 'on the hackathon watch list', '#radar', '']].filter(r => r[0]);
+  g.innerHTML = rows.map(([n, t, href, cls]) => `<a class="at ${cls}" href="${href || '#live'}"><b>${n}</b><span>${t}</span></a>`).join('') || '<p class="dim">All clear.</p>';
+}
+const _live = loaders.live; loaders.live = async function () { await _live(); glance(); setBadge('live', $('#confirms')?.children.length || 0); };
+setInterval(() => { if (!document.hidden && me?.owner) everything(true).catch(() => {}); }, 60000);
+
+// the switches: light, voice, microphone, volume (they used to hide in Remote)
+function controls(c) {
+  if (!c) return; $('#c-controls').hidden = false;
+  const t = (id, icon, label, on, sub) => `<button type="button" class="q ${on ? 'on' : ''}" data-sw="${id}" aria-pressed="${!!on}" title="${label}: ${sub}">${svg(icon)}<span>${label}</span><i>${sub}</i></button>`;
+  const a = (attr, icon, label) => `<button type="button" class="q" ${attr} title="${label}">${svg(icon)}<span>${label}</span></button>`;
+  $('#controls').innerHTML = [
+    c.has_light ? t('light', 'bulb', 'Light', c.light, c.light == null ? '?' : c.light ? 'on' : 'off') : '',
+    t('voice', 'speaker', 'Voice', !c.voice_muted, c.voice_muted ? 'muted' : 'on'),
+    t('mic', 'mic', 'Listening', !c.mic_muted, c.mic_muted ? 'off' : 'on'),
+    `<span class="q vol" title="Volume"><button type="button" data-vol="quieter" aria-label="Quieter">−</button><span>${c.volume}%</span><button type="button" data-vol="louder" aria-label="Louder">+</button></span>`,
+    c.has_light ? a('data-night="1"', 'moon', 'Night mode') : '', a('data-stop="1"', 'stop', 'Stop talking'),
+  ].join('');
+}
+$('#c-controls').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  let body;
+  if (b.dataset.sw === 'light') body = {action: 'light', what: b.classList.contains('on') ? 'off' : 'on'};
+  else if (b.dataset.sw === 'voice') body = {action: 'self', what: b.classList.contains('on') ? 'mute' : 'unmute'};
+  else if (b.dataset.sw === 'mic') body = {action: 'self', what: b.classList.contains('on') ? 'mic_off' : 'mic_on'};
+  else if (b.dataset.vol) body = {action: 'self', what: b.dataset.vol};
+  else if (b.dataset.night) body = {action: 'light', what: 'night'};
+  else if (b.dataset.stop) body = {action: 'stop'};
+  else return;
+  if (b.dataset.sw) b.classList.toggle('on');  // shows at once; the real state is read back below
+  b.disabled = true;
+  try { toast((await api('/api/web/remote', body, 30000)).say); } catch (x) { toast(x.message); }
+  finally { b.disabled = false; loaders.live(); }
+});
+
+// --- the hologram: the print as a skeleton that fills in with light as each layer prints, turning slowly ---------------
+const holo = {fromTop: false, tilt: 0.44, tiltAt: 0, shape: null, key: '', polled: 0, layer: null, layers: 0, shown: 0, target: 0, busy: false, done: false, paused: false, pct: '', loading: false, last: 0};
+async function holoSync(p) {
+  if (!me?.owner || !p) return;
+  const active = p.printing || p.paused;
+  if (Date.now() - holo.polled < (active ? 3000 : 30000)) return;   // idle: the last finished print stays on show
+  holo.polled = Date.now();
+  let m; try { m = await api('/api/web/admin/printshape'); } catch { return; }
+  if (!m || !m.key) { if (!active) { holo.shape = null; holo.layer = null; } return; }
+  if (m.key !== holo.key && !holo.loading && !m.building) {
+    holo.loading = true;
+    try { const f = await api('/api/web/admin/printshape/full', null, 60000); if (f.shape) { holoLoad(f.shape); holo.key = f.key; } } catch {} finally { holo.loading = false; }
+  }
+  holo.done = m.state === 'done';
+  if (m.tilt != null && Date.now() - holo.tiltAt > 8000) { holo.tilt = m.tilt * Math.PI / 180; const sl = $('#holo-tilt'); if (sl) { sl.value = m.tilt; $('#holo-deg').textContent = Math.round(m.tilt) + '°'; } }
+  if (m.layer != null) { holo.layer = m.layer; holo.layers = m.layers; holo.target = m.state === 'done' ? m.layers : m.layer; }
+}
+function holoLoad(s) {
+  const raw = atob(s.segs), buf = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) buf[i] = raw.charCodeAt(i);
+  const q = new Int16Array(buf.buffer), k = 1 / s.scale, n = q.length / 4, v = new Float32Array(q.length);
+  for (let i = 0; i < q.length; i++) v[i] = q[i] * k;
+  const [x0, x1, y0, y1, , z1] = s.bbox;
+  let at = 0; const rings = s.ring_len.map((len, i) => { const r = {from: at, to: at + len, layer: s.ring_layer[i], z: s.ring_z[i]}; at += len; return r; });
+  holo.shape = {v, rings, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, zc: z1 / 2, ext: Math.max(x1 - x0, y1 - y0, z1), rad: Math.hypot(x1 - x0, y1 - y0) / 2, layers: s.layers, z1};
+  holo.layers = s.layers; holo.shown = Math.min(holo.shown, s.layers);
+}
+function holoFrame(t) {
+  requestAnimationFrame(holoFrame);
+  const cv = $('#holo'); if (!cv || $('#live').hidden || document.hidden || t - holo.last < 33) return;
+  holo.last = t;
+  const css = cv.clientWidth || 240, dpr = Math.min(2, devicePixelRatio || 1);
+  if (cv.width !== css * dpr) { cv.width = css * dpr; cv.height = css * dpr; }
+  const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, css, css);
+  const S = holo.shape; if (!S) return;
+  const th = t / 1000 * 0.2, tilt = holo.tilt, ct = Math.cos(th), st = Math.sin(th), cp = Math.cos(tilt), sp = Math.sin(tilt);
+  holo.shown += (holo.target - holo.shown) * 0.06;   // the model fills in smoothly, not in jumps
+  const cur = holo.shown, v = S.v, k = css * 0.76 / S.ext, X = css / 2, Y = css * 0.48, N = S.rings.length;
+  const P = (x, y, z) => { const a = x - S.cx, b = y - S.cy, h = z - S.zc, xr = a * ct - b * st, yr = a * st + b * ct; return [X + xr * k, Y - (h * cp + yr * sp) * k]; };
+  const trace = (r, dy) => { c.beginPath(); let px = NaN, py = NaN;
+    for (let i = r.from * 4; i < r.to * 4; i += 4) { const [ax, ay] = P(v[i], v[i + 1], r.z), [bx, by] = P(v[i + 2], v[i + 3], r.z);
+      if (ax !== px || ay !== py) c.moveTo(ax, ay + dy); c.lineTo(bx, by + dy); px = bx; py = by; } c.closePath(); };
+  let edge = -1;   // the slab at the front of the fill: where the model is being built right now
+  const stride = Math.max(1, Math.round(N / 80));   // the skeleton: crisp wire rings, not every layer
+  for (let n = 0; n < N; n++) {   // bottom to top: each slab covers the one below, so the filled part reads as a solid body
+    const r = S.rings[n], on = holo.fromTop ? r.layer >= S.layers - cur : r.layer <= cur, f = n / Math.max(1, N - 1);
+    const gap = n ? Math.max(1, (r.z - S.rings[n - 1].z) * cp * k) : 2;
+    if (on) {
+      if (edge < 0 || !holo.fromTop) edge = n;
+      trace(r, gap); c.fillStyle = `rgb(${Math.round(120 + 40 * f)},${Math.round(62 + 26 * f)},12)`; c.fill('evenodd');
+      trace(r, 0); c.fillStyle = `rgb(${Math.round(240 + 15 * f)},${Math.round(150 + 50 * f)},${Math.round(30 + 40 * f)})`; c.fill('evenodd');
+    } else if (n % stride === 0) {   // not built yet: the blue skeleton of the model
+      trace(r, 0); c.strokeStyle = 'rgba(120,200,255,.55)'; c.lineWidth = 1; c.stroke();
+    }
+  }
+  if (edge >= 0 && holo.busy && !holo.done) {   // the layer being printed right now glows white-hot
+    const r = S.rings[edge]; trace(r, 0); c.fillStyle = holo.paused ? 'rgba(255,170,60,.95)' : 'rgba(255,248,215,.95)'; c.fill('evenodd');
+    c.save(); c.globalCompositeOperation = 'lighter'; c.strokeStyle = 'rgba(255,200,90,.6)'; c.lineWidth = 3; c.stroke(); c.restore();
+  }
+}
+requestAnimationFrame(holoFrame);
+
+// the angle slider: drag until it looks right; the cockpit follows (one setting for every screen)
+let tiltT;
+$('#holo-tilt')?.addEventListener('input', e => {
+  const deg = +e.target.value; holo.tilt = deg * Math.PI / 180; holo.tiltAt = Date.now(); $('#holo-deg').textContent = deg + '°';
+  clearTimeout(tiltT); tiltT = setTimeout(() => api('/api/web/admin/holo', {tilt: deg}).catch(() => {}), 300);
+});
+
+// Instagram sign-in from any device: the browser runs on the workstation, this page shows it and sends clicks and typing
+let igT = null, igOn = false;
+async function igCall(body) {
+  try {
+    const r = await api('/api/web/admin/igsignin', body); igOn = !!r.running;
+    $('#ig-shot').hidden = !r.shot; $('#ig-keys').hidden = !igOn;
+    if (r.shot) { $('#ig-shot').src = 'data:image/jpeg;base64,' + r.shot; }
+    $('#ig-state').textContent = igOn ? '· open' : (r.signed_in ? '· signed in' : '');
+    if (!igOn) { clearInterval(igT); igT = null; }
+    return r;
+  } catch (e) { $('#ig-state').textContent = '· ' + (e.message || 'offline'); }
+}
+$('#ig-go')?.addEventListener('click', async () => { await igCall({cmd: 'start'}); clearInterval(igT); igT = setInterval(() => igCall({cmd: 'shot'}), 1500); });
+$('#ig-close')?.addEventListener('click', () => igCall({cmd: 'stop'}));
+$('#ig-shot')?.addEventListener('click', e => {
+  const im = e.target, r = im.getBoundingClientRect();
+  igCall({cmd: 'click', x: Math.round((e.clientX - r.left) * 1280 / r.width), y: Math.round((e.clientY - r.top) * 900 / r.height)});
+});
+$('#ig-type')?.addEventListener('click', () => { const t = $('#ig-text'); if (t.value) { igCall({cmd: 'type', text: t.value}); t.value = ''; } });
+$('#ig-tab')?.addEventListener('click', () => igCall({cmd: 'key', key: 'Tab'}));
+$('#ig-enter')?.addEventListener('click', () => igCall({cmd: 'key', key: 'Enter'}));
+$('#ig-text')?.addEventListener('keydown', e => { if (e.key === 'Enter') $('#ig-type').click(); });
+$('#ig-pw')?.addEventListener('change', e => { $('#ig-text').type = e.target.checked ? 'password' : 'text'; });

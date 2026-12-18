@@ -201,6 +201,64 @@ def approve(ref) -> str:
     return f"Approved for {lead['name']}: {lead['draft']}"
 
 
+def _phone(lead: dict) -> str:
+    """The business's published phone number from its contact line ('' when there is none)."""
+    m = re.search(r"\+?\d[\d ()-]{8,16}\d", lead.get("contact") or "")
+    d = re.sub(r"\D", "", m.group(0)) if m else ""
+    return ("91" + d) if len(d) == 10 else d
+
+
+def send(app, ref, via: str = "") -> str:
+    """Send the approved message to one lead: Instagram from the company account, or WhatsApp to its published number.
+    Only an approved lead goes, one at a time; the daily limit and the 14-day cool-off still apply."""
+    lead = get(ref)
+    if not lead:
+        return "I don't know that lead."
+    if lead["status"] != "approved":
+        return f"{lead['name']} isn't approved yet ({lead['status']}), so nothing was sent."
+    why = can_contact(lead)
+    if why:
+        return f"Not {lead['name']}: {why}."
+    text, handle, phone = lead["draft"], lead["handle"], _phone(lead)
+    via = (via or "").lower() or ("instagram" if handle else "whatsapp")
+    if via == "instagram":
+        if not handle:
+            return f"{lead['name']} has no Instagram handle on file."
+        from batsy.shop import igdm
+
+        ok, note = igdm.send(handle, text)
+    else:
+        if not phone:
+            return f"{lead['name']} has no phone number on file."
+        from batsy.shop import whatsapp
+
+        ok = whatsapp.send_to(app, phone, text)
+        note = f"sent to +{phone} on WhatsApp" if ok else "WhatsApp did not take it"
+    if not ok:
+        _log(lead["id"], "send failed", note)
+        return f"Not sent to {lead['name']}: {note}"
+    setstatus(lead["id"], "sent", f"{via}: {note}")
+    return f"Sent to {lead['name']}: {note}."
+
+
+def heard(app, number: str, text: str) -> str:
+    """A private WhatsApp message from a number we sent a lead's message to: the lead is marked replied and the group is told.
+    Batsy never answers it herself (a person decides what to say to a customer)."""
+    n = re.sub(r"\D", "", number)
+    lead = next((l for l in db.q("SELECT * FROM leads WHERE status IN ('sent','replied')") if n and _phone(l) == n), None)
+    if not lead:
+        return ""
+    if lead["status"] == "sent":
+        setstatus(lead["id"], "replied", text[:300])
+    try:
+        from batsy.shop import whatsapp
+
+        whatsapp.say(app, f"{lead['name']} replied on WhatsApp: \"{text[:400]}\". I haven't answered; tell me what to say.", mention="918122714827")
+    except Exception:
+        log.exception("leads heard")
+    return lead["name"]
+
+
 def due_followups() -> list[dict]:
     _tables()
     return db.q("SELECT * FROM leads WHERE status = 'sent' AND follow_at IS NOT NULL AND follow_at <= ?", (time.time(),))

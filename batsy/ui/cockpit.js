@@ -92,7 +92,7 @@ function drawLeft(d) {
   const lo = (d.filament || {}).loaded ? ((d.filament.spools || []).find(x => x.id === d.filament.loaded.id)) : null;
   const title = (p.job || '').split(' · ')[0].replace(/^\d+\s+/, '');
   $('#left').innerHTML = `<h2>${run ? (p.paused ? 'PAUSED' : 'PRINTING') : warm ? 'WARMING UP' : 'PRINTER'}</h2>
-    <div class="big ${run ? '' : 'nil'}">${run ? pct : '—'}<small>${run ? '%' : ''}</small></div>
+    ${run ? '<div class="holo-slot"></div>' : `<div class="big nil">—</div>`}
     <div class="track ${p.paused ? 'paused' : ''}"><i style="width:${run ? Math.max(pct, 0.5) : 0}%"></i></div>
     <div class="job">${title ? esc(title) : p.connected ? 'Nothing running' : 'Printer not connected'}</div>
     ${sp ? `<div class="for"><b>${esc(sp.customer || '')}</b>${sp.copies > 1 ? `, copy ${sp.copy} of ${sp.copies}` : ''}${due ? ` · <span class="${days <= 2 ? 'hot' : ''}">due ${due.toLocaleDateString([], {day: 'numeric', month: 'short'})}</span>` : ''}</div>` : ''}
@@ -103,6 +103,7 @@ function drawLeft(d) {
     ${row('Bed', `${Math.round(p.bed || 0)}°<u> / ${Math.round(p.bed_target || 0)}°</u> ${sq(sb)}`)}
     ${lo ? row('Spool', `${Math.round(lo.left_g)}<u> g · ${esc(lo.colour)}</u>`) : ''}
     </div>`;
+  placeHolo(run, d.holo);
   const cam = $('#cam'), has = !!p.cam;
   if (has && cam.dataset.u !== p.cam) { cam.dataset.u = p.cam; cam.src = p.cam; }
   $('#camf').classList.toggle('none', !has); $('#camt').textContent = has ? 'LIVE' : 'OFF';
@@ -206,6 +207,7 @@ const handlers = {
   away() { body.classList.remove('on'); },
   night(m) { body.classList.toggle('night', !!m.on); },
   data(m) { render(m); },
+  holo(m) { holoLoad(m.shape, m.key); },
   state(m) {  // the window opening mid-conversation: what was just said
     setState(m.state || 'idle');
     if (m.you && !talk.turns.length) { const t = turn('you'); t.text = m.you; t.live = false; t.open = false; }
@@ -356,3 +358,65 @@ $('#mv-close').addEventListener('click', () => { clearMedia(true); send({event: 
 }
 
 window.batsy = {get viewer() { return getViewer(); }, cmd(m) { try { (handlers[m.cmd] || (() => {}))(m); } catch (e) { console.error('cockpit ' + m.cmd + ': ' + e); } }};
+
+
+// --- the print as a hologram: the model itself fills in, layer by layer, turning slowly ---------------------------------
+const holo = {tilt: undefined, fromTop: false, layers: 0, shape: null, key: '', shown: 0, target: 0, busy: false, paused: false, last: 0, on: false};
+function holoLoad(s, key) {
+  if (!s || !s.segs) return;
+  const raw = atob(s.segs), buf = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) buf[i] = raw.charCodeAt(i);
+  const q = new Int16Array(buf.buffer), k = 1 / s.scale, v = new Float32Array(q.length);
+  for (let i = 0; i < q.length; i++) v[i] = q[i] * k;
+  const [x0, x1, y0, y1, , z1] = s.bbox;
+  let at = 0; const rings = s.ring_len.map((len, i) => { const r = {from: at, to: at + len, layer: s.ring_layer[i], z: s.ring_z[i]}; at += len; return r; });
+  holo.shape = {v, rings, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, zc: z1 / 2, ext: Math.max(x1 - x0, y1 - y0, z1)};
+  holo.key = key; holo.shown = 0;
+}
+const holoBox = $('#holo-box');   // the canvas is kept and moved into each new slot: the column is rebuilt on every update
+function placeHolo(run, h) {
+  const slot = document.querySelector('.holo-slot');
+  holo.on = !!(run && slot && holo.shape);
+  if (slot && holoBox.parentNode !== slot) slot.appendChild(holoBox);
+  holoBox.hidden = !holo.on;
+  if (!holo.on) return;
+  const p = (data && data.printer) || {};
+  holo.busy = !!run; holo.paused = !!p.paused;
+  if (h && h.tilt != null) holo.tilt = h.tilt * Math.PI / 180;   // the angle is set on the web page (Live), one for every screen
+  if (h && h.layer != null) { holo.target = h.layer; holo.layers = h.layers || holo.layers; }
+}
+function holoFrame(t) {
+  requestAnimationFrame(holoFrame);
+  if (!holo.on || !body.classList.contains('on') || t - holo.last < 40) return;
+  holo.last = t;
+  const cv = $('#holo'), css = cv.clientWidth, cssH = cv.clientHeight; if (!css || !cssH) return;
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  if (cv.width !== Math.round(css * dpr) || cv.height !== Math.round(cssH * dpr)) { cv.width = Math.round(css * dpr); cv.height = Math.round(cssH * dpr); }
+  const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, css, cssH);
+  const S = holo.shape; if (!S) return;
+  const th = t / 1000 * 0.2, tilt = holo.tilt ?? 0.44, ct = Math.cos(th), st = Math.sin(th), cp = Math.cos(tilt), sp = Math.sin(tilt);
+  holo.shown += (holo.target - holo.shown) * 0.05;
+  const cur = holo.shown, v = S.v, k = Math.min(css, cssH) * 0.78 / S.ext, X = css / 2, Y = cssH * 0.5, N = S.rings.length;
+  const P = (x, y, z) => { const a = x - S.cx, b = y - S.cy, h = z - S.zc, xr = a * ct - b * st, yr = a * st + b * ct; return [X + xr * k, Y - (h * cp + yr * sp) * k]; };
+  const trace = (r, dy) => { c.beginPath(); let px = NaN, py = NaN;
+    for (let i = r.from * 4; i < r.to * 4; i += 4) { const [ax, ay] = P(v[i], v[i + 1], r.z), [bx, by] = P(v[i + 2], v[i + 3], r.z);
+      if (ax !== px || ay !== py) c.moveTo(ax, ay + dy); c.lineTo(bx, by + dy); px = bx; py = by; } c.closePath(); };
+  let edge = -1;   // the slab at the front of the fill: where the model is being built right now
+  const stride = Math.max(1, Math.round(N / 80));   // the skeleton: crisp wire rings, not every layer
+  for (let n = 0; n < N; n++) {   // bottom to top: each slab covers the one below, so the filled part reads as a solid body
+    const r = S.rings[n], on = holo.fromTop ? r.layer >= holo.layers - cur : r.layer <= cur, f = n / Math.max(1, N - 1);
+    const gap = n ? Math.max(1, (r.z - S.rings[n - 1].z) * cp * k) : 2;
+    if (on) {
+      if (edge < 0 || !holo.fromTop) edge = n;
+      trace(r, gap); c.fillStyle = `rgb(${Math.round(120 + 40 * f)},${Math.round(62 + 26 * f)},12)`; c.fill('evenodd');
+      trace(r, 0); c.fillStyle = `rgb(${Math.round(240 + 15 * f)},${Math.round(150 + 50 * f)},${Math.round(30 + 40 * f)})`; c.fill('evenodd');
+    } else if (n % stride === 0) {   // not built yet: the blue skeleton of the model
+      trace(r, 0); c.strokeStyle = 'rgba(120,200,255,.55)'; c.lineWidth = 1; c.stroke();
+    }
+  }
+  if (edge >= 0 && holo.busy) {   // the layer being printed right now glows white-hot
+    const r = S.rings[edge]; trace(r, 0); c.fillStyle = holo.paused ? 'rgba(255,170,60,.95)' : 'rgba(255,248,215,.95)'; c.fill('evenodd');
+    c.save(); c.globalCompositeOperation = 'lighter'; c.strokeStyle = 'rgba(255,200,90,.6)'; c.lineWidth = 3; c.stroke(); c.restore();
+  }
+}
+requestAnimationFrame(holoFrame);

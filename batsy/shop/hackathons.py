@@ -337,15 +337,95 @@ def _add_by_link(url: str) -> dict | None:
     return db.q("SELECT * FROM hackathons WHERE key = ?", (key,))[0]
 
 
+def refresh(h: dict, say=None) -> dict:
+    """Read a hackathon's OWN page and update what is stored (deadline, prize, name). A watched one is read often: if its deadline or
+    prize moved, `say(text)` is told. Returns the stored row. Never invents: a date the page does not give stays empty."""
+    from batsy import groq, webread
+
+    url = h.get("link") or ""
+    if not url:
+        return h
+    text = ""
+    try:
+        text = _fetch(url, 9000)
+    except Exception:
+        pass
+    if len(text) < 600 or re.search(r"verify you are human|enable javascript|security check", text[:600], re.I):
+        try:
+            text = webread.render(url, wait_ms=5000, scrolls=1, limit=9000) or text
+        except Exception:
+            log.exception("hackathons: render %s", url)
+    if len(text) < 300 or re.search(r"confirm you are human|verify you are human|not a bot", text[:600], re.I):
+        return h  # a bot check or nothing readable: left as it is
+    today = dt.date.today()
+    rel = re.search(r"(?i)\b(?:close|closes|closing|ends?|deadline)\s+(?:in\s+)?(\d{1,3})\s+days?(?:\s+to\s+go|\s+left)?", text)  # "Close 19 days to go" (Kaggle)
+    fallback = (today + dt.timedelta(days=int(rel.group(1)))).isoformat() if rel else ""
+    ask = (f"Today is {today.isoformat()}. From this hackathon / competition page, give ONLY a JSON object "
+           '{"name": "", "deadline": "YYYY-MM-DD or empty", "prize": "", "closed": false}. '
+           "deadline = the last day to submit / register. If the page says '19 days to go' or 'closes in 19 days', count from today. "
+           "If the page gives no deadline, leave it empty: never guess.\n\nPAGE:\n" + text[:7000])
+    try:
+        out, _ = groq.chat([{"role": "user", "content": ask}], max_tokens=200)
+        info = _json_list("[" + (re.search(r"\{.*\}", out or "", re.S) or [""])[0] + "]")[0]
+    except Exception:
+        log.warning("hackathons: the model could not read %s; using the page's own countdown if it has one", url)
+        info = {}
+    new_dl = str(info.get("deadline") or "")[:10] or fallback
+    try:
+        dt.date.fromisoformat(new_dl)
+    except ValueError:
+        new_dl = ""
+    new_prize = str(info.get("prize") or "")[:120]
+    notes = []
+    try:  # a countdown ("19 days to go") rounds: a one-day wobble is not a change
+        if new_dl and h.get("deadline") and abs((dt.date.fromisoformat(new_dl) - dt.date.fromisoformat(h["deadline"][:10])).days) <= 1 and not info.get("deadline"):
+            new_dl = h["deadline"][:10]
+    except ValueError:
+        pass
+    if new_dl and new_dl != (h.get("deadline") or ""):
+        if h.get("deadline"):
+            notes.append(f"deadline now {dmy(new_dl)} (was {dmy(h['deadline'])})")
+        db.run("UPDATE hackathons SET deadline = ? WHERE id = ?", (new_dl, h["id"]))
+    if new_prize and new_prize != (h.get("prize") or ""):
+        if h.get("prize"):
+            notes.append(f"prize now {new_prize} (was {h['prize']})")
+        db.run("UPDATE hackathons SET prize = ? WHERE id = ?", (new_prize, h["id"]))
+    if info.get("closed") is True:
+        notes.append("the page says it is closed")
+    db.run("UPDATE hackathons SET last_seen = ? WHERE id = ?", (time.time(), h["id"]))
+    if notes and say:
+        say(f"Changed on {h['name']}: " + "; ".join(notes) + (f"\n{url}" if url else ""))
+    return db.q("SELECT * FROM hackathons WHERE id = ?", (h["id"],))[0]
+
+
+def watch_refresh(app) -> None:
+    """Every watched hackathon's own page is read again (about every 6 hours), and the group hears of a change."""
+    from batsy.shop import whatsapp
+
+    for h in queued():
+        try:
+            refresh(h, say=lambda t: whatsapp.say(app, t, group=prefs().get("group", "")))
+        except Exception:
+            log.exception("hackathons: watch %s", h.get("name"))
+
+
 def queue(ref: str, on: bool = True) -> str:
     m = re.search(r"https?://\S+", ref or "")
     h = _add_by_link(m.group(0)) if (m and on) else find(ref)
     if not h:
         return "I couldn't tell which one. Say its number from the last list, or its name."
     db.run("UPDATE hackathons SET queued = ? WHERE id = ?", (time.time() if on else None, h["id"]))
+    if on:  # read its own page now: the deadline and prize come from there (never guessed)
+        try:
+            h = refresh(h)
+        except Exception:
+            log.exception("hackathons: first read")
     _note(prefs())
-    return f"{'Watching' if on else 'No longer watching'}: {h['name']}" + (f", deadline {dmy(h['deadline'])}" if h.get("deadline") else "") + \
-        (f"\n{h['link']}" if h.get("link") else "")
+    if not on:
+        return f"No longer watching: {h['name']}"
+    return (f"Watching: {h['name']}" + (f"\nDeadline: {dmy(h['deadline'])}" if h.get("deadline") else "\nDeadline: I couldn't read one from the page yet, I'll try again") +
+            (f"\nPrize: {h['prize']}" if h.get("prize") else "") + (f"\n{h['link']}" if h.get("link") else "") +
+            "\nI read its page every few hours and tell the group here if the deadline or prize changes, and I remind in its last 3 days.")
 
 
 def queued() -> list[dict]:
@@ -478,6 +558,11 @@ def start(app) -> None:
             time.sleep(120)
             try:
                 p, st, lt = prefs(), _state(), time.localtime()
+                if time.time() - st.get("watched", 0) > 6 * 3600:  # the watch list's own pages, about every 6 hours
+                    st["watched"] = time.time()
+                    STATE.write_text(json.dumps(st))
+                    watch_refresh(app)
+                    st = _state()
                 today = time.strftime("%Y-%m-%d", lt)
                 if lt.tm_hour in p["check_hours"] and st.get("checked") != today:
                     st["checked"] = today

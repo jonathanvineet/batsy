@@ -348,8 +348,8 @@ def t_hackathons(app, action: str, key: str = "", value: str = "", **kw):
     return f"Saved: {k} = {v}.", True
 
 
-@tool("erp_leads", "DreamForge's customer leads (businesses and people who could order custom 3D printing) and the messages to them. action list (value = a status such as drafted, approved, sent, replied: empty = the best open ones); stats; find = look for new leads now (a few minutes); add (ref = name, text = why they fit, value = their Instagram handle); draft (ref = the lead, writes a short personal message); approve (ref = the lead: admin only, the message may then be sent); sent (ref: it was sent, a follow-up is set for 3 days); replied / won / lost / skip (ref); stop (ref: they asked not to be contacted, never again); followups = sent ones with no reply yet. Nothing is ever sent without an approve, and cold Instagram DMs to strangers are never sent automatically: an approved message is handed over to be sent by hand, or sent as a reply where the person wrote first.",
-      {"action": _s("list | stats | find | add | draft | approve | sent | replied | won | lost | skip | stop | followups"), "ref": _s("the lead's name or #id"),
+@tool("erp_leads", "DreamForge's customer leads (businesses and people who could order custom 3D printing) and the messages to them. action list (value = a status such as drafted, approved, sent, replied: empty = the best open ones); stats; find = look for new leads now (a few minutes); add (ref = name, text = why they fit, value = their Instagram handle); draft (ref = the lead, writes a short personal message); approve (ref = the lead: admin only, the message may then be sent); sent (ref: it was sent, a follow-up is set for 3 days); replied / won / lost / skip (ref); stop (ref: they asked not to be contacted, never again); followups = sent ones with no reply yet. Nothing is ever sent without an approve. dm (ref = the approved lead, admin only, value = instagram or whatsapp, default Instagram when it has a handle) sends the approved message once: on Instagram from the company account in a browser, or to the business's published phone number on WhatsApp. One lead per call; only when an admin has just asked to send it.",
+      {"action": _s("list | stats | find | add | draft | approve | dm | sent | replied | won | lost | skip | stop | followups"), "ref": _s("the lead's name or #id"),
        "text": _s("why they fit"), "value": _s("a status for list, or the Instagram handle for add")}, ("action",),
       tags=r"lead|customers?|prospect|outreach|dm|instagram|potential", acts=True, needs=r"lead|prospect|outreach|dm\b|potential customer")
 def t_leads(app, action: str, ref: str = "", text: str = "", value: str = "", **kw):
@@ -396,6 +396,10 @@ def t_leads(app, action: str, ref: str = "", text: str = "", value: str = "", **
         erp.need_admin(_actor(app), "approve a message to a customer")
         r = leads.approve(ref)
         return r, r.startswith("Approved")
+    if action == "dm":
+        erp.need_admin(_actor(app), "send a message to a customer")
+        r = leads.send(app, ref, value)
+        return r, r.startswith("Sent")
     if action in ("sent", "replied", "won", "lost", "skip", "stop"):
         return leads.setstatus(ref, action, text), True
     return "I can list, stats, find, add, draft, approve, sent, replied, won, lost, skip, stop or followups.", False

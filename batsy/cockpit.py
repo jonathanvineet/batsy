@@ -193,7 +193,10 @@ class Cockpit:
                 self.app.overlay.hide()
             except Exception:
                 pass
-        self.send("data", **payload(self.app))  # the picture first, then the window: no blank frame
+        self._holo_key = ""
+        data = payload(self.app)
+        self._holo(data)
+        self.send("data", **data)  # the picture first, then the window: no blank frame
         live = dict(getattr(self.app.overlay, "live", {}) or {})
         self.send("state", state=live.get("state", "idle"), you=live.get("you", ""), said=live.get("said", ""))
         self.send("night", on=bool(getattr(self, "night", False)))
@@ -302,6 +305,7 @@ class Cockpit:
             if self.visible:
                 try:
                     data = payload(self.app)
+                    self._holo(data)
                     sig = self._sig(data)
                     if sig != self._last_sig or time.time() - self._last_sent > 12:  # nothing new: the window already shows it
                         self._last_sig, self._last_sent = sig, time.time()
@@ -310,6 +314,21 @@ class Cockpit:
                     log.exception("cockpit data")
 
     _last_sig, _last_sent = "", 0.0
+    _holo_key = ""
+
+    def _holo(self, data: dict) -> None:
+        """The shape of the print (the hologram) goes to the window once per print, not with every update."""
+        h = data.get("holo") or {}
+        if h.get("key") and h["key"] != self._holo_key and not h.get("building"):
+            try:
+                from batsy import printshape
+
+                full = printshape.current(full=True)
+                if full.get("shape"):
+                    self.send("holo", key=full["key"], shape=full["shape"])
+                    self._holo_key = full["key"]
+            except Exception:
+                log.exception("cockpit holo")
 
     @staticmethod
     def _sig(data: dict) -> str:
@@ -401,6 +420,12 @@ def payload(app) -> dict:
         out["private"] = presence.private()
     except Exception:
         pass
+    try:  # the print as a hologram: which layer it is on (the shape itself is sent once per print: Cockpit._holo)
+        from batsy import printshape
+
+        out["holo"] = printshape.current()
+    except Exception as e:
+        log.debug("holo: %s", e)
     try:  # the wall behind the glass: your own pictures (data/wallpapers), turning slowly; the printer's layer and live picture
         from batsy import presence, timelapse, webui
         from batsy.config import DATA_DIR

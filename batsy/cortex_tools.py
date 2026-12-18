@@ -283,6 +283,8 @@ def _model_path(app, name: str) -> Path | None:
     from batsy import focus, slicer
     from batsy.learning import norm
 
+    if name and name.startswith("/") and Path(name).is_file():  # a file path (a piece Batsy just cut)
+        return Path(name)
     if name and not re.fullmatch(r"(?:it|this|that|the (?:file|model|stl|3mf|piece|part)|that file|this file)", name.lower()):
         p = slicer._named_model(norm(name)) or slicer.resolve_model(norm(name))
         if p:
@@ -296,7 +298,7 @@ def _model_path(app, name: str) -> Path | None:
        "size_mm": {"type": "number", "description": "scale so the longest side is this many mm"},
        "copies": {"type": "integer", "description": "how many on one plate"},
        "tweaks": _s("anything else in words: 'lower brim', 'no supports', 'layer height 0.12'")},
-      tags=r"slice|reslice|slicing|resize|scale|shrink|enlarge|brim|support|copies|preset|quality", acts=True, needs=r"slice|slic|resize|scale|shrink|enlarge|print|copies|brim|support|quality|preset|layer|gcode|g-code|reslice")
+      tags=r"slice|reslice|slicing|resize|scale|shrink|enlarge|brim|support|copies|preset|quality", acts=True, needs=r"slice|slic|resize|scale|shrink|enlarge|print|copies|brim|support|quality|preset|layer|gcode|g-code|reslice|\d\s*(?:mm|cm)\b|\b(?:height|tall|taller|bigger|smaller|size|of them|sent (?:a|the|you) file|just sent)\b")
 def t_slice(app, model: str = "", preset: str = "", size_mm: float = 0, copies: int = 1, tweaks: str = ""):
     from batsy import printagent, slicer
 
@@ -348,6 +350,31 @@ def t_slice(app, model: str = "", preset: str = "", size_mm: float = 0, copies: 
     what = ms[0].stem.replace("_", " ")
     return (f"Slicing {what}" + (f" ×{len(ms)}" if len(ms) > 1 else "") + f" with {name}"
             + (f" at {size_mm:g} mm" if size_mm else "") + ". I'll announce it when it's done."), True
+
+
+@tool("cut_model", "Cut a 3D model flat at a height and keep one part, then slice it (the way to reprint only the top of a print that failed or shifted, or to print a tall piece in sections). 'Cut the bottom 20 cm off and keep the top' = remove_mm 200, keep top. 'Keep the bottom 50 mm' = remove_mm 50, keep bottom is NOT it: for keep bottom give mm = the height to keep. The cut face lies flat on the bed. Say how tall the model is when the cut would leave a tiny piece, and what the cut piece is (size, base). Slicing it matches what the printed part used: layer height of the first print (say 'layer height 0.2' in tweaks), supports for overhangs ('supports'), 'light' for less filament. Never starts a print.",
+      {"model": _s("name, or empty for the current one"), "mm": {"type": "number", "description": "the height of the cut, in mm from the bed (keep top: how much to remove from the bottom; keep bottom: how much to keep)"},
+       "keep": _s("top (default) | bottom"), "slice": {"type": "boolean", "description": "slice the cut piece afterwards (default true)"},
+       "preset": _s("preset for the slice, empty = the last one"),
+       "tweaks": _s("'supports', 'light', 'layer height 0.2', 'wider brim' ...")},
+      ("mm",), tags=r"cut|chop|trim|saw|split|section|sections|top part|bottom part|keep the top|keep the bottom|remove the bottom|reprint (?:only )?the top",
+      acts=True, needs=r"cut|chop|trim|split|section|keep the (?:top|bottom)|remove the (?:bottom|top)|reprint")
+def t_cut(app, mm: float = 0, keep: str = "top", model: str = "", slice: bool = True, preset: str = "", tweaks: str = ""):
+    from batsy import slicer
+
+    path = _model_path(app, model)
+    if path is None:
+        return "I don't know which model. Send one, or say its name.", False
+    if not mm:
+        return "Cut at what height? Say how many millimetres (or centimetres) from the bed.", False
+    try:
+        out, said = slicer.cut(path, float(mm), keep)
+    except Exception as e:
+        return f"I couldn't cut it: {e}", False
+    if not slice:
+        return said + f". Saved as {out.name}.", True
+    receipt, ok = t_slice(app, model=str(out), preset=preset, tweaks=tweaks)
+    return said + ". " + receipt, ok
 
 
 @tool("printer", "The 3D printer: status, start the latest slice (asks if the bed is clear), pause, resume, stop, preheat.", {"action": _s("status | start | pause | resume | stop | preheat")}, ("action",),

@@ -157,6 +157,10 @@ def _mem_context(group: str) -> str:
 
 def handle(app, b: dict) -> dict:
     """{from, name, text, quoted?} -> {reply, to}. `reply` empty = say nothing."""
+    if b.get("lead_reply"):   # a private message from someone we wrote to first (a lead): noted, never answered by Batsy
+        from batsy.shop import leads
+
+        return {"reply": "", "lead": leads.heard(app, digits(str(b.get("from", ""))), str(b.get("text", ""))[:1000])}
     sender = digits(str(b.get("from", "")))
     raw_text = str(b.get("text", ""))
     text = _clean(raw_text)[:16000 if "they are talking about, in full" in raw_text else 2000]  # (a document sent along is read whole)
@@ -239,7 +243,7 @@ def handle(app, b: dict) -> dict:
                     "prizes, hardware, blockchain, deadlines are about the hackathon radar: answer from erp_hackathons (action list, "
                     "value = what they asked for; IRL means in person). 'We are doing this hack' with a picture means the hackathon on the picture "
                     "(poster or screenshot): take its name from the picture, never ask 'which one' while a picture came with the message, "
-                    "and queue it on the watch list. A message they replied to is only context: if they NAME a hackathon ('add the stellar hack', "
+                    "and queue it on the watch list. 'track this' / 'track it' / 'watch this' on a hackathon (a link, a card, a message about one) means the WATCH LIST: call erp_hackathons with action queue and value = its link (or name); it reads the hackathon's own page, stores the deadline and prize, re-reads it every few hours and tells the group if they change. NEVER use erp_followup for that and never give it to a person; only 'remind X to do Y' is a follow-up. Say the deadline (DD-MM-YYYY) and prize the tool returned, and that you will tell the group of changes. A message they replied to is only context: if they NAME a hackathon ('add the stellar hack', "
                     "'remove QNX') act on that name, never on the replied-to message's links. If a name is not stored and no link came with it, "
                     "ask for its link. 'get info about this' / 'find out about this' means research the thing they posted just before (it is in the message as 'what they posted just before'): read the link they posted with read_page (Instagram post links work) and use the words they wrote with it (e.g. 'SSN college IRL hack'): dates, place, prize, how to register, link. Never answer such a question by listing the radar. If it is a hackathon worth keeping, offer to queue it. Only say queued/removed when the erp_hackathons tool answered Watching / No longer watching; never claim it before. Keep it short, but ALWAYS put each event's link under it, dates as DD-MM-YYYY. ] ") if finest else ""
             try:
@@ -379,4 +383,21 @@ def say(app, text: str, mention: str = "", group: str = "") -> bool:
         return True
     except Exception as e:
         log.warning("whatsapp say: %s", e)
+        return False
+
+
+def send_to(app, number: str, text: str) -> bool:
+    """One approved message to one phone number (a business's published number), through the same n8n flow. Never raises."""
+    url = notify_url(app)
+    to = digits(number)
+    if not url or not text or not 10 <= len(to) <= 15:
+        return False
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(url, json.dumps({"text": text, "to": to}).encode(), {"Content-Type": "application/json", "X-Batsy-Key": key()})
+        urllib.request.urlopen(req, timeout=15).read()
+        return True
+    except Exception as e:
+        log.warning("whatsapp send_to: %s", e)
         return False
