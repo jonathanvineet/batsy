@@ -405,6 +405,18 @@ def t_leads(app, action: str, ref: str = "", text: str = "", value: str = "", **
     return "I can list, stats, find, add, draft, approve, sent, replied, won, lost, skip, stop or followups.", False
 
 
+@tool("erp_customer_reply", "Reply to a WEBSITE CUSTOMER on WhatsApp, from DreamForge's number: 'tell him it will be ready tomorrow', 'reply to Vineet: ...'. When a customer writes to Batsy privately she only reports it in the company group and never answers; this is how an admin makes her answer. ref = the order code (PD-2612-004) or the customer's name; empty = the customer who wrote last. text = the exact message to send, in the shop's voice (polite, short, no promises the team has not made). When Batsy has just drafted an answer to the customer in this chat and someone says 'send it' / 'yes', send THAT draft with this tool: writing it back into the group does not reach the customer. The team (admin and staff); one customer per call; only when someone on the team just asked to reply.",
+      {"ref": _s("order code or customer name; empty = the last customer who wrote"), "text": _s("the message to send")}, ("text",),
+      tags=r"customer|tell (him|her|them)|reply|answer|say", acts=True, needs=r"\b(tell|say|reply|answer|message|text|inform|let|send|yes|yeah|yep|ok|okay|go ahead|do it|confirm)\b")
+def t_customer_reply(app, text: str, ref: str = "", **kw):
+    from batsy.shop import weborders
+
+    if _actor(app).get("role") not in ("admin", "staff"):
+        raise erp.Denied("Only the team can message a customer.")
+    r = weborders.reply(app, ref, text)
+    return r, r.startswith("Sent")
+
+
 @tool("erp_sendfile", "Send a file into the company group: 'send the slicer presets' (what = presets, or process presets / filament presets), a timelapse ('the Left Horn timelapse', 'the latest timelapse'), or the shop's order files ('the gcode for the Face Shell', 'the stl of the right horn'), or a live camera picture of the print ('the latest image / photo of the print', what = 'photo of the print'; this is a picture, NOT a timelapse video). Only those: never any other file on the machine. The file is posted in the group with the reply; say in one line what is being sent.",
       {"what": _s("what to send: presets | a timelapse by name | a gcode/stl by part name")}, ("what",),
       tags=r"send|share|post|presets?|profiles?|gcode|stl|timelapse|video|file|image|photo|picture|pull up", acts=True, needs=r"send|share|post")

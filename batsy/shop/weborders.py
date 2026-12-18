@@ -282,6 +282,34 @@ def heard(app, number: str, text: str) -> str:
     return w["name"]
 
 
+def reply(app, who: str, text: str) -> str:
+    """An admin's answer to a website customer, sent from DreamForge's number. who = order code or name; '' = whoever wrote last."""
+    _table()
+    text = (text or "").strip()
+    if not text:
+        return "What should I tell them?"
+    w = None
+    who = (who or "").strip()
+    if who:
+        row = db.one("SELECT o.id FROM orders o WHERE upper(o.code) = upper(?)", (who,))
+        if row:
+            w = db.one("SELECT * FROM web_orders WHERE order_id = ? ORDER BY seen DESC LIMIT 1", (row["id"],))
+        if not w:
+            w = db.one("SELECT * FROM web_orders WHERE lower(name) LIKE ? ORDER BY seen DESC LIMIT 1", ("%" + who.lower() + "%",))
+    else:
+        last = db.one("SELECT sid FROM web_messages ORDER BY t DESC LIMIT 1")
+        if last:
+            w = db.one("SELECT * FROM web_orders WHERE sid = ?", (last["sid"],))
+    if not w:
+        return "I don't know which customer that is. Give me the order code or their name."
+    if not w["phone"] or len(w["phone"]) < 11:
+        return f"{w['name'] or 'That customer'} has no complete phone number on the order."
+    if not _send(w["phone"], text):
+        return "I couldn't send it (WhatsApp didn't take it). Nothing went out."
+    db.event(WHO, "web_order", f"Told {w['name'] or w['phone']} on WhatsApp: {text[:300]}", f"order:{w['order_id']}")
+    return f"Sent to {w['name'] or w['phone']} (order #{ref(w['sid'])}): \"{text}\""
+
+
 def start(app) -> None:
     global _app
     _app = app

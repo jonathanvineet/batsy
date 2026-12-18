@@ -4,6 +4,20 @@ A bat in the tray that lets Batsy (on the Fedora laptop) see, hear and act on yo
 the same things as the Mac app ([../mac](../mac/README.md)). There's no pairing: the laptop knows this PC is you from
 its Tailscale login.
 
+## Easiest: the exe (no Python, no PowerShell)
+
+1. Download **Batsy.exe**: on GitHub open **Actions → "Batsy for Windows (exe)"**, the newest green run, **Artifacts →
+   Batsy-windows** (or **Releases** for a tagged version). Unzip it.
+2. Sign in to **Tailscale** on the PC with your own account.
+3. Double-click **Batsy.exe**. The bat appears in the tray (click **^** by the clock if it's hidden) and Settings opens.
+   Press **Test connection**: it should say who you are (friend mode for a friend).
+
+Windows may warn "unknown publisher" the first time: **More info → Run anyway**. To update, download the new exe and
+replace the old one (close Batsy from the tray first). To remove it, quit it from the tray, delete the exe and
+`%APPDATA%\Batsy`.
+
+The steps below (install.ps1) are the same app, run from Python instead.
+
 ## On a friend's PC (friend mode)
 
 A friend can install the same app on their own PC, signed in to **their own** Tailscale account. The laptop's owner
