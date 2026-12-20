@@ -49,7 +49,7 @@ def recent(minutes: int = 25, n: int = 3) -> list[Path]:
     if not DIR.exists():
         return []
     cut = time.time() - minutes * 60
-    return [p for p in sorted(DIR.glob("*"), key=lambda p: p.stat().st_mtime)[-n:] if p.stat().st_mtime >= cut]
+    return [p for p in sorted(DIR.glob("*"), key=lambda p: p.stat().st_mtime)[-n:] if p.stat().st_mtime >= cut and p.suffix != ".webp"]  # (stickers are webp)
 
 
 def ocr(path: Path) -> str:

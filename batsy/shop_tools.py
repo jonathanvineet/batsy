@@ -45,11 +45,14 @@ COMMON = {"action": _s("what to do"), "ref": _s("which order/product/post: a nam
           "when": _s("a time like 'friday 6pm'"), "confirm": {"type": "boolean"}, "extra": _s("JSON of any other fields")}
 
 
-@tool("erp_orders", "DreamForge orders. action: find|create|edit|group|link|status|deliver|cancel|delete|balance|pay|collect|confirm. group = merge several orders into one for one customer (ref = the order codes or names, comma-separated; text = customer name; extra = title; amount = one agreed price for the lot). pay RECORDS a payment received; collect needs a payment provider. Dangerous steps ask for confirm first.",
+@tool("erp_orders", "DreamForge orders. action: find|create|edit|group|link|status|deliver|cancel|delete|balance|pay|collect|confirm_order|send_invoice|confirm. send_invoice = send the customer's invoice PDF to the customer on WhatsApp (sends at once when asked: \"send Megha's invoice\"; never ask for a yes). To CONFIRM AN ORDER IN ONE STEP (quote -> confirmed: queues it, tells the customer, posts the invoice in the group and asks whether to send it to the customer; the answer \"yes\" sends it) use action confirm_order with ref = the order code or customer name and amount = the price if they said one (\"confirm Megha for 100\" = confirm_order, amount 100: it also attaches the model file they sent lately; never do those separately and never ask for a yes on the price). To SET THE PRICE of an order use action edit with amount = the price (it asks for a yes first). 'Confirm Megha for 100rps' = edit (amount 100), then, after the yes, confirm_order. action confirm alone only says yes to a question Batsy just asked ('Needs your OK'); never use it to confirm an order. group = merge several orders into one for one customer (ref = the order codes or names, comma-separated; text = customer name; extra = title; amount = one agreed price for the lot). pay RECORDS a payment received; collect needs a payment provider. Dangerous steps ask for confirm first.",
       COMMON, ("action",), tags=WORDS, acts=True, needs=WORDS)
 def t_orders(app, action: str, ref: str = "", text: str = "", amount: float = 0, when: str = "", confirm: bool = False, extra: str = "", **kw):
-    m = {"find": {}, "create": {"customer": ref, "title": text, "due": when}, "edit": {"notes": text} if text else {},
-         "pay": {"amount": amount}, "status": {"status": text}}.get(action, {})
+    if action in ("confirmorder", "approve", "accept"):
+        action = "confirm_order"
+    m = {"find": {}, "create": {"customer": ref, "title": text, "due": when},
+         "edit": {**({"notes": text} if text else {}), **({"price_override": amount} if amount else {})},
+         "pay": {"amount": amount}, "status": {"status": text}, "confirm_order": {"amount": amount}}.get(action, {})
     if action == "group":
         m = {"refs": [r.strip() for r in ref.split(",") if r.strip()], "customer": text, "title": extra, "price": amount or None}
         return _run(app, "orders", action, {"confirm": confirm}, **m)

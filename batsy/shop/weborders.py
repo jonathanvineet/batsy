@@ -163,6 +163,7 @@ def poll() -> None:
                 since = str(row["created_at"])
         db.set_setting("weborders.since", since)
         _retry_and_watch()
+        _drop_deleted()
 
 
 def remember(row: dict) -> dict:
@@ -218,6 +219,59 @@ def _retry_and_watch() -> None:
             _greet(w, row)
         if row and status in CONFIRMED_ON_BOARD and not w["confirmed_sent"]:
             confirmed(w["order_id"], float(row.get("quoted_price") or 0))
+
+
+_missing: dict[str, int] = {}  # site order id -> polls in a row it wasn't found
+
+
+def _drop_deleted() -> None:
+    """Orders the team deleted in PrintDesk: a website order still only a quote here is cancelled here too (so it leaves
+    the open list). Needs the site to say so twice in a row; anything already confirmed or printing is left alone."""
+    from batsy.shop import sync
+
+    rows = db.q("SELECT w.sid, w.order_id, o.code FROM web_orders w JOIN orders o ON o.id = w.order_id "
+                "WHERE w.closed IS NULL AND o.status = 'quote'")
+    if not rows:
+        return
+    ids = ",".join(r["sid"] for r in rows)
+    got = sync._req("GET", f"orders?id=in.({ids})&select=id")
+    if got is None:
+        return
+    live = {str(r["id"]) for r in got}
+    now = time.time()
+    for r in rows:
+        if r["sid"] in live:
+            _missing.pop(r["sid"], None)
+            continue
+        _missing[r["sid"]] = _missing.get(r["sid"], 0) + 1
+        if _missing[r["sid"]] < 2:
+            continue
+        db.update("orders", r["order_id"], status="cancelled", updated=now)
+        db.run("UPDATE web_orders SET closed = ? WHERE sid = ?", (now, r["sid"]))
+        db.event(WHO, "web_order", f"{r['code']} was deleted in PrintDesk: cancelled here too", f"order:{r['order_id']}")
+        log.info("weborders: %s deleted on the site: cancelled", r["code"])
+
+
+def row_of(oid: int) -> dict | None:
+    _table()
+    return db.one("SELECT * FROM web_orders WHERE order_id = ?", (oid,))
+
+
+def send_invoice(app, oid: int) -> tuple[bool, str]:
+    """The customer's invoice PDF (the newest made for the order, else a new one) to the customer's WhatsApp."""
+    from batsy.shop import customer_invoice, whatsapp
+
+    w = row_of(oid)
+    if not w or len(w.get("phone") or "") < 11:
+        return False, "That order has no complete customer phone number, so I can't send it."
+    code = (db.get("orders", oid) or {}).get("code", "")
+    pdfs = sorted(customer_invoice.OUT.glob(f"INV-{code}-*.pdf"), key=lambda f: f.stat().st_mtime)
+    pdf = pdfs[-1] if pdfs else customer_invoice.build(code)
+    name = _first(w.get("name"))
+    if not whatsapp.send_file_to(app, w["phone"], pdf, f"Hi {name}, here is your DreamForge invoice for order #{ref(w['sid'])}. Thank you!"):
+        return False, "The invoice didn't go out (WhatsApp didn't take it). Nothing was sent."
+    db.event(WHO, "web_order", f"Sent {w.get('name') or w['phone']} their invoice {pdf.stem} on WhatsApp", f"order:{oid}")
+    return True, f"Sent the invoice to {w.get('name') or 'the customer'} on WhatsApp."
 
 
 # --- Batsy -> customer: confirmed ----------------------------------------------------------------------------------

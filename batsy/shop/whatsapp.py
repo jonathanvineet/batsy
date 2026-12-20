@@ -198,7 +198,8 @@ def handle(app, b: dict) -> dict:
     if b.get("seen_only"):
         return {"reply": "", "to": sender}
     pics = []
-    if b.get("image") and person:  # a picture from someone Batsy knows: kept for a few minutes, the question often follows it
+    if b.get("image") and person and "webp" not in str(b.get("image_type", "")) and not b.get("file"):  # (a sticker is not a picture to read: it made "megha order file" about a crying emoji)
+        # a picture from someone Batsy knows: kept for a few minutes, the question often follows it
         try:
             import base64
 
@@ -255,8 +256,11 @@ def handle(app, b: dict) -> dict:
 
                 got = [f.name for f in colorjob.recent(30)]
                 if got:
-                    hint += (f"[Model files the team sent in the last 30 minutes, already saved: {'; '.join(got)}. Use erp_color to view them, slice "
-                             "them for the company's colour printer (Bambu P1S) and quote: never say how many files there are unless the tool says. ] ")
+                    paths = "; ".join(str(f) for f in colorjob.recent(30))
+                    hint += (f"[Model files the team sent in the last 30 minutes, already saved: {'; '.join(got)}. To put a file on an ORDER (\"attach it to Megha's order\", "
+                             "\"megha order file\", \"confirm the order\" when the order has no model yet) call erp_quote with action model, ref = the order code or customer, "
+                             f"text = the file's full path (one of: {paths}); it is sliced in the background and that never has to be waited for: if they said confirm (or \"megha order\" about an order that is only waiting for its file), call erp_orders confirm_order right after, in the same turn, and never say you will confirm later. For colour (several filaments) "
+                             "files for the Bambu P1S use erp_color to view, slice and quote. Never say how many files there are unless the tool says. ] ")
             except Exception:
                 pass
             hint += _mem_context("finest" if finest else "company")
@@ -333,6 +337,8 @@ def _turn(app, person: dict, text: str, quoted: str, owner: str, pics: list | No
                 name, args = c["function"]["name"], c["function"].get("arguments") or {}
                 receipt, ok = T.run(app, name, args) if name in names else (f"{person['name']} can't use {name}.", False)
                 log.info("whatsapp %s: %s %s -> %s %s", person["name"], name, str(args)[:80], ok, receipt[:80])
+                if receipt.startswith("Needs your OK:") or "Say yes to send it." in receipt:  # the question goes out as the tool wrote it, never through the model (a weak/limited one answered "yes")
+                    return receipt
                 msgs.append({"role": "tool", "tool_name": name, "content": receipt[:900]})
         return "I got tangled up on that one. Say it again a bit more simply?"
     finally:
@@ -387,6 +393,26 @@ def say(app, text: str, mention: str = "", group: str = "") -> bool:
         return True
     except Exception as e:
         log.warning("whatsapp say: %s", e)
+        return False
+
+
+def send_file_to(app, number: str, path, caption: str = "") -> bool:
+    """One file (an invoice PDF) to one phone number, through the same n8n flow. Never raises."""
+    import base64
+    import urllib.request
+    from pathlib import Path
+
+    url, to, f = notify_url(app), digits(number), Path(path)
+    if not url or not 10 <= len(to) <= 15 or not f.is_file() or f.stat().st_size > 15 * 1024 * 1024:
+        return False
+    mime = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg"}.get(f.suffix.lower(), "application/octet-stream")
+    try:
+        body = {"to": to, "text": caption or f.name, "file": {"name": f.name, "mime": mime, "data": base64.b64encode(f.read_bytes()).decode()}}
+        req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json", "X-Batsy-Key": key()})
+        urllib.request.urlopen(req, timeout=60).read()
+        return True
+    except Exception as e:
+        log.warning("whatsapp send_file_to: %s", e)
         return False
 
 

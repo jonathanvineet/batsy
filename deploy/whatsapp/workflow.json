@@ -129,7 +129,7 @@
         260
       ],
       "parameters": {
-        "jsCode": "// Batsy posting on her own (a print finished, a new order): POST /webhook/batsy-says {text}, header X-Batsy-Key.\nconst i = $input.first().json;\nconst key = (i.headers || {})['x-batsy-key'];\nif (!key || key !== $env.BATSY_KEY) return [];\nconst text = String((i.body || {}).text || '').slice(0, 3000);\nif (!text || !$env.WA_GROUP_ID) return [];\nconst FINEST = '120363415997588959@g.us';   // World\\u2019s Finest: the hackathon digest\nconst chat = String((i.body || {}).group || '') === 'finest' ? FINEST : $env.WA_GROUP_ID;\nconst to = String((i.body || {}).to || '').replace(/\\D/g, '');   // one phone number (an approved message to a lead): digits only, 10-15 of them\nif ((i.body || {}).to && (to.length < 10 || to.length > 15)) return [];\nconst out = { session: $env.WAHA_SESSION || 'default', chatId: to ? `${to}@c.us` : chat, text };\nconst who = String((i.body || {}).mention || '').replace(/\\D/g, '');   // an @tag of one person (a follow-up)\nif (who && !to) { out.text = `@${who} ${text}`; out.mentions = [`${who}@c.us`]; }\nreturn [{ json: out }];"
+        "jsCode": "// Batsy posting on her own (a print finished, a new order): POST /webhook/batsy-says {text}, header X-Batsy-Key.\nconst i = $input.first().json;\nconst key = (i.headers || {})['x-batsy-key'];\nif (!key || key !== $env.BATSY_KEY) return [];\nconst text = String((i.body || {}).text || '').slice(0, 3000);\nif (!text || !$env.WA_GROUP_ID) return [];\nconst FINEST = '120363415997588959@g.us';   // World\\u2019s Finest: the hackathon digest\nconst chat = String((i.body || {}).group || '') === 'finest' ? FINEST : $env.WA_GROUP_ID;\nconst to = String((i.body || {}).to || '').replace(/\\D/g, '');   // one phone number (an approved message to a lead): digits only, 10-15 of them\nif ((i.body || {}).to && (to.length < 10 || to.length > 15)) return [];\nconst out = { session: $env.WAHA_SESSION || 'default', chatId: to ? `${to}@c.us` : chat, text };\nconst fl = (i.body || {}).file;   // a file (an invoice PDF) for one phone number: the text is its caption\nif (fl && to && fl.data) { delete out.text; out.caption = text; out.file = { mimetype: fl.mime, filename: fl.name, data: fl.data }; }\nconst who = String((i.body || {}).mention || '').replace(/\\D/g, '');   // an @tag of one person (a follow-up)\nif (who && !to) { out.text = `@${who} ${text}`; out.mentions = [`${who}@c.us`]; }\nreturn [{ json: out }];"
       }
     },
     {
@@ -143,7 +143,7 @@
       ],
       "parameters": {
         "method": "POST",
-        "url": "={{ $env.WAHA_URL }}/api/sendText",
+        "url": "={{ $env.WAHA_URL }}/api/{{ $json.file ? 'sendFile' : 'sendText' }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [

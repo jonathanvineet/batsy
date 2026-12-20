@@ -96,5 +96,12 @@
   "why": "tool slice_model failed: Not done: nothing he said asks for slice model. Don't guess what he wants: answe",
   "when": "2026-12-18 21:43",
   "expect": {}
+ },
+ {
+  "id": "auto-1797784757",
+  "say": "Turn on face direction.",
+  "why": "tool command failed: No command matched 'turn on face direction'.",
+  "when": "2026-12-20 22:09",
+  "expect": {}
  }
 ]

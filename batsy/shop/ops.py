@@ -5,12 +5,15 @@ voice tools and the web (/api/shop/erp) both use, so roles, confirmations, audit
 Groups: orders, quote, production, reports, admin. (cms, social and supply have their own modules.)
 """
 import json
+import logging
 import math
 import time
 from pathlib import Path
 
 from batsy.shop import costing, db, erp, jobs, quote, reports, sync
 from batsy.shop.erp import Denied, receipt
+
+log = logging.getLogger("batsy.ops")
 
 LOCAL_STATUS = ("quote", "confirmed", "printing", "ready", "delivered", "cancelled")
 NEXT = {"quote": ("confirmed",), "confirmed": ("printing", "ready"), "printing": ("ready", "confirmed"),
@@ -124,9 +127,69 @@ def orders_status(app, actor, ref: str = "", status: str = "", **_):
         return receipt("failed", "Printing is set by the print itself: start the job instead.", issues=["batsy_owns_this"])
     if status == "confirmed":
         r = jobs.confirm(o["id"], actor["name"])
-        return receipt("completed", f"{o['code']} confirmed; {len(r.get('jobs', []))} jobs queued.", record=_brief(db.get("orders", o["id"])))
+        return receipt("completed", f"{o['code']} confirmed; {len(r.get('jobs', []))} jobs queued." + _invoice_offer(o, actor),
+                       record=_brief(db.get("orders", o["id"])))
     jobs.edit_order(o["id"], actor["name"], status=status)
     return receipt("completed", f"{o['code']} is now {status}.", record=_brief(db.get("orders", o["id"])))
+
+
+def _invoice_offer(o: dict, actor: dict) -> str:
+    """A website order was just confirmed (the customer already has the confirmed message): its invoice goes in the chat now,
+    and goes to the customer only after the team says yes."""
+    try:
+        from batsy import shop_tools
+        from batsy.shop import customer_invoice, sendfile, weborders
+
+        w = weborders.row_of(o["id"])
+        if not w or len(w.get("phone") or "") < 11:
+            return ""
+        pdf = customer_invoice.build(o["code"])
+        if shop_tools.acting.files is not None:
+            shop_tools.acting.files.append(sendfile.payload({"name": pdf.name, "mime": "application/pdf", "data": pdf.read_bytes()}))
+        tok = erp.ask("send_invoice", {"order": o["id"]}, actor, f"Send the invoice of {o['code']} to the customer?")["confirm_token"]
+        PENDING[actor["name"]] = ("orders", "send_invoice", {"ref": o["code"]}, tok)
+        first = (w.get("name") or "the customer").split()[0]
+        return f" The invoice is attached above. Send it to {first} on WhatsApp? Say yes to send it."
+    except Exception:
+        log.exception("ops: invoice offer for %s", o.get("code"))
+        return ""
+
+
+def orders_send_invoice(app, actor, ref: str = "", confirm_token: str = "", **_):
+    """The customer's invoice PDF to the customer on WhatsApp: sent when asked for; confirming an order offers it with a yes."""
+    o, bad = erp.pick(ref)
+    if bad:
+        return bad
+    if confirm_token:  # (the yes after an order was confirmed); asked for outright ("send Megha's invoice"), it just goes
+        c = erp.confirmed("send_invoice", {"order": o["id"]}, actor, f"Send the invoice of {o['code']} to the customer?", confirm_token)
+        if c:
+            return c
+    from batsy.shop import weborders
+
+    ok, what = weborders.send_invoice(app, o["id"])
+    return receipt("completed" if ok else "failed", what)
+
+
+def orders_confirm_order(app, actor, ref: str = "", amount: float = 0, **_):
+    """One step for "confirm Megha for 100": the price (if one was said), the model file sent lately (if the order has none),
+    the confirmation, the customer's confirmed message, and the invoice in the chat with one yes left for the customer."""
+    o, bad = erp.pick(ref)
+    if bad:
+        return bad
+    if amount:
+        if actor["role"] != "admin":
+            raise Denied("Only the admin can change prices or discounts.")
+        jobs.edit_order(o["id"], actor["name"], price_override=float(amount))
+    if not db.q("SELECT id FROM parts WHERE order_id = ?", (o["id"],)):
+        from batsy import colorjob
+
+        files = colorjob.recent(30)
+        if files:
+            quote.add_part(o["id"], files[-1].name, src=files[-1], qty=1)  # the newest file the team sent
+    r = orders_status(app, actor, ref=o["code"], status="confirmed")
+    if r["state"] == "completed" and amount:
+        r["say"] = f"Price set to ₹{float(amount):g}. " + r["say"]
+    return r
 
 
 def orders_deliver(app, actor, ref: str = "", **_):
@@ -283,8 +346,9 @@ def quote_model(app, actor, ref: str = "", path: str = "", qty: int = 1, options
     except ValueError as e:
         return receipt("failed", str(e), issues=["bad_file"])
     erp.remember("order", o["id"])
-    return receipt("queued", f"{part['name']} attached to {o['code']}; measuring now and slicing in the background.",
-                   record={"part": part["id"], "order": o["id"]}, issues=["slicing in progress: ask for status"])
+    return receipt("queued", f"{part['name']} attached to {o['code']}. Slicing carries on in the background and does NOT hold anything up: "
+                   "the order can be confirmed right now (erp_orders confirm_order), and if they asked to confirm, do it in this same turn.",
+                   record={"part": part["id"], "order": o["id"]})
 
 
 def quote_options(app, actor, part: int = 0, qty: int | None = None, **opts):
@@ -597,7 +661,7 @@ def admin_reconcile(app, actor, **_):
 GROUPS = {
     "orders": {"find": orders_find, "create": orders_create, "edit": orders_edit, "group": orders_group, "link": orders_link, "status": orders_status,
                "deliver": orders_deliver, "cancel": orders_cancel, "delete": orders_delete, "balance": orders_balance,
-               "pay": orders_pay, "collect": orders_collect},
+               "pay": orders_pay, "collect": orders_collect, "send_invoice": orders_send_invoice, "confirm_order": orders_confirm_order},
     "quote": {"manual": quote_manual, "model": quote_model, "options": quote_options, "status": quote_status,
               "reprice": quote_reprice, "quick": quote_quick, "split": quote_split},
     "production": {"status": prod_status, "move": prod_move, "batch": prod_batch, "start": prod_start, "control": prod_control,
