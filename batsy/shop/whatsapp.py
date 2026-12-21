@@ -263,6 +263,17 @@ def handle(app, b: dict) -> dict:
                              "files for the Bambu P1S use erp_color to view, slice and quote. Never say how many files there are unless the tool says. ] ")
             except Exception:
                 pass
+            qfile = str(b.get("quoted_file") or "").strip()
+            if qfile:   # they replied to a file: that exact file is what "this"/"that's X's file"/"X order" is about
+                try:
+                    from batsy import colorjob
+
+                    hit = [f for f in colorjob.recent(24 * 60) if f.name.lower() == qfile.lower()]
+                    if hit:
+                        hint += (f"[They replied to the file {qfile} (saved at {hit[0]}). It is the model for the ORDER they name (\"that's Henrita's file\", \"henrita order\"): "
+                                 f"call erp_quote with action model, ref = that order's code or customer, text = {hit[0]} first, then answer. Never attach any other file. ] ")
+                except Exception:
+                    pass
             hint += _mem_context("finest" if finest else "company")
             shop_tools.acting.group = "finest" if finest else ""
             reply = _turn(app, person, hint + text, quoted, owner, pics)
@@ -403,11 +414,11 @@ def send_file_to(app, number: str, path, caption: str = "") -> bool:
     from pathlib import Path
 
     url, to, f = notify_url(app), digits(number), Path(path)
-    if not url or not 10 <= len(to) <= 15 or not f.is_file() or f.stat().st_size > 15 * 1024 * 1024:
+    if not url or (number and not 10 <= len(to) <= 15) or not f.is_file() or f.stat().st_size > 15 * 1024 * 1024:   # no number = the company group
         return False
     mime = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg"}.get(f.suffix.lower(), "application/octet-stream")
     try:
-        body = {"to": to, "text": caption or f.name, "file": {"name": f.name, "mime": mime, "data": base64.b64encode(f.read_bytes()).decode()}}
+        body = {**({"to": to} if to else {}), "text": caption or f.name, "file": {"name": f.name, "mime": mime, "data": base64.b64encode(f.read_bytes()).decode()}}
         req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json", "X-Batsy-Key": key()})
         urllib.request.urlopen(req, timeout=60).read()
         return True

@@ -103,5 +103,68 @@
   "why": "tool command failed: No command matched 'turn on face direction'.",
   "when": "2026-12-20 22:09",
   "expect": {}
+ },
+ {
+  "id": "auto-1797795032",
+  "say": "slice meghas order with .08 layer height",
+  "why": "tool slice_model failed: I have no model file called 'Megha's order'. If that's a customer's order, its m",
+  "when": "2026-12-21 01:00",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797867124",
+  "say": "Slice Hedrita's sprint.",
+  "why": "tool slice_model failed: I have no model file called 'Hedrita's sprint'. If that's a customer's order, it",
+  "when": "2026-12-21 21:02",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797867370",
+  "say": "Slides in ratehouse order.",
+  "why": "tool slice_model failed: Not done: nothing he said asks for slice model. Don't guess what he wants: answe",
+  "when": "2026-12-21 21:06",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797867711",
+  "say": "Pop and Henrita order.",
+  "why": "tool slice_model failed: Not done: nothing he said asks for slice model. Don't guess what he wants: answe",
+  "when": "2026-12-21 21:11",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797868870",
+  "say": "Open Batman for GoFundMe.",
+  "why": "tool command failed: No command matched 'open the Batman GoFundMe page in the browser'.",
+  "when": "2026-12-21 21:31",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797868939",
+  "say": "Court Henrita for Raal three hundred.",
+  "why": "tool company_quote failed: Not done: nothing he said asks for company quote. Don't guess what he wants: ans",
+  "when": "2026-12-21 21:32",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797868950",
+  "say": "Court Henrita for three hundred.",
+  "why": "tool company_quote failed: Not done: nothing he said asks for company quote. Don't guess what he wants: ans",
+  "when": "2026-12-21 21:32",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797868968",
+  "say": "Yes, and uh this sent uh the invoice in Arduino.",
+  "why": "tool company_quote failed: Not done: nothing he said asks for company quote. Don't guess what he wants: ans",
+  "when": "2026-12-21 21:32",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797869351",
+  "say": "Sen Henrita is an invoice in the group.",
+  "why": "tool erp_sendfile failed: Not done: nothing he said asks for erp sendfile. Don't guess what he wants: answ",
+  "when": "2026-12-21 21:39",
+  "expect": {}
  }
 ]

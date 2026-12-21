@@ -88,6 +88,28 @@ def pick(what: str) -> dict | str:
         return got or "I don't have any presets saved."
     if re.search(r"image|photo|picture|pic\b|snap|how('?s| is) (it|the print)|look(ing)? like|live|camera|cam\b", w) and not re.search(r"time ?lapse|film|video", w):
         return _photo()
+    if "invoice" in w:   # an order's invoice PDF: by its code or the customer's name; else the newest one
+        from batsy.config import DATA_DIR
+
+        pdfs = sorted((DATA_DIR / "shop" / "files" / "invoices").glob("INV-*.pdf"), key=lambda f: f.stat().st_mtime, reverse=True)
+        words = [x for x in re.findall(r"[a-z0-9-]{3,}", w.replace("'s", "")) if x not in {"the", "send", "invoice", "group", "for", "order", "in", "to"}]
+        hit = [f for f in pdfs if any(x.upper() in f.name for x in words if x.startswith("pd-"))]
+        if not hit and words:
+            try:
+                from batsy.shop import jobs
+
+                for o in jobs.orders("quote,confirmed,printing,ready,delivered", 300):
+                    who = ((o.get("customer") or {}).get("name") or "").lower()
+                    if set(words) & set(re.findall(r"[a-z0-9]{3,}", who)):
+                        hit = [f for f in pdfs if f.name.startswith(f"INV-{o['code']}-")]
+                        break
+            except Exception:
+                pass
+        path = (hit or pdfs or [None])[0]
+        if path is None:
+            return "There's no invoice made yet."
+        size = path.stat().st_size
+        return {"name": path.name, "data": path.read_bytes(), "mime": "application/pdf", "about": f"{path.name} ({size // 1024} KB)"}
     if re.search(r"time ?lapse|film|video", w):
         films = sorted(FILMS.glob("*.mp4"), key=lambda f: f.stat().st_mtime, reverse=True)
         words = [x for x in re.findall(r"[a-z0-9]+", w) if x not in {"the", "send", "timelapse", "time", "lapse", "film", "video",

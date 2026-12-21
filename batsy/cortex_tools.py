@@ -217,11 +217,22 @@ def t_paid(app, who: str, amount: float = 0):
 
 
 @tool("company_quote", "Set the price (₹) of an order.", {"order": _s("the order's name"), "price": {"type": "number"}},
-      ("order", "price"), tags=r"quote|price|charge|cost|rupees|₹", acts=True, needs=r"quote|price|charge|cost|rupees|₹|\\brs\\b|sell")
+      ("order", "price"), tags=r"quote|price|charge|cost|rupees|₹", acts=True, needs=r"quote|court|price|charge|cost|rupees|₹|\\brs\\b|sell|set |hundred|thousand")
 def t_quote(app, order: str, price: float):
     from batsy.learning import norm
     from batsy.shop import voice
 
+    try:   # a customer's open order by name or code ("Henrita", "PD-2612-008"): its price is set directly (voice is the owner)
+        from batsy.shop import jobs
+
+        words = {w for w in re.findall(r"[a-z0-9-]{3,}", (order or "").lower().replace("'s", "")) if w not in {"order", "the", "for"}}
+        for o in sorted(jobs.orders("quote,confirmed,printing,ready", 300), key=lambda o: o.get("updated") or 0, reverse=True):
+            who = ((o.get("customer") or {}).get("name") or "").lower()
+            if words and (o.get("code", "").lower() in words or words & set(re.findall(r"[a-z0-9]{3,}", who))):
+                jobs.edit_order(o["id"], "Jonathan", price_override=float(price))
+                return f"Quoted {o['code']} at ₹{int(price)}.", True
+    except Exception:
+        log.exception("cortex: quote order by name")
     said = voice.set_price(app, norm(f"quote {order} at {int(price)} rupees"))
     return (said or f"I couldn't find an order called {order}."), bool(said and said.startswith("Quoted"))
 
@@ -279,6 +290,25 @@ def t_calls(app):
 
 
 # --- 3D printing --------------------------------------------------------------------------------------------------------
+def _order_model(name: str) -> Path | None:
+    """The model file of the open order a customer name, order code or title word points to; None when no order fits."""
+    try:
+        from batsy.shop import db, jobs
+
+        words = {w for w in re.findall(r"[a-z0-9-]{3,}", name.lower().replace("'s", "")) if w not in {"order", "orders", "the", "for", "with", "slice", "file", "model"}}
+        if not words:
+            return None
+        for o in sorted(jobs.orders("quote,confirmed,printing,ready", 300), key=lambda o: o.get("updated") or 0, reverse=True):
+            who = ((o.get("customer") or {}).get("name") or "").lower()
+            if o.get("code", "").lower() in words or words & set(re.findall(r"[a-z0-9]{3,}", who)):
+                for part in db.q("SELECT file FROM parts WHERE order_id = ? ORDER BY id", (o["id"],)):
+                    if part.get("file") and Path(part["file"]).is_file():
+                        return Path(part["file"])
+    except Exception:
+        log.exception("cortex: order model")
+    return None
+
+
 def _model_path(app, name: str) -> Path | None:
     from batsy import focus, slicer
     from batsy.learning import norm
@@ -286,6 +316,9 @@ def _model_path(app, name: str) -> Path | None:
     if name and name.startswith("/") and Path(name).is_file():  # a file path (a piece Batsy just cut)
         return Path(name)
     if name and not re.fullmatch(r"(?:it|this|that|the (?:file|model|stl|3mf|piece|part)|that file|this file)", name.lower()):
+        mine = _order_model(name)  # "Megha's order": the model on that customer's order
+        if mine:
+            return mine
         p = slicer._named_model(norm(name)) or slicer.resolve_model(norm(name))
         if p:
             return Path(p)
@@ -293,18 +326,24 @@ def _model_path(app, name: str) -> Path | None:
     return Path(got[1]["path"]) if got and got[1].get("path") else None
 
 
-@tool("slice_model", "Slice a 3D model to G-code. Defaults: the model being talked about, the last preset, as-sent position. Handles 3MF. Runs in the background and announces when done.",
-      {"model": _s("name, or empty for the current one"), "preset": _s("fast, nicee (default) or fineeee (highest quality)"),
+@tool("slice_model", "Slice a 3D model to G-code. Defaults: the model being talked about, the last preset, as-sent position. Handles 3MF. Runs in the background and announces when done. A customer's ORDER counts as a model: for 'slice Megha's order' or 'slice PD-2612-007' call this at once with model = 'Megha' or the order code (it finds the order's file); never ask which file for an order, and never ask when the model was named.",
+      {"model": _s("a file name, a customer's name or order code (the order's model file is used), or empty for the current one"), "preset": _s("fast, nicee (default) or fineeee (highest quality)"),
        "size_mm": {"type": "number", "description": "scale so the longest side is this many mm"},
        "copies": {"type": "integer", "description": "how many on one plate"},
        "tweaks": _s("anything else in words: 'lower brim', 'no supports', 'layer height 0.12'")},
-      tags=r"slice|reslice|slicing|resize|scale|shrink|enlarge|brim|support|copies|preset|quality", acts=True, needs=r"slice|slic|resize|scale|shrink|enlarge|print|copies|brim|support|quality|preset|layer|gcode|g-code|reslice|\d\s*(?:mm|cm)\b|\b(?:height|tall|taller|bigger|smaller|size|of them|sent (?:a|the|you) file|just sent)\b")
+      tags=r"slice|reslice|slicing|resize|scale|shrink|enlarge|brim|support|copies|preset|quality", acts=True, needs=r"slice|slic|slides?\b|\border\b|resize|scale|shrink|enlarge|print|copies|brim|support|quality|preset|layer|gcode|g-code|reslice|\d\s*(?:mm|cm)\b|\b(?:height|tall|taller|bigger|smaller|size|of them|sent (?:a|the|you) file|just sent)\b")
 def t_slice(app, model: str = "", preset: str = "", size_mm: float = 0, copies: int = 1, tweaks: str = ""):
     from batsy import printagent, slicer
 
     path = _model_path(app, model)
     if path is None:
         return "I don't know which model. Send one, or say its name.", False
+    named = set(re.findall(r"[a-z0-9]{4,}", (model or "").lower())) - {"this", "that", "current", "last", "latest", "model", "file", "print",
+                                                                      "slice", "again", "same", "just", "sent", "the"}
+    if named and path != _order_model(model) and not any(w in re.sub(r"[^a-z0-9]", "", path.stem.lower()) for w in named):
+        # a name that matches no file ('megha') used to fall back to the last model (it sliced the Hulk): say so instead
+        return (f"I have no model file called '{model}'. If that's a customer's order, its model is sliced when the order is confirmed; "
+                f"otherwise say the file's name, or send the file."), False
     if getattr(app, "_slicing", False) or slicer._busy.locked():
         return "I'm already slicing one; give me a minute.", False
     last = printagent.recall() or {}

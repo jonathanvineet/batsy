@@ -166,8 +166,23 @@ def _tick(app) -> None:
             brain()
 
 
+def _moot(f: dict) -> bool:
+    """A follow-up about an order's file or confirmation is dropped once that order is no longer a quote (it was confirmed, or is
+    printing, delivered or cancelled): nobody should be chased, or phoned, for something already done."""
+    m = re.search(r"\bPD-\d{4}-\d{3}\b", f["what"] or "", re.I)
+    if not m:
+        return False
+    o = db.one("SELECT status FROM orders WHERE upper(code) = ?", (m.group(0).upper(),))
+    return bool(o) and o["status"] != "quote"
+
+
 def _tick_inner(app, now: float) -> None:
     for f in open_items():
+        if _moot(f):
+            db.run("UPDATE wa_follow SET state = 'done' WHERE id = ?", (f["id"],))
+            log.info("follow-up: dropped, its order has moved on: %s", f["what"])
+            brain()
+            continue
         if f["state"] == "waiting" and now >= f["due"]:
             text = f"Update on: {f['what']}. Reply here when you can."
             if whatsapp.say(app, text, mention=f["phone"], group=f.get("grp") or ""):

@@ -441,6 +441,30 @@ def watch(app) -> None:
     threading.Thread(target=loop, daemon=True, name="shop-watch").start()
 
 
+def _finish_part(part: dict, gcode_name: str) -> None:
+    """A part still "slicing" whose print has started from the app: its slice is that G-code (real grams and hours), so the order,
+    the board and the site show real figures and 'sliced', not a quote that never finishes."""
+    try:
+        if part.get("status") == "sliced" and part.get("slice"):
+            return
+        from batsy.config import DATA_DIR
+        from batsy.shop import ops
+
+        base = Path(gcode_name).name
+        hit = next(iter(sorted((DATA_DIR / "shop" / "files").rglob(base), key=lambda f: f.stat().st_mtime, reverse=True)), None) \
+            or next(iter(sorted((DATA_DIR / "prints").glob(base), key=lambda f: f.stat().st_mtime, reverse=True)), None)
+        got = ops._gcode_figures(str(hit)) if hit else None
+        if not got:
+            return
+        g, h = got
+        key = quote.slice_key(part)
+        res = {"gcode": str(hit), "time": f"{int(h)}h {int(h * 60 % 60)}m", "grams_plate": round(g, 2), "hours_plate": round(h, 3),
+               "grams_each": round(g, 2), "hours_each": round(h, 3), "per_plate": 1, "key": key, "how": "sliced", "t": time.time()}
+        db.update("parts", part["id"], slice=res, slice_key=key, status="sliced", error=None, updated=time.time())
+    except Exception:
+        log.exception("jobs: finishing the part from its print")
+
+
 def adopt(who: str = "Batsy") -> dict | None:
     """A print started from the app or by voice (not from the queue) that matches a part of an open order: that
     order is confirmed, its parts queued, and this print becomes the running job of that part."""
@@ -458,9 +482,10 @@ def adopt(who: str = "Batsy") -> dict | None:
             continue
         if part["ostatus"] == "quote":
             confirm(part["order_id"], who)
-        j = db.one("SELECT * FROM jobs WHERE part_id = ? AND status IN ('waiting', 'ready') ORDER BY id LIMIT 1", (part["id"],))
+        j = db.one("SELECT * FROM jobs WHERE part_id = ? AND status IN ('waiting', 'ready', 'slicing') ORDER BY id LIMIT 1", (part["id"],))
         if not j:
             continue
+        _finish_part(part, st["gcode"])   # sliced from the app, outside the order: the part still gets this slice's real figures
         if have:  # the print was already recorded as a loose run: it becomes this job's
             rid = have["id"]
             db.update("runs", rid, job_id=j["id"], order_id=j["order_id"], plate_copies=j["per_plate"] or 1)

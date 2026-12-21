@@ -7,6 +7,7 @@ Groups: orders, quote, production, reports, admin. (cms, social and supply have 
 import json
 import logging
 import math
+import re
 import time
 from pathlib import Path
 
@@ -190,6 +191,70 @@ def orders_confirm_order(app, actor, ref: str = "", amount: float = 0, **_):
     if r["state"] == "completed" and amount:
         r["say"] = f"Price set to ₹{float(amount):g}. " + r["say"]
     return r
+
+
+def _gcode_figures(path: str) -> tuple[float, float] | None:
+    """(grams, hours) as the slicer wrote them at the end of a G-code file."""
+    try:
+        f = Path(path)
+        with open(f, "rb") as fh:
+            fh.seek(max(0, f.stat().st_size - 60000))
+            tail = fh.read().decode("utf-8", "ignore")
+        head = f.read_bytes()[:60000].decode("utf-8", "ignore")
+        txt = head + tail
+        g = re.search(r"total filament weight \[g\] *: *([\d.]+)", txt) or re.search(r"filament used \[g\] *= *([\d.]+)", txt)
+        t = re.search(r"estimated printing time \(normal mode\) *= *(?:(\d+)d )?(?:(\d+)h )?(?:(\d+)m )?(?:(\d+)s)?", txt)
+        if not (g and t):
+            return None
+        d, h, m, sec = (int(x or 0) for x in t.groups())
+        return float(g.group(1)), d * 24 + h + m / 60 + sec / 3600
+    except OSError:
+        return None
+
+
+def orders_profit(app, actor, ref: str = "", **_):
+    """What an order cost to make (the site's price list: filament, machine, power, upkeep), what it was sold for, the profit and
+    the split (cost between DreamForge and Eucreate3D, profit in four). Figures from the real slices of its jobs. Admin only."""
+    erp.need_admin(actor, "see profit")
+    o, bad = erp.pick(ref)
+    if bad:
+        return bad
+    from batsy.shop import partners
+
+    calc, lost = [], []
+    for j in db.q("SELECT j.*, p.name AS pname, p.qty AS pqty FROM jobs j JOIN parts p ON p.id = j.part_id WHERE j.order_id = ? "
+                  "AND j.status != 'cancelled' AND NOT EXISTS (SELECT 1 FROM jobs j2 WHERE j2.part_id = j.part_id AND j2.id > j.id) ORDER BY j.id", (o["id"],)):
+        fig = _gcode_figures(j["gcode"]) if j.get("gcode") else None
+        if not fig:
+            lost.append(j["pname"])
+            continue
+        calc.append({"name": j["pname"], "grams": round(fig[0] / max(1, j.get("per_plate") or 1), 2), "hours": round(fig[1] / max(1, j.get("per_plate") or 1), 3)})
+    if not calc:
+        return receipt("failed", f"{o['code']} has no sliced files to work the cost out from yet.")
+    qty = max(1, max((p.get("qty") or 1) for p in db.q("SELECT qty FROM parts WHERE order_id = ?", (o["id"],))))
+    r = costing.rates()
+    gram_rate, hour_rate = float(r["formula_per_gram"]), float(r["formula_per_hour"])  # Jonathan's own formula (27 Nov): grams x 1.5 + hours x 2
+    grams = sum(c["grams"] for c in calc) * qty
+    hours = sum(c["hours"] for c in calc) * qty
+    cost = grams * gram_rate + hours * hour_rate
+    lost_cost = sum(float(x["loss"] or 0) for x in db.q("SELECT loss FROM runs WHERE order_id = ? AND outcome IN ('failed','cancelled')", (o["id"],)))
+    cost += lost_cost
+    m = [None, hours]
+    full = jobs.order(o["id"]) or {}
+    price = float(full.get("price_override") or full.get("charge") or full.get("price") or 0)
+    profit = price - cost
+    with_eu = o.get("kind") == "outsourced" or "eucreate" in (o.get("notes") or "").lower()  # Eucreate3D shares only the jobs printed with them
+    sp = partners.get(with_eu)
+    cs, ps = list(sp["cost"]), list(sp["profit"])
+    say = (f"{o['code']}: sold for ₹{price:g}, costs ₹{cost:,.0f} to make by your formula (₹{gram_rate:g}/g + ₹{hour_rate:g}/h: {grams:.1f} g, {hours:.1f} h"
+           + (f", plus ₹{lost_cost:,.0f} lost on a stopped print" if lost_cost else "") + "). "
+           f"Profit ₹{profit:,.0f}" + (f" ({profit / price * 100:.0f}%)" if price else "") + ". "
+           + (f"Making cost split {len(cs)} ways: ₹{cost / len(cs):,.2f} each ({', '.join(cs)}). " if len(cs) > 1 else f"The making cost, ₹{cost:,.2f}, is {cs[0]}'s own (printed in-house). ")
+           + 
+           f"Profit split {len(ps)} ways: ₹{profit / len(ps):,.2f} each ({', '.join(ps)}).")
+    if lost:
+        say += f" Left out (not sliced yet): {', '.join(lost)}."
+    return receipt("completed", say, record={"price": price, "cost": round(cost, 2), "profit": round(profit, 2)})
 
 
 def orders_deliver(app, actor, ref: str = "", **_):
@@ -661,7 +726,7 @@ def admin_reconcile(app, actor, **_):
 GROUPS = {
     "orders": {"find": orders_find, "create": orders_create, "edit": orders_edit, "group": orders_group, "link": orders_link, "status": orders_status,
                "deliver": orders_deliver, "cancel": orders_cancel, "delete": orders_delete, "balance": orders_balance,
-               "pay": orders_pay, "collect": orders_collect, "send_invoice": orders_send_invoice, "confirm_order": orders_confirm_order},
+               "pay": orders_pay, "collect": orders_collect, "send_invoice": orders_send_invoice, "confirm_order": orders_confirm_order, "profit": orders_profit},
     "quote": {"manual": quote_manual, "model": quote_model, "options": quote_options, "status": quote_status,
               "reprice": quote_reprice, "quick": quote_quick, "split": quote_split},
     "production": {"status": prod_status, "move": prod_move, "batch": prod_batch, "start": prod_start, "control": prod_control,

@@ -208,7 +208,7 @@ loaders.printer = async () => {
   const cur = await api('/api/slice').catch(() => null);
   if (cur && cur.t !== sliceT) {
     sliceT = cur.t;
-    $('#cur-info').innerHTML = cur.title ? `<div class="title">${esc(cur.title)}</div><div class="dim">${esc(cur.time || '')}${cur.grams ? ' · ' + Math.round(cur.grams) + ' g' : ''}${cur.metres ? ' · ' + cur.metres + ' m' : ''}</div>` : 'Nothing sliced yet.';
+    $('#cur-info').innerHTML = cur.title ? `<div class="title">${esc(cur.title)}</div><div class="dim">${esc(cur.time || '')}${cur.grams ? ' · ' + Math.round(cur.grams) + ' g' : ''}${cur.metres ? ' · ' + cur.metres + ' m' : ''}</div>${cur.price ? `<div class="title">₹${cur.price.price}</div><div class="dim small">${esc(cur.price.formula)} · cost ₹${Math.round(cur.price.cost)} · profit ₹${Math.round(cur.price.profit)}</div>` : ''}` : 'Nothing sliced yet.';
     img('/api/slice/preview', $('#cur-img'));
     if (!$('#viewer').hidden) $('#viewer').src = '/app/slice.html?t=' + cur.t;
   }

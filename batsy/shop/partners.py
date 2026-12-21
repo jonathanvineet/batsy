@@ -11,12 +11,16 @@ FILE = DATA_DIR / "shop" / "partners.json"
 DEFAULT = {"cost": ["DreamForge", "Eucreate3D"], "profit": ["Jonathan", "Rehaan", "Karan", "Eucreate3D"]}
 
 
-def get() -> dict:
+def get(with_partner: bool = True) -> dict:
+    """The shares. with_partner False = a job DreamForge printed itself: Eucreate3D is only part of jobs printed with them."""
     try:
         d = json.loads(FILE.read_text())
-        return {"cost": list(d.get("cost") or DEFAULT["cost"]), "profit": list(d.get("profit") or DEFAULT["profit"])}
+        out = {"cost": list(d.get("cost") or DEFAULT["cost"]), "profit": list(d.get("profit") or DEFAULT["profit"])}
     except (OSError, ValueError):
-        return {k: list(v) for k, v in DEFAULT.items()}
+        out = {k: list(v) for k, v in DEFAULT.items()}
+    if not with_partner:
+        out = {k: [x for x in v if x.lower() != "eucreate3d"] or (["DreamForge"] if k == "cost" else ["Jonathan"]) for k, v in out.items()}
+    return out
 
 
 def save(cost: list, profit: list) -> dict:

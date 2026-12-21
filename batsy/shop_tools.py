@@ -8,7 +8,7 @@ import threading
 from batsy.cortex_tools import _s, tool
 from batsy.shop import erp, ops
 
-WORDS = (r"order|orders|quote|quotes|slice|reslice|print|printing|queue|printer|job|deliver|paid|payment|owe|owed|invoice|customer|"
+WORDS = (r"order|orders|envoys?|quote|quotes|slice|reslice|print|printing|queue|printer|job|deliver|paid|payment|owe|owed|invoice|customer|"
          r"profit|revenue|dashboard|supply|shortage|supplier|purchase|material|spool|website|product|listing|instagram|reel|"
          r"post|caption|hashtag|calendar|story|carousel|confirm|approve|reprint|filament|stl|expense|rates?|erp|dreamforge|printdesk")
 
@@ -45,7 +45,7 @@ COMMON = {"action": _s("what to do"), "ref": _s("which order/product/post: a nam
           "when": _s("a time like 'friday 6pm'"), "confirm": {"type": "boolean"}, "extra": _s("JSON of any other fields")}
 
 
-@tool("erp_orders", "DreamForge orders. action: find|create|edit|group|link|status|deliver|cancel|delete|balance|pay|collect|confirm_order|send_invoice|confirm. send_invoice = send the customer's invoice PDF to the customer on WhatsApp (sends at once when asked: \"send Megha's invoice\"; never ask for a yes). To CONFIRM AN ORDER IN ONE STEP (quote -> confirmed: queues it, tells the customer, posts the invoice in the group and asks whether to send it to the customer; the answer \"yes\" sends it) use action confirm_order with ref = the order code or customer name and amount = the price if they said one (\"confirm Megha for 100\" = confirm_order, amount 100: it also attaches the model file they sent lately; never do those separately and never ask for a yes on the price). To SET THE PRICE of an order use action edit with amount = the price (it asks for a yes first). 'Confirm Megha for 100rps' = edit (amount 100), then, after the yes, confirm_order. action confirm alone only says yes to a question Batsy just asked ('Needs your OK'); never use it to confirm an order. group = merge several orders into one for one customer (ref = the order codes or names, comma-separated; text = customer name; extra = title; amount = one agreed price for the lot). pay RECORDS a payment received; collect needs a payment provider. Dangerous steps ask for confirm first.",
+@tool("erp_orders", "DreamForge orders. action: find|create|edit|group|link|status|deliver|cancel|delete|balance|pay|collect|confirm_order|send_invoice|profit|confirm. profit = what an order cost to make, the profit and the split (admin only; ref = order code or customer name; use it for 'what's the profit on Megha's order' or 'cost and profit'). send_invoice = send the customer's invoice PDF to the customer on WhatsApp (sends at once when asked: \"send Megha's invoice\"; never ask for a yes). To CONFIRM AN ORDER IN ONE STEP (quote -> confirmed: queues it, tells the customer, posts the invoice in the group and asks whether to send it to the customer; the answer \"yes\" sends it) use action confirm_order with ref = the order code or customer name and amount = the price if they said one (\"confirm Megha for 100\" = confirm_order, amount 100: it also attaches the model file they sent lately; never do those separately and never ask for a yes on the price). To SET THE PRICE of an order use action edit with amount = the price (it asks for a yes first). 'Confirm Megha for 100rps' = edit (amount 100), then, after the yes, confirm_order. action confirm alone only says yes to a question Batsy just asked ('Needs your OK'); never use it to confirm an order. group = merge several orders into one for one customer (ref = the order codes or names, comma-separated; text = customer name; extra = title; amount = one agreed price for the lot). pay RECORDS a payment received; collect needs a payment provider. Dangerous steps ask for confirm first.",
       COMMON, ("action",), tags=WORDS, acts=True, needs=WORDS)
 def t_orders(app, action: str, ref: str = "", text: str = "", amount: float = 0, when: str = "", confirm: bool = False, extra: str = "", **kw):
     if action in ("confirmorder", "approve", "accept"):
@@ -420,17 +420,27 @@ def t_customer_reply(app, text: str, ref: str = "", **kw):
     return r, r.startswith("Sent")
 
 
-@tool("erp_sendfile", "Send a file into the company group: 'send the slicer presets' (what = presets, or process presets / filament presets), a timelapse ('the Left Horn timelapse', 'the latest timelapse'), or the shop's order files ('the gcode for the Face Shell', 'the stl of the right horn'), or a live camera picture of the print ('the latest image / photo of the print', what = 'photo of the print'; this is a picture, NOT a timelapse video). Only those: never any other file on the machine. The file is posted in the group with the reply; say in one line what is being sent.",
-      {"what": _s("what to send: presets | a timelapse by name | a gcode/stl by part name")}, ("what",),
-      tags=r"send|share|post|presets?|profiles?|gcode|stl|timelapse|video|file|image|photo|picture|pull up", acts=True, needs=r"send|share|post")
+@tool("erp_sendfile", "Send a file into the company group: an order's invoice PDF ('send Henrita's invoice in the group': what = invoice Henrita), 'send the slicer presets' (what = presets, or process presets / filament presets), a timelapse ('the Left Horn timelapse', 'the latest timelapse'), or the shop's order files ('the gcode for the Face Shell', 'the stl of the right horn'), or a live camera picture of the print ('the latest image / photo of the print', what = 'photo of the print'; this is a picture, NOT a timelapse video). Only those: never any other file on the machine. The file is posted in the group with the reply; say in one line what is being sent.",
+      {"what": _s("what to send: presets | a timelapse by name | a gcode/stl by part name | invoice <customer or order code>")}, ("what",),
+      tags=r"send|share|post|presets?|profiles?|gcode|stl|timelapse|video|file|image|photo|picture|pull up", acts=True, needs=r"send|sen\b|share|post|invoice|in the (?:group|room)")
 def t_sendfile(app, what: str, **kw):
     from batsy.shop import sendfile
 
     got = sendfile.pick(what)
     if isinstance(got, str):
         return got, False
-    if acting.files is None:
-        return "I can only post files from the group chat.", False
+    if acting.files is None:   # by voice or in the app: posted into the group straight away
+        from pathlib import Path
+
+        from batsy.config import DATA_DIR
+        from batsy.shop import whatsapp
+
+        out = DATA_DIR / "outbox"
+        out.mkdir(exist_ok=True)
+        f = out / got["name"]
+        f.write_bytes(got["data"])
+        ok = whatsapp.send_file_to(app, "", f, caption=got["name"])
+        return (f"Posted {got['about']} in the group.", True) if ok else ("I couldn't post it in the group right now.", False)
     acting.files.append(sendfile.payload(got))
     return f"Posting {got['about']} in the group.", True
 

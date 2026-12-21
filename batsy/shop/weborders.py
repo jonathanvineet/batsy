@@ -164,6 +164,11 @@ def poll() -> None:
         db.set_setting("weborders.since", since)
         _retry_and_watch()
         _drop_deleted()
+        fetch_models()
+        try:
+            _enquiries()
+        except Exception:
+            log.exception("weborders: enquiries")
 
 
 def remember(row: dict) -> dict:
@@ -181,10 +186,116 @@ def remember(row: dict) -> dict:
         url = link_for(sid)
         db.event(WHO, "web_order", f"{row.get('customer_name') or 'A customer'} ordered on the website: {o['code']}"
                  + (f" ({url})" if url else ""), f"order:{o['id']}")
+        _announce(row, o["code"])
         w = db.one("SELECT * FROM web_orders WHERE sid = ?", (sid,))
     if not w["received_sent"] and not w["closed"]:
         _greet(w, row)
     return db.one("SELECT * FROM web_orders WHERE sid = ?", (sid,))
+
+
+def _announce(row: dict, code: str = "") -> None:
+    """A new website order (or enquiry) is reported in the DreamForge group. Never raises."""
+    try:
+        from batsy.shop import whatsapp
+
+        enq = str(row.get("order_mode") or "").lower() == "enquiry"
+        items = [i for i in str(row.get("item_description") or "").split("\n") if i.strip()]
+        shown = "; ".join(i.strip()[:90] for i in items[:3]) + (f" (+{len(items) - 3} more)" if len(items) > 3 else "")
+        price = float(row.get("quoted_price") or 0)
+        ph = phone(row.get("customer_phone") or "")
+        bits = [f"New website {'enquiry' if enq else 'order'}" + (f" {code}" if code else "") + f" (#{ref(str(row['id']))})",
+                f"from {row.get('customer_name') or 'a customer'}" + (f", +{ph}" if ph else ", no phone number given"),
+                shown or "no items listed"]
+        if price > 0 and not enq:
+            bits.append(f"estimate ₹{price:,.0f}")
+        whatsapp.say(_app, ". ".join(bits) + ".")
+    except Exception:
+        log.exception("weborders: announce")
+
+
+def _enquiries() -> None:
+    """Website enquiries (no order yet) are reported in the group too; the customer is not messaged by Batsy."""
+    from batsy.shop import sync
+
+    since = db.setting("weborders.since_enq")
+    if not since:
+        db.set_setting("weborders.since_enq", datetime.now(timezone.utc).isoformat())
+        return
+    rows = sync._req("GET", "orders?order_mode=eq.enquiry&created_at=gt." + urllib.parse.quote(since)
+                     + "&select=*&order=created_at.asc&limit=50") or []
+    for row in rows:
+        _announce(row)
+        if row.get("created_at") and str(row["created_at"]) > since:
+            since = str(row["created_at"])
+    if rows:
+        db.set_setting("weborders.since_enq", since)
+
+
+BUCKET = "website-order-models"   # the site's private bucket: <order id>/<file>.stl, what the customer uploaded with the order
+
+
+def _storage(path: str, body: dict | None = None, raw: bool = False):
+    """Supabase Storage with the service credentials Batsy already holds (never shown)."""
+    import json
+    import urllib.request
+
+    from batsy.shop import sync
+
+    c = sync.creds()
+    if not c:
+        raise RuntimeError("no Supabase credentials")
+    req = urllib.request.Request(c["url"].rstrip("/") + path, json.dumps(body).encode() if body is not None else None,
+                                 {"apikey": c["key"], "Authorization": "Bearer " + c["key"], "Content-Type": "application/json"})
+    data = urllib.request.urlopen(req, timeout=120).read()
+    return data if raw else json.loads(data)
+
+
+def fetch_models() -> None:
+    """Files customers uploaded with a website order are downloaded into Batsy's shop files and attached to the order as
+    parts, so they are measured and sliced in the background: ready to slice. Each file once. Never raises."""
+    from batsy.shop import quote
+
+    try:
+        db.run("CREATE TABLE IF NOT EXISTS web_files (sid TEXT, name TEXT, got REAL, PRIMARY KEY (sid, name))")
+        rows = db.q("SELECT w.sid, w.order_id, o.code, o.status FROM web_orders w JOIN orders o ON o.id = w.order_id "
+                    "WHERE w.closed IS NULL AND o.status NOT IN ('delivered', 'cancelled') AND w.seen > ?", (time.time() - 7 * 86400,))
+        for r in rows:
+            try:
+                listing = _storage(f"/storage/v1/object/list/{BUCKET}", {"limit": 100, "prefix": r["sid"]})
+            except Exception:
+                return   # no storage access right now: next minute
+            names = [o["name"] for o in listing if o.get("name") and "." in o["name"] and not o["name"].startswith(".")]
+            have = {x["name"] for x in db.q("SELECT name FROM web_files WHERE sid = ?", (r["sid"],))}
+            fresh = [n for n in names if n not in have]
+            got = []
+            for n in fresh:
+                try:
+                    data = _storage(f"/storage/v1/object/authenticated/{BUCKET}/{urllib.parse.quote(r['sid'])}/{urllib.parse.quote(n)}", raw=True)
+                    if len(data) > 200 * 1024 * 1024:
+                        raise ValueError("file too big")
+                    from batsy.shop import jobs  # noqa: F401  (the order exists)
+                    from batsy.config import DATA_DIR
+
+                    d = DATA_DIR / "shop" / "files" / "website" / r["code"]
+                    d.mkdir(parents=True, exist_ok=True)
+                    safe = re.sub(r"[^\w .()+-]", "_", n)[:120] or "model.stl"
+                    src = d / safe
+                    src.write_bytes(data)
+                    if src.suffix.lower() in (".stl", ".3mf", ".obj", ".step", ".stp"):
+                        quote.add_part(r["order_id"], safe, src=src, qty=1)
+                        got.append(safe)
+                    # anything else (a reference photo) is only kept beside the models, never retried
+                    db.run("INSERT OR IGNORE INTO web_files (sid, name, got) VALUES (?, ?, ?)", (r["sid"], n, time.time()))
+                except Exception:
+                    log.exception("weborders: model %s of %s", n, r["code"])
+            if got:
+                db.event(WHO, "web_order", f"{r['code']}: downloaded the customer's model file(s) {', '.join(got)}: measuring and slicing", f"order:{r['order_id']}")
+                from batsy.shop import whatsapp
+
+                whatsapp.say(_app, f"{r['code']}: the customer's model file{'s' if len(got) > 1 else ''} ({', '.join(got)[:200]}) "
+                                   f"downloaded and attached to the order. Slicing now, so it is ready to print.")
+    except Exception:
+        log.exception("weborders: fetch_models")
 
 
 def _greet(w: dict, row: dict) -> bool:

@@ -118,6 +118,37 @@ def think(app, text: str, source: str = "voice", abort=None, status=None) -> dic
     except Exception:
         log.exception("cortex context")
         return None
+    m_ord = re.match(r"(?i)\s*(?:please\s+)?slice\s+(?:in\s+|the\s+)?([\w .'-]{2,40}?)(?:'s)?\s+order\W*$", text or "")
+    if m_ord:   # "slice Henrita's order": the order's own model, no guessing and no asking which file (the AI kept asking)
+        try:
+            from batsy import cortex_tools
+
+            mp = cortex_tools._order_model(m_ord.group(1))
+            if mp:   # the order's file goes on the slice card, where each model's position (how it lies) is picked
+                from batsy import plate
+
+                plate.arrived(app, [mp])
+                receipt, ok = (f"{mp.stem.replace('_', ' ')} is on the slice card now: pick how it should sit there, then slice it.", True)
+                log.info("cortex: order file %s put on the slice card", mp.name)
+                return {"text": _speakable(receipt), "tools": ["plate.arrived -> ok"], "spoke": False}
+        except Exception:
+            log.exception("cortex: slice order shortcut")
+    m_inv = re.match(r"(?i)\W*(?:please\s+)?send\s+(?:the\s+)?([\w .'-]{2,30}?)(?:'s)?\s+(?:(?:in|en|re)?vo\w*|bill)\s+to\s+(?:the\s+)?(?:customer|([\w .'-]{2,30}))\W*$", text or "")
+    if m_inv:   # "send Henrita's invoice to Henrita" (the microphone hears "invoice" as "revoice", "envoys"): the order's invoice to its customer
+        try:
+            from batsy.shop import jobs
+
+            words = {w for w in re.findall(r"[a-z0-9-]{3,}", (m_inv.group(1) + " " + (m_inv.group(2) or "")).lower().replace("'s", "")) if w not in {"the", "order", "for"}}
+            for o in sorted(jobs.orders("quote,confirmed,printing,ready,delivered", 300), key=lambda o: o.get("updated") or 0, reverse=True):
+                who = ((o.get("customer") or {}).get("name") or "").lower()
+                if words and (o.get("code", "").lower() in words or words & set(re.findall(r"[a-z0-9]{3,}", who))):
+                    from batsy import shop_tools
+
+                    receipt, ok = shop_tools._run(app, "orders", "send_invoice", {"ref": o["code"], "confirm": False, "extra": ""})
+                    log.info("cortex: invoice shortcut %s -> %s", o["code"], str(receipt)[:100])
+                    return {"text": _speakable(str(receipt)), "tools": [f"erp_orders send_invoice -> {'ok' if ok else 'FAILED'}: {str(receipt)[:60]}"], "spoke": False}
+        except Exception:
+            log.exception("cortex: invoice shortcut")
     tools = T.select(text)
     msgs = [{"role": "system", "content": SYSTEM.format(names=names, **info)}, *persona.history(),
             {"role": "user", "content": f"{ctx}\n\n" + (f"{past}\n\n" if past else "") + f"{info['user']}: {text}"

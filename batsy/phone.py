@@ -856,7 +856,25 @@ class Hub:
         if not r:
             return None
         return {"title": r["title"], "t": int(r["t"]), "gcode": r["gcode"], "paths": r["paths"] or "",
-                "preview": r["preview"] or "", "time": r["time"], "grams": r["grams"], "metres": r["metres"]}
+                "preview": r["preview"] or "", "time": r["time"], "grams": r["grams"], "metres": r["metres"],
+                "price": self.slice_price(r["grams"], r["time"])}
+
+    @staticmethod
+    def slice_price(grams, time_text) -> dict | None:
+        """The price of one print by Jonathan's own formula (grams x rate + hours x rate, + profit %), from the slice's figures."""
+        try:
+            from batsy.shop import costing
+
+            m = re.findall(r"(\d+(?:\.\d+)?)\s*([dhms])", str(time_text or ""))
+            sec = sum(float(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u] for n, u in m)
+            g = float(grams or 0)
+            if not g and not sec:
+                return None
+            r = {**costing.rates(), "fixed_prices": {}}
+            q = costing.formula_price([{"name": "", "grams": g, "hours": sec / 3600, "qty": 1}], 0, r)
+            return {"price": q["price"], "cost": q["manufacturing"], "profit": q["profit"], "formula": q["formula"]}
+        except Exception:
+            return None
 
     def slices(self, n: int = 8) -> list[dict]:
         """The recently sliced, newest first: the "Recently sliced" card."""

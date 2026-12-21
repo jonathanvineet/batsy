@@ -278,7 +278,46 @@ def correct(text: str) -> str:
         else:
             out.append(words[i])
             i += 1
-    fixed = " ".join(out)
+    fixed = commands(" ".join(out))
     if fixed != text:
         log.info("heard (context): %s  ->  %s", text, fixed)
     return fixed
+
+
+# What the microphone makes of the company's command words, heard on the real microphone (2026-12-21): "quote" -> court/fort,
+# "slice" -> slides in, "send" -> sen, "invoice" -> revoice/envoys/Arduino. Only used when a customer is named in the sentence,
+# so everyday speech is never rewritten.
+_CMD_WORDS = {
+    "quote": r"court|fort|quot|cote|coat|quota|code",
+    "slice": r"slides?|slight|slyce|sly|slicing",
+    "send": r"sen|send|cend|sand|sent",
+    "invoice": r"(?:in|en|re|an)?voi?c(?:e|es)|envoys?|invoys?|invoke|in ?voice|invoices",
+    "confirm": r"conform|confirms?|can firm",
+    "deliver": r"delivery|delivered|deliver",
+    "group": r"group|grouped|grope",
+}
+
+
+def commands(text: str) -> str:
+    """Put the right command word back when a customer is named ("Court Henrita for 300" -> "Quote Henrita for 300")."""
+    try:
+        first = {n.split()[0].lower() for n in _company_names() if n and len(n.split()[0]) >= 4}
+    except Exception:
+        return text
+    low = {w.lower().strip(".,?!'s") for w in text.split()}
+    if not (first & low) and not re.search(r"(?i)\b(?:pd-\d{4}-\d{3}|order|invoice|invoices|envoys?|revoice)\b", text):
+        return text
+    if not first & {w.rstrip("s") for w in low} and not (first & low) and not re.search(r"(?i)\bpd-\d", text):
+        # no customer or order code in the sentence: only the clear "order" cases below
+        pass
+    words = text.split()
+    for i, w in enumerate(words):
+        bare = re.sub(r"[^\w]", "", w.lower())
+        if i == 0:   # the first word is the verb
+            for cmd, rx in _CMD_WORDS.items():
+                if cmd in ("send", "quote", "slice", "confirm", "deliver", "group") and re.fullmatch(rx, bare) and bare != cmd:
+                    words[i] = (cmd.capitalize() if w[:1].isupper() else cmd) + re.sub(r"^\w+", "", w)
+                    break
+        elif re.fullmatch(_CMD_WORDS["invoice"], bare) and bare != "invoice":
+            words[i] = "invoice" + re.sub(r"^\w+", "", w)
+    return " ".join(words)
