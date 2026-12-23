@@ -12,6 +12,7 @@ FILE = DIR / "settings.json"
 # (id, what it does, default keys). Keys are written the `keyboard` package's way: "ctrl+alt+space", "f9".
 SHORTCUTS = [
     ("bar", "Ask Batsy (the command bar)", "ctrl+alt+space"),
+    ("space", "Batsy Space", "ctrl+alt+b"),
     ("screen", "Ask about my screen", "ctrl+alt+s"),
     ("window", "Ask about this window", "ctrl+alt+w"),
     ("area", "Ask about an area", "ctrl+alt+a"),
@@ -37,6 +38,7 @@ DEFAULTS = {
     "speech_rate": 1,                      # -10 (slow) … 10 (fast)
     "hud_place": "top",                    # top | topRight | bottom | bottomRight
     "hud_seconds": 30,                     # the longest an answer stays up
+    "space_corner": True,                  # resting the mouse in the top-right corner opens Batsy Space
     "smart_clipboard": True,               # copy an error: Batsy offers to explain it
     "start_at_login": True,
     "excluded": ["1password.exe", "keepass.exe", "keepassxc.exe", "bitwarden.exe", "lastpass.exe", "dashlane.exe",

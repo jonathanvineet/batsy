@@ -53,6 +53,7 @@ If you want a single `Batsy.exe` that doesn't need Python, run `build.ps1` after
 | Do | Default keys | What happens |
 |---|---|---|
 | Talk | hold **Right Ctrl**, talk, let go | the PC's mic is used, and the answer shows on a card at the top of the screen |
+| Batsy Space | mouse into the **top-right corner**, or **Ctrl+Alt+B** | everything on one screen: Batsy's controls, printer (with its camera), machines, music, today, and the company (money, open orders, print queue, activity). Esc closes it |
 | Ask Batsy | **Ctrl+Alt+Space** | opens the command bar. Type, paste a picture (Ctrl+V) or attach a file (📎) |
 | Ask about the screen / window / an area | **Ctrl+Alt+S** / **W** / **A** | the picture is attached and you ask your question |
 | Send the clipboard | **Ctrl+Alt+V** | text, an image or a copied file |

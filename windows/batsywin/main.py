@@ -54,8 +54,12 @@ class App:
         self.clip = ClipboardWatch(self.hud, self.bar, self.ambient)
         self.loop = Loop(self.hud, self.bar, self.notify)
         self.icon = None
+        from batsywin.space import Space
+
+        self.space = Space()
         actions = {
             "bar": self.bar.toggle,
+            "space": self.space.toggle,
             "screen": lambda: self.bar.attach("screen"),
             "window": lambda: self.bar.attach("window"),
             "area": lambda: self.bar.attach("area"),
@@ -151,6 +155,7 @@ class App:
                     I("Next", lambda: threading.Thread(target=client.spotify, args=("next",)).start()),
                     I("Previous", lambda: threading.Thread(target=client.spotify, args=("previous",)).start())))
             yield Menu.SEPARATOR
+            yield I("Batsy Space" + keys("space"), on(self.space.show))
             yield I("Ask Batsy…" + keys("bar"), on(self.bar.show), default=True)
             yield I("Ask about my screen" + keys("screen"), on(self.actions["screen"]))
             yield I("Ask about this window" + keys("window"), on(self.actions["window"]))

@@ -222,6 +222,7 @@ def open_settings():
     check(t, "Let Batsy see what I'm working on (app, window title, page, and the text on it, read on this PC)",
           "ambient", 0)
     check(t, "Offer to explain errors I copy", "smart_clipboard", 1)
+    check(t, "Open Batsy Space when the mouse rests in the top-right corner (Esc closes it)", "space_corner", 20)
     ttk.Label(t, text="Never read these apps (program names, one per line):").grid(row=2, column=0, columnspan=3,
                                                                                 sticky="w", pady=(10, 2))
     ex = tk.Text(t, height=9, width=40, font=("Consolas" if winapi.IS_WIN else "Courier", 9))
