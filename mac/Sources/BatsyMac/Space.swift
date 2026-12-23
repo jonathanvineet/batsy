@@ -13,6 +13,10 @@ final class SpaceModel: ObservableObject {
     @Published var toast = ""
     @Published var confirmCancel = false
     @Published var lightsOn: Bool?
+    @Published var shop: [String: Any] = [:]       // the company: /api/shop/overview
+    @Published var orders: [[String: Any]] = []    // open orders and quotes
+    @Published var confirmPrint: Int?              // a queued job waiting for "bed clear?"
+    var shopAt = Date.distantPast
 }
 
 final class Space: NSObject, NSWindowDelegate {
@@ -92,8 +96,21 @@ final class Space: NSObject, NSWindowDelegate {
                 if let s { self.model.status = s }
                 self.model.connected = s != nil
             }
+            // the company changes slowly: every 6 s is plenty
+            guard Date().timeIntervalSince(model.shopAt) > 6 else { return }
+            model.shopAt = Date()
+            let o = try? await Batsy.shared.call("/api/shop/overview", timeout: 15)
+            let list = try? await Batsy.shared.call("/api/shop/orders?limit=40", timeout: 15)
+            await MainActor.run {
+                if let o { self.model.shop = o }
+                if let all = list?["orders"] as? [[String: Any]] {
+                    self.model.orders = all.filter { !["delivered", "cancelled"].contains($0["status"] as? String ?? "") }
+                }
+            }
         }
     }
+
+    func forceShop() { model.shopAt = .distantPast; refresh() }
 
     /// Run a control and show what Batsy said in the bottom line.
     func run(_ path: String, _ body: [String: Any]) {
@@ -203,6 +220,7 @@ private enum Tint {
     static let machines = Color(red: 0.04, green: 0.52, blue: 1.0)
     static let claude = Color(red: 0.85, green: 0.47, blue: 0.34)
     static let recent = Color(red: 0.69, green: 0.32, blue: 0.87)
+    static let company = Color(red: 0.35, green: 0.34, blue: 0.84)
 }
 
 struct SpaceView: View {
@@ -219,18 +237,25 @@ struct SpaceView: View {
             Color.black.opacity(0.35).contentShape(Rectangle()).onTapGesture { space.hide() }
             VStack(spacing: 16) {
                 header
-                askBox
-                Grid(horizontalSpacing: 14, verticalSpacing: 14) {
-                    GridRow(alignment: .top) {
-                        VStack(spacing: 14) { controlsCard; roomCard }
-                        VStack(spacing: 14) { printerCard; musicCard }
-                        VStack(spacing: 14) { machinesCard }
-                        VStack(spacing: 14) { todayCard; claudeCard; recentCard }
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 16) {
+                        askBox
+                        Grid(horizontalSpacing: 14, verticalSpacing: 14) {
+                            GridRow(alignment: .top) {
+                                VStack(spacing: 14) { controlsCard; roomCard }
+                                VStack(spacing: 14) { printerCard; musicCard }
+                                VStack(spacing: 14) { machinesCard }
+                                VStack(spacing: 14) { todayCard; claudeCard; recentCard }
+                            }
+                        }
+                        companyCard
                     }
+                    .padding(.vertical, 2)
                 }
                 footer
             }
             .frame(width: 1160)
+            .padding(.vertical, 36)
             .scaleEffect(shown ? 1 : 0.97)
             .opacity(shown ? 1 : 0)
         }
@@ -548,6 +573,136 @@ struct SpaceView: View {
         }
     }
 
+
+    // --- the company ---------------------------------------------------------------------------------------------------
+    private var companyCard: some View {
+        let sh = model.shop
+        return Card("Company", symbol: "building.2.fill", tint: Tint.company) {
+            if sh.isEmpty {
+                Empty("Loading the company…")
+            } else {
+                Text(str(sh["today"])).font(.system(size: 12)).foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 14) {
+                    moneyPane.frame(width: 230)
+                    Divider().overlay(.white.opacity(0.06))
+                    ordersPane.frame(maxWidth: .infinity)
+                    Divider().overlay(.white.opacity(0.06))
+                    queuePane.frame(maxWidth: .infinity)
+                    Divider().overlay(.white.opacity(0.06))
+                    activityPane.frame(width: 250)
+                }
+            }
+        }
+    }
+
+    private func rupees(_ v: Double?) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.maximumFractionDigits = 0
+        f.locale = Locale(identifier: "en_IN")
+        return "₹" + (f.string(from: NSNumber(value: v ?? 0)) ?? "0")
+    }
+
+    private var moneyPane: some View {
+        let m = dict(model.shop["month"])
+        let fail = num(m["failure_rate"]) ?? 0
+        return VStack(alignment: .leading, spacing: 12) {
+            Pane("Last 30 days")
+            VStack(alignment: .leading, spacing: 0) {
+                Text(rupees(num(m["revenue"]))).font(.system(size: 30, weight: .semibold, design: .rounded))
+                Text("revenue · \(Int(num(m["orders_delivered"]) ?? 0)) delivered").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 6) {
+                Figure(rupees(num(m["profit"])), "profit")
+                Figure(rupees(num(m["owed"])), "owed", tint: (num(m["owed"]) ?? 0) > 0 ? Tint.printer : nil)
+            }
+            HStack(spacing: 6) {
+                Figure("\(Int((fail * 100).rounded()))%", "failed prints", tint: fail > 0.25 ? .orange : nil)
+                Figure("\(Int((num(m["print_hours"]) ?? 0).rounded())) h", "printing")
+            }
+        }
+    }
+
+    private var ordersPane: some View {
+        let os = model.orders
+        return VStack(alignment: .leading, spacing: 10) {
+            Pane("Open orders · \(os.count)")
+            if os.isEmpty { Empty("No open orders") }
+            ForEach(Array(os.prefix(6).enumerated()), id: \.offset) { _, o in
+                let cust = str(dict(o["customer"])["name"])
+                let due = str(o["due"])
+                let late = !due.isEmpty && due < String(ISO8601DateFormatter().string(from: Date()).prefix(10))
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(str(o["code"]).replacingOccurrences(of: "PD-", with: ""))
+                        .font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(.secondary)
+                        .frame(width: 58, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(cust.isEmpty ? "—" : cust).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                        Text(str(o["title"]).components(separatedBy: "\n").first ?? "").font(.system(size: 11))
+                            .foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(rupees(num(o["charge"]) ?? num(o["price"]))).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                        Text(str(o["status"]) == "quote" ? "quote" : (due.isEmpty ? str(o["status"]) : "due \(due.suffix(5))"))
+                            .font(.system(size: 10)).foregroundStyle(late ? Color.red : Color.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var queuePane: some View {
+        let q = list(model.shop["queue"])
+        let printing = dict(s["printer"])["printing"] as? Bool == true
+        return VStack(alignment: .leading, spacing: 10) {
+            Pane("Print queue · \(q.count)")
+            if q.isEmpty { Empty("Nothing queued") }
+            ForEach(Array(q.prefix(5).enumerated()), id: \.offset) { _, j in
+                let jid = Int(num(j["id"]) ?? 0)
+                let st = str(j["status"])
+                HStack(alignment: .center, spacing: 8) {
+                    Circle().fill(st == "failed" ? Color.red : (st == "printing" ? Tint.printer : Color.white.opacity(0.35)))
+                        .frame(width: 6, height: 6)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(str(j["part"])).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                        Text("\(str(j["customer"])) · \(String(format: "%.1f", num(j["left_hours"]) ?? 0)) h · \(st)")
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if st == "failed" {
+                        Small("Reprint") { space.run("/api/shop/queue", ["action": "reprint", "id": jid]); space.forceShop() }
+                    } else if st != "printing" && !printing {
+                        if model.confirmPrint == jid {
+                            Small("Bed clear? Print", tint: Tint.printer) {
+                                model.confirmPrint = nil
+                                space.run("/api/shop/queue", ["action": "print", "id": jid])
+                                space.forceShop()
+                            }
+                        } else {
+                            Small("Print") { model.confirmPrint = jid }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var activityPane: some View {
+        let ev = list(model.shop["events"])
+        return VStack(alignment: .leading, spacing: 10) {
+            Pane("Activity")
+            if ev.isEmpty { Empty("Nothing yet") }
+            ForEach(Array(ev.prefix(5).enumerated()), id: \.offset) { _, e in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(str(e["text"])).font(.system(size: 11)).foregroundStyle(.white.opacity(0.85)).lineLimit(2)
+                    Spacer(minLength: 2)
+                    Text(num(e["t"]).map(ago) ?? "").font(.system(size: 10)).foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+
     private var footer: some View {
         HStack {
             Text(model.toast).font(.system(size: 12)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
@@ -788,4 +943,55 @@ struct Empty: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View { Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.35)) }
+}
+
+struct Pane: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+    var body: some View {
+        Text(title.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(0.4).foregroundStyle(.white.opacity(0.4))
+    }
+}
+
+/// A number with a word under it, in a soft box.
+struct Figure: View {
+    let value: String
+    let label: String
+    var tint: Color?
+    init(_ value: String, _ label: String, tint: Color? = nil) {
+        self.value = value
+        self.label = label
+        self.tint = tint
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value).font(.system(size: 14, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(tint ?? .white)
+            Text(label).font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.white.opacity(0.06)))
+    }
+}
+
+struct Small: View {
+    let title: String
+    var tint: Color?
+    let action: () -> Void
+    init(_ title: String, tint: Color? = nil, action: @escaping () -> Void) {
+        self.title = title
+        self.tint = tint
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(.white)
+                .padding(.horizontal, 9).padding(.vertical, 4)
+                .background(Capsule().fill(tint ?? Color.white.opacity(0.12)))
+        }
+        .buttonStyle(Press())
+    }
 }
