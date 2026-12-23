@@ -36,6 +36,11 @@ enum Prefs {
         get { d.object(forKey: "minHold") as? Double ?? 0.15 }
         set { d.set(newValue, forKey: "minHold") }
     }
+    /// Resting the mouse in the top-right corner opens Batsy Space.
+    static var spaceCorner: Bool {
+        get { d.object(forKey: "spaceCorner") as? Bool ?? true }
+        set { d.set(newValue, forKey: "spaceCorner") }
+    }
     /// Where the answer card shows up: top, bottom, topRight, bottomRight.
     static var hudPlace: String {
         get { d.string(forKey: "hudPlace") ?? "top" }

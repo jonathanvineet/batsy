@@ -98,13 +98,14 @@ struct Shortcut: Equatable {
 
 /// Everything a shortcut can do. Each one is changeable (or off) in Settings → Shortcuts.
 enum HotAction: String, CaseIterable, Identifiable {
-    case bar, screen, window, area, clipboard, text, stop, talk
+    case bar, space, screen, window, area, clipboard, text, stop, talk
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .bar: return "Ask Batsy (the command bar)"
+        case .space: return "Batsy Space"
         case .screen: return "Ask about my screen"
         case .window: return "Ask about this window"
         case .area: return "Ask about an area"
@@ -119,6 +120,7 @@ enum HotAction: String, CaseIterable, Identifiable {
         let o = optionKey, os = optionKey | shiftKey
         switch self {
         case .bar: return Shortcut(key: kVK_Space, mods: o)
+        case .space: return Shortcut(key: kVK_ANSI_B, mods: os)
         case .screen: return Shortcut(key: kVK_ANSI_S, mods: os)
         case .window: return Shortcut(key: kVK_ANSI_W, mods: os)
         case .area: return Shortcut(key: kVK_ANSI_A, mods: os)
@@ -145,6 +147,7 @@ enum HotAction: String, CaseIterable, Identifiable {
     func run() {
         switch self {
         case .bar: CommandBar.shared.toggle()
+        case .space: Space.shared.toggle()
         case .screen: Task { await CommandBar.shared.attachScreen() }
         case .window: Task { await CommandBar.shared.attachWindow() }
         case .area: Task { await CommandBar.shared.attachRegion() }

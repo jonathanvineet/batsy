@@ -265,7 +265,10 @@ final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
-    override func cancelOperation(_ sender: Any?) { orderOut(nil) }  // Esc
+    var onEscape: (() -> Void)?
+    override func cancelOperation(_ sender: Any?) {  // Esc
+        if let onEscape { onEscape() } else { orderOut(nil) }
+    }
 }
 
 struct BarView: View {

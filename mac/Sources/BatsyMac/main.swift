@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Ambient.shared.start()
         ClipboardWatch.shared.start()
         CommandLoop.shared.start()
+        HotCorner.shared.start()  // top-right corner: Batsy Space
 
         if !UserDefaults.standard.bool(forKey: "welcomed") {
             UserDefaults.standard.set(true, forKey: "welcomed")
@@ -67,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(m)
         }
         menu.addItem(.separator())
+        menu.addItem(hot("Batsy Space", .space))
         menu.addItem(hot("Ask Batsy…", .bar))
         menu.addItem(hot("Ask about my screen", .screen))
         menu.addItem(hot("Ask about this window", .window))
@@ -228,6 +230,7 @@ struct SettingsView: View {
     @State private var smartClip = Prefs.smartClipboard
     @State private var hudPlace = Prefs.hudPlace
     @State private var hudSeconds = Prefs.hudSeconds
+    @State private var spaceCorner = Prefs.spaceCorner
     @State private var excluded = Prefs.excluded.joined(separator: "\n")
     @State private var test = ""
     @State private var atLogin = SMAppService.mainApp.status == .enabled
@@ -301,6 +304,12 @@ struct SettingsView: View {
                     Slider(value: $hudSeconds, in: 8...120, step: 1).onChange(of: hudSeconds) { _, v in Prefs.hudSeconds = v }
                     Text("\(Int(hudSeconds)) s").monospacedDigit().frame(width: 44)
                 }
+            }
+            Section("Batsy Space") {
+                Toggle("Open it when the mouse rests in the top-right corner", isOn: $spaceCorner)
+                    .onChange(of: spaceCorner) { _, v in Prefs.spaceCorner = v }
+                Text("Esc closes it. Also in the menu, and with its shortcut (Shortcuts above).")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("What Batsy may do") {
                 Toggle("See what I'm working on (app, window, page, text read on this Mac)", isOn: $ambient)
