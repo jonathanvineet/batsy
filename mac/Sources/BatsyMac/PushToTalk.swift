@@ -145,6 +145,7 @@ final class PushToTalk: NSObject, AVAudioRecorderDelegate {
             cancelled = true  // the talk key was a modifier for another key, not "talk" (or Esc: never mind)
             finishRecording()
             HUD.shared.hide()
+            Batsy.shared.listening(["cancel": true])
         }
     }
 
@@ -172,10 +173,15 @@ final class PushToTalk: NSObject, AVAudioRecorderDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self, self.recorder != nil, self.keyHeld || Prefs.talkToggle else { return }
             HUD.shared.listening()
+            Batsy.shared.listening(["on": true])  // the laptop's overlay shows it too
+            var tick = 0
             self.meterTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
                 guard let r = self?.recorder else { return }
                 r.updateMeters()
-                HUD.shared.level(max(0, min(1, (r.averagePower(forChannel: 0) + 50) / 50)))
+                let v = max(0, min(1, (r.averagePower(forChannel: 0) + 50) / 50))
+                HUD.shared.level(v)
+                tick += 1
+                if tick % 4 == 0 { Batsy.shared.listening(["level": Double(v)]) }  // ~3 a second is plenty there
             }
         }
     }
@@ -195,8 +201,10 @@ final class PushToTalk: NSObject, AVAudioRecorderDelegate {
         finishRecording()
         if cancelled || held < (force ? 0.3 : Prefs.minHold) {
             HUD.shared.hide()
+            if held >= 0.12 { Batsy.shared.listening(["cancel": true]) }  // the laptop had been told
             return
         }
+        Batsy.shared.listening([:])  // let go: the laptop shows it's working on it
         guard let audio = try? Data(contentsOf: file), audio.count > 1000 else {
             HUD.shared.hide()
             return

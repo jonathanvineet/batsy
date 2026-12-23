@@ -11,6 +11,7 @@ Mac. The Mac app (a menu bar app) fixes that, all over Tailscale, on the hub's p
   POST /api/mac/ask               {text, image (base64 JPEG/PNG)?, kind?: screen|region|window|clipboard|photo|file,
                                    path?, speak?: bool} -> {say}. Typed (or attached) on the Mac.
   POST /api/mac/voice?speak=0|1   raw audio (the fn key held down): transcribed here, answered like a request
+  POST /api/mac/listening         {on} / {level} / {} (let go) / {cancel}: the talk key on the Mac, mirrored on the overlay
   POST /api/mac/upload?name=&to=  raw file body. to=inbox: arrives like a Taildrop file. to=ask: kept for a question
   POST /api/mac/shot?id=          raw JPEG: the answer to a "shot" command
   POST /api/mac/answer            {cid: int | "app", yes: bool}: Yes / No on a notification
@@ -530,11 +531,28 @@ def _post(hub, path: str, q: dict, h) -> dict | None:
             box["data"] = data
             box["done"].set()
         return {"ok": bool(box)}
+    if path == "listening":  # the talk key is down on the Mac: the laptop's overlay shows it's listening too
+        body = h._body()
+        busy = app.turn_lock.locked()
+        if body.get("level") is not None:
+            if not busy:
+                app.overlay.level(max(0.0, min(1.0, float(body.get("level") or 0))))
+        elif body.get("on"):
+            if not busy:
+                app.overlay.listen(fresh=True)
+                app.overlay.send("status", text=f"Listening on your {st['name']}…")
+        elif body.get("cancel") and not busy:
+            app.overlay.hide()
+        elif not busy:
+            app.overlay.think()  # let go: what was said is on its way here
+        return {"ok": True}
     if path == "voice":
         raw = _raw(h, 20_000_000)
         text = _transcribe(app, raw, st["name"])
         log.info("mac mic: %r", text)
         if not text:
+            if not app.turn_lock.locked():
+                app.overlay.hide()
             return {"ok": True, "heard": "", "say": "I didn't catch that."}
         app.speaker.unhush()
         r = ask(hub, text, speak=q.get("speak") == "1", dev=d)

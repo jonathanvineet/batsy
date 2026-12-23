@@ -113,41 +113,72 @@ final class HUD {
 struct HUDView: View {
     @ObservedObject var model: HUDModel
 
+    private var pill: Bool { model.mode != .answer }
+    private var radius: CGFloat { pill ? 22 : 16 }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            icon.frame(width: 26, height: 26)
+        HStack(alignment: pill ? .center : .top, spacing: 10) {
+            icon.frame(width: 18, height: 18).padding(.top, pill ? 0 : 1)
             VStack(alignment: .leading, spacing: 4) {
                 if !model.heard.isEmpty {
-                    Text("“\(model.heard)”").font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(model.heard).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Text(markdown(model.text))
-                    .font(.system(size: model.mode == .answer ? 14 : 13, weight: model.mode == .answer ? .regular : .medium))
+                    .font(.system(size: 13, weight: pill ? .medium : .regular))
+                    .foregroundStyle(model.mode == .listening || model.mode == .thinking ? .secondary : .primary)
                     .textSelection(.enabled)
-                    .lineLimit(model.mode == .answer ? 14 : 2)
+                    .lineLimit(pill ? 2 : 14)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 0)
+            if model.mode == .listening {
+                Spacer(minLength: 8)
+                Bars(level: model.level).frame(width: 30, height: 14)
+            }
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .frame(width: model.mode == .answer ? 520 : 380, alignment: .leading)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.12)))
+        .padding(.horizontal, pill ? 16 : 16).padding(.vertical, pill ? 11 : 13)
+        .frame(width: model.mode == .answer ? 480 : nil, alignment: .leading)
+        .frame(minWidth: pill ? 200 : nil, maxWidth: 380, alignment: .leading)
+        .fixedSize(horizontal: model.mode != .answer, vertical: false)
+        .background { surface }
+    }
+
+    @ViewBuilder private var surface: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if #available(macOS 26.0, *) {
+            Color.clear.glassEffect(.regular, in: shape)
+        } else {
+            shape.fill(.regularMaterial)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        }
     }
 
     @ViewBuilder var icon: some View {
         switch model.mode {
         case .listening:
-            ZStack {
-                Circle().fill(Color.red.opacity(0.25)).scaleEffect(0.6 + CGFloat(model.level) * 0.8)
-                Image(systemName: "mic.fill").foregroundStyle(.red)
-            }.animation(.easeOut(duration: 0.08), value: model.level)
+            Circle().fill(Color.red).frame(width: 7, height: 7)
         case .thinking:
-            ProgressView().controlSize(.small)
+            ProgressView().controlSize(.small).scaleEffect(0.8)
         case .answer:
-            BatShape().fill(Color.primary).frame(width: 24, height: 13)
+            BatShape().fill(Color.primary.opacity(0.8)).frame(width: 18, height: 10)
         default:
-            Image(systemName: model.symbol).foregroundStyle(.secondary)
+            Image(systemName: model.symbol).font(.system(size: 13)).foregroundStyle(.secondary)
         }
+    }
+}
+
+/// Five thin bars that follow your voice.
+struct Bars: View {
+    let level: Float
+    private let shape: [CGFloat] = [0.45, 0.75, 1.0, 0.7, 0.5]
+
+    var body: some View {
+        HStack(spacing: 2.5) {
+            ForEach(0..<shape.count, id: \.self) { i in
+                Capsule().fill(Color.primary.opacity(0.75))
+                    .frame(width: 2.5, height: max(3, 14 * shape[i] * CGFloat(0.2 + 0.8 * level)))
+            }
+        }
+        .animation(.easeOut(duration: 0.1), value: level)
     }
 }
 

@@ -88,6 +88,13 @@ final class Batsy {
         return r["say"] as? String ?? "Noted."
     }
 
+    /// The talk key, mirrored on the laptop's overlay (fire and forget: never holds up talking).
+    func listening(_ body: [String: Any]) {
+        Task.detached(priority: .utility) {
+            _ = try? await self.call("/api/mac/listening", method: "POST", json: body, timeout: 3)
+        }
+    }
+
     func status() async throws -> [String: Any] { try await call("/api/status", timeout: 15) }
 
     func stop() async { _ = try? await call("/api/batsy", method: "POST", json: ["action": "stop"], timeout: 10) }
