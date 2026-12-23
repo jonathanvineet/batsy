@@ -126,7 +126,7 @@ def open_settings():
                     command=lambda: config.set("talk_toggle", True)).grid(row=3, column=0, columnspan=3, sticky="w")
     ttk.Label(t, text="Ignore taps shorter than").grid(row=4, column=0, sticky="w", pady=(10, 0))
     hold_lbl = ttk.Label(t, text=f"{float(config.get('min_hold')):.2f} s")
-    hold = ttk.Scale(t, from_=0.15, to=1.0, value=float(config.get("min_hold")),
+    hold = ttk.Scale(t, from_=0.05, to=1.0, value=float(config.get("min_hold")),
                      command=lambda v: (config.set("min_hold", round(float(v), 2)),
                                         hold_lbl.config(text=f"{float(v):.2f} s")))
     hold.grid(row=4, column=1, sticky="ew", pady=(10, 0))

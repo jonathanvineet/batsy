@@ -31,7 +31,7 @@ DEFAULTS = {
     "paused_until": 0.0,
     "talk_key": "right ctrl",              # hold it and talk ("" = off)
     "talk_toggle": False,                  # press to start, press again to send (instead of holding)
-    "min_hold": 0.35,                      # shorter = a tap, not talking
+    "min_hold": 0.15,                      # shorter = a tap, not talking
     "speak_here": False,                   # read answers aloud on this PC
     "speak_laptop": False,                 # and on the laptop
     "speech_rate": 1,                      # -10 (slow) … 10 (fast)

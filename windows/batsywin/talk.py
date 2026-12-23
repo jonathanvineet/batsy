@@ -47,6 +47,8 @@ class Talk:
         self.cancelled = True  # the talk key was a modifier for another key (or Esc: never mind)
         self._close()
         ui.call(self.hud.hide)
+        if getattr(self, "shown", False):
+            client.listening({"cancel": True})
 
     # recording
     def start(self):
@@ -60,7 +62,7 @@ class Talk:
         with self.lock:
             if self.stream is not None:
                 return
-            self.frames, self.cancelled, self.started = [], False, time.time()
+            self.frames, self.cancelled, self.started, self.shown = [], False, time.time(), False
 
             def cb(indata, n, t, status):
                 self.frames.append(indata.copy())
@@ -77,18 +79,23 @@ class Talk:
         self.limit.daemon = True
         self.limit.start()
         # shown only once it's clearly a hold, so a tap doesn't flash anything
-        ui.call(lambda: ui.root.after(250, self._show))
+        ui.call(lambda: ui.root.after(120, self._show))
 
     def _show(self):
         if self.stream is None or not (self.held or config.get("talk_toggle")):
             return
         self.hud.listening()
+        self.shown, self.ticks = True, 0
+        client.listening({"on": True})  # the laptop's overlay shows it too
         self._meter()
 
     def _meter(self):
         if self.stream is None:
             return
         self.hud.level(self.level)
+        self.ticks = getattr(self, "ticks", 0) + 1
+        if self.ticks % 4 == 0:
+            client.listening({"level": round(self.level, 3)})
         ui.root.after(80, self._meter)
 
     def _close(self):
@@ -109,7 +116,11 @@ class Talk:
             return
         held = time.time() - self.started
         self._close()
-        if self.cancelled or held < (0.5 if force else float(config.get("min_hold") or 0.35)) or not self.frames:
+        shown, self.shown = getattr(self, "shown", False), False
+        if shown:  # the laptop was told: let go (or never mind, below)
+            client.listening({"cancel": True} if self.cancelled or held < (0.5 if force else float(config.get("min_hold") or 0.15))
+                             or not self.frames else {})
+        if self.cancelled or held < (0.5 if force else float(config.get("min_hold") or 0.15)) or not self.frames:
             ui.call(self.hud.hide)
             return
         import numpy as np

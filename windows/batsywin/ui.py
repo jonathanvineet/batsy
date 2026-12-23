@@ -18,8 +18,12 @@ from batsywin import capture, client, config, winapi
 
 log = logging.getLogger("batsy.ui")
 
-BG, CARD, FG, DIM, ACCENT, LINE = "#18181d", "#22222a", "#f2f2f5", "#9a9aa8", "#8b7bff", "#33333d"
+# Windows 11 dark (Fluent): neutral greys, one accent, nothing else
+BG, CARD, FG, DIM, ACCENT, LINE = "#202020", "#2c2c2c", "#ffffff", "#a0a0a0", "#60cdff", "#3d3d3d"
+RED = "#ff5a5a"
 FONT = "Segoe UI" if winapi.IS_WIN else "Helvetica"
+
+ICON_FONT: str | None = None  # set in init() when Windows' icon font is installed
 
 root: tk.Tk | None = None
 _q: queue.Queue = queue.Queue()
@@ -30,6 +34,14 @@ def init() -> tk.Tk:
     root = tk.Tk()
     root.withdraw()
     root.title("Batsy")
+    global ICON_FONT
+    try:
+        from tkinter import font as tkfont
+
+        have = set(tkfont.families(root))
+        ICON_FONT = next((f for f in ("Segoe Fluent Icons", "Segoe MDL2 Assets") if f in have), None)
+    except Exception:
+        ICON_FONT = None
     _pump()
     return root
 
@@ -67,7 +79,8 @@ def plain(s: str) -> str:
 # --- the answer card ------------------------------------------------------------------------------------------------
 class HUD:
     """A small card on top of everything (where Settings says): listening, thinking, the answer, a one-liner, a
-    suggestion to click, or a yes / no question. Never takes the keyboard from what you're doing."""
+    suggestion to click, or a yes / no question. Never takes the keyboard from what you're doing.
+    Listening and thinking are a small pill; the answer is a plain card. Rounded by Windows 11 itself."""
 
     def __init__(self):
         w = self.w = tk.Toplevel(root)
@@ -75,27 +88,28 @@ class HUD:
         w.overrideredirect(True)
         w.attributes("-topmost", True)
         try:
-            w.attributes("-alpha", 0.97)
+            w.attributes("-alpha", 0.96)
         except tk.TclError:
             pass
-        w.configure(bg=LINE)
-        f = self.f = tk.Frame(w, bg=CARD, padx=16, pady=12)
-        f.pack(fill="both", expand=True, padx=1, pady=1)
-        top = tk.Frame(f, bg=CARD)
+        w.configure(bg=CARD)
+        f = self.f = tk.Frame(w, bg=CARD, padx=16, pady=11)
+        f.pack(fill="both", expand=True)
+        top = self.top = tk.Frame(f, bg=CARD)
         top.pack(fill="x")
-        self.icon = tk.Label(top, text="🦇", bg=CARD, fg=FG, font=(FONT, 16))
-        self.icon.pack(side="left", padx=(0, 10), anchor="n")
-        body = tk.Frame(top, bg=CARD)
+        self.mark = tk.Canvas(top, width=14, height=14, bg=CARD, highlightthickness=0)  # red dot / spinner
+        body = self.body = tk.Frame(top, bg=CARD)
         body.pack(side="left", fill="both", expand=True)
         self.heard = tk.Label(body, text="", bg=CARD, fg=DIM, font=(FONT, 9), justify="left", anchor="w")
-        self.text = tk.Label(body, text="", bg=CARD, fg=FG, font=(FONT, 11), justify="left", anchor="w")
+        self.text = tk.Label(body, text="", bg=CARD, fg=FG, font=(FONT, 10), justify="left", anchor="w")
         self.text.pack(fill="x", anchor="w")
-        self.meter = tk.Canvas(f, height=6, bg=CARD, highlightthickness=0)
+        self.bars = tk.Canvas(top, width=26, height=14, bg=CARD, highlightthickness=0)  # follows your voice
         self.buttons = tk.Frame(f, bg=CARD)
         self.on_tap = None
         self.hide_job = None
+        self.spin_job = None
         self.styled = False
-        for x in (f, top, body, self.icon, self.text, self.heard):
+        self.width = 380
+        for x in (f, top, body, self.text, self.heard, self.mark, self.bars):
             x.bind("<Button-1>", self._tap)
 
     def _tap(self, _e=None):
@@ -106,31 +120,51 @@ class HUD:
         if act:
             act()
 
-    def _layout(self, icon: str, heard: str, text: str, width: int, meter=False, buttons=()):
+    def _layout(self, mode: str, heard: str, text: str, width: int, buttons=()):
         self.on_tap = None
-        self.icon.config(text=icon)
+        self.mode = mode
+        if self.spin_job:
+            root.after_cancel(self.spin_job)
+            self.spin_job = None
+        pill = mode in ("listening", "thinking")
+        self.f.config(pady=10 if pill else 12)
+        self.mark.pack_forget()
+        self.bars.pack_forget()
+        self.mark.delete("all")
+        if pill:
+            self.mark.pack(side="left", padx=(0, 10), before=self.body)
+            if mode == "listening":
+                self.mark.create_oval(3, 3, 11, 11, fill=RED, width=0)
+                self.bars.pack(side="right", padx=(10, 0))
+            else:
+                self._spin(0)
         if heard:
-            self.heard.config(text=heard[:160], wraplength=width - 70)
+            self.heard.config(text=heard[:160], wraplength=width - 40)
             self.heard.pack(fill="x", anchor="w", before=self.text)
         else:
             self.heard.pack_forget()
-        self.text.config(text=plain(text), wraplength=width - 70)
-        if meter:
-            self.meter.config(width=width - 34)
-            self.meter.pack(fill="x", pady=(8, 0))
-        else:
-            self.meter.pack_forget()
+        self.text.config(text=plain(text), wraplength=width - (90 if pill else 36),
+                         fg=DIM if pill else FG, font=(FONT, 10))
         for c in self.buttons.winfo_children():
             c.destroy()
         if buttons:
             for label, fn in buttons:
-                tk.Button(self.buttons, text=label, command=fn, bg=ACCENT if label in ("Yes", "Explain") else LINE,
-                          fg=FG, relief="flat", padx=14, pady=3, font=(FONT, 10), activebackground=ACCENT,
-                          activeforeground=FG, cursor="hand2").pack(side="right", padx=(6, 0))
+                primary = label in ("Yes", "Explain")
+                tk.Button(self.buttons, text=label, command=fn, bg=ACCENT if primary else LINE,
+                          fg="#000000" if primary else FG, relief="flat", bd=0, padx=16, pady=4, font=(FONT, 9),
+                          activebackground=ACCENT if primary else "#4a4a4a", activeforeground="#000000" if primary else FG,
+                          cursor="hand2").pack(side="right", padx=(6, 0))
             self.buttons.pack(fill="x", pady=(10, 0))
         else:
             self.buttons.pack_forget()
         self.width = width
+
+    def _spin(self, a: int):
+        """A thin progress ring, like Windows' own."""
+        c = self.mark
+        c.delete("all")
+        c.create_arc(2, 2, 12, 12, start=a, extent=100, style="arc", outline=FG, width=1.6)
+        self.spin_job = root.after(30, self._spin, (a - 12) % 360)
 
     def _present(self, auto_hide: float | None):
         w = self.w
@@ -139,7 +173,7 @@ class HUD:
             self.hide_job = None
         w.update_idletasks()
         width = self.width
-        height = self.f.winfo_reqheight() + 2
+        height = self.f.winfo_reqheight()
         l, t, r, b = winapi.monitor_at_mouse(work=True)
         place = config.get("hud_place") or "top"
         x = r - width - 18 if place.endswith("Right") else (l + r) // 2 - width // 2
@@ -150,37 +184,40 @@ class HUD:
         if not self.styled:
             self.styled = True
             winapi.no_activate(w)
+            winapi.round_corners(w, border=0x003D3D3D)
         if auto_hide:
             self.hide_job = root.after(int(auto_hide * 1000), self.hide)
 
     def listening(self):
-        self._layout("🎙", "", "Listening…", 380, meter=True)
+        self._layout("listening", "", "Listening…", 260)
         self.level(0)
         self._present(None)
 
     def level(self, v: float):
-        c = self.meter
+        c = self.bars
         c.delete("all")
-        wd = int(c.cget("width"))
-        c.create_rectangle(0, 0, wd, 6, fill=LINE, width=0)
-        c.create_rectangle(0, 0, int(wd * max(0.0, min(1.0, v))), 6, fill=ACCENT, width=0)
+        v = max(0.0, min(1.0, v))
+        for i, k in enumerate((0.45, 0.75, 1.0, 0.7, 0.5)):
+            h = max(3, 14 * k * (0.2 + 0.8 * v))
+            x = i * 5.5 + 1
+            c.create_line(x, 7 - h / 2, x, 7 + h / 2, fill="#d0d0d0", width=2.5, capstyle="round")
 
     def thinking(self, heard: str = ""):
-        self._layout("…", heard, "Thinking…", 400)
+        self._layout("thinking", heard, "Thinking…", 300 if not heard else 420)
         self._present(120)
 
     def answer(self, heard: str, say: str):
         say = say or "Done."
-        self._layout("🦇", heard, say, 540)
+        self._layout("answer", heard, say, 480)
         self._present(min(float(config.get("hud_seconds") or 30), 5 + len(say) / 18))
 
-    def flash(self, text: str, icon: str = "✓"):
-        self._layout(icon, "", text, 400)
+    def flash(self, text: str, icon: str = ""):
+        self._layout("flash", "", text, 360)
         self._present(2.8)
 
-    def offer(self, text: str, action, icon: str = "💡"):
+    def offer(self, text: str, action, icon: str = ""):
         """A suggestion: click it to do it (it goes away by itself otherwise)."""
-        self._layout(icon, "", text, 420)
+        self._layout("flash", "", text, 400)
         self.on_tap = action
         self._present(7)
 
@@ -190,13 +227,16 @@ class HUD:
             self.hide()
             on_answer(yes)
 
-        self._layout("❓", "Batsy asks", question, 480, buttons=[("No", lambda: pick(False)), ("Yes", lambda: pick(True))])
+        self._layout("confirm", "Batsy asks", question, 440, buttons=[("No", lambda: pick(False)), ("Yes", lambda: pick(True))])
         self._present(120)
 
     def hide(self):
         if self.hide_job:
             root.after_cancel(self.hide_job)
             self.hide_job = None
+        if self.spin_job:
+            root.after_cancel(self.spin_job)
+            self.spin_job = None
         self.on_tap = None
         self.w.withdraw()
 
@@ -279,10 +319,14 @@ class Bar:
         self.entry = tk.Entry(row, bg=CARD, fg=FG, insertbackground=FG, relief="flat", font=(FONT, 13),
                               highlightthickness=0)
         self.entry.pack(side="left", fill="x", expand=True, padx=(14, 6), pady=12)
-        for label, tip, fn in (("📎", "Attach a file", self.choose_file), ("⬚", "An area", lambda: self.attach("area")),
-                               ("🪟", "This window", lambda: self.attach("window")),
-                               ("🖥", "The screen", lambda: self.attach("screen"))):
-            b = tk.Button(row, text=label, command=fn, bg=CARD, fg=DIM, relief="flat", bd=0, font=(FONT, 12),
+        # Windows' own icon font (Segoe Fluent Icons on 11, MDL2 Assets on 10); plain words elsewhere
+        icons = ICON_FONT is not None
+        for label, tip, fn in (("\ue723" if icons else "File", "Attach a file", self.choose_file),
+                               ("\ue7a8" if icons else "Area", "An area", lambda: self.attach("area")),
+                               ("\ue8a7" if icons else "Window", "This window", lambda: self.attach("window")),
+                               ("\ue7f4" if icons else "Screen", "The screen", lambda: self.attach("screen"))):
+            b = tk.Button(row, text=label, command=fn, bg=CARD, fg=DIM, relief="flat", bd=0,
+                          font=(ICON_FONT, 12) if icons else (FONT, 9), padx=6,
                           cursor="hand2", activebackground=LINE, activeforeground=FG)
             b.pack(side="right", padx=3)
             _tip(b, tip)
@@ -316,6 +360,7 @@ class Bar:
             wd, ht = 680, 420
             self.w.geometry(f"{wd}x{ht}+{(l + r) // 2 - wd // 2}+{t + (b - t) // 5}")
             self.w.deiconify()
+            winapi.round_corners(self.w, border=0x003D3D3D)  # dark frame, rounded (Windows 11)
         self.w.lift()
         winapi.bring_to_front(self.w)
         self.w.after(60, lambda: (self.w.focus_force(), self.entry.focus_set()))

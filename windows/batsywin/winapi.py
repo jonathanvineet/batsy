@@ -181,6 +181,23 @@ def no_activate(tk_window) -> None:
         pass
 
 
+def round_corners(tk_window, dark: bool = True, border: int | None = None) -> None:
+    """Windows 11's own look for a window: rounded corners, dark title / frame, a hairline border. (Windows 10: no-op.)"""
+    if not IS_WIN:
+        return
+    try:
+        hwnd = user32.GetParent(tk_window.winfo_id()) or tk_window.winfo_id()
+        def put(attr: int, value: int) -> None:
+            v = ctypes.c_int(value)
+            dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        put(33, 2)                      # DWMWA_WINDOW_CORNER_PREFERENCE: DWMWCP_ROUND
+        put(20, 1 if dark else 0)       # DWMWA_USE_IMMERSIVE_DARK_MODE
+        if border is not None:
+            put(34, border)             # DWMWA_BORDER_COLOR (0x00BBGGRR)
+    except Exception:
+        pass
+
+
 def bring_to_front(tk_window) -> None:
     """Windows won't let a background app take focus; this is the allowed way (we're answering a hotkey)."""
     if not IS_WIN:

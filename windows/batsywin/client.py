@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
 import socket
 import urllib.error
 import urllib.parse
@@ -135,6 +136,20 @@ def note(text: str) -> str:
     if friend():  # into their own brain
         return call("/api/web/brain/add", "POST", {"text": text}).get("say") or "Remembered."
     return call("/api/brain", "POST", {"text": text}).get("say") or "Noted."
+
+
+def listening(body: dict) -> None:
+    """The talk key, mirrored on the laptop's overlay (fire and forget: never holds up talking). Not for friends."""
+    if friend():
+        return
+
+    def go():
+        try:
+            call("/api/mac/listening", "POST", body, timeout=3, quiet403=True)
+        except Exception:
+            pass
+
+    threading.Thread(target=go, daemon=True).start()
 
 
 def stop() -> None:
