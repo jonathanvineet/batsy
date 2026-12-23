@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 from batsy import activity
 from batsy.config import DATA_DIR, WORKSPACE
@@ -26,6 +27,12 @@ _warned: set[str] = set()
 _lock = threading.Lock()
 announce = None  # set by the app: speak a warning
 CFG = None       # set by the app
+
+
+def executable() -> str | None:
+    """Find Claude Code even when a desktop session omits ~/.local/bin from PATH."""
+    return shutil.which("claude") or (str(Path.home() / ".local" / "bin" / "claude")
+                                      if (Path.home() / ".local" / "bin" / "claude").exists() else None)
 
 
 def limits(cfg) -> dict:
@@ -261,7 +268,7 @@ def run(prompt: str, label: str, args: list[str] | None = None, cwd=WORKSPACE, t
     """Run `claude -p` and return its text answer. Logs exact usage and respects budgets.
     on_text(chunk) gets the answer as Claude writes it, so Batsy can start speaking at the first sentence."""
     cfg = cfg or CFG
-    exe = shutil.which("claude")
+    exe = executable()
     if not exe:
         return "Claude Code isn't installed. Run: npm install -g @anthropic-ai/claude-code, then claude to log in."
     if not force and cfg is not None:

@@ -9,7 +9,6 @@ import json
 import re
 import logging
 import os
-import shutil
 import subprocess
 import threading
 import time
@@ -263,7 +262,9 @@ class LocalBrain:
             for name, (desc, props, req) in LOCAL_TOOLS.items()
             if name in registry.tools or name in ("ask_claude", "look")  # these two are handled by the brain itself
         ]
-        self._claude_installed = bool(shutil.which("claude")) and cfg.get("local.auto_claude")
+        from batsy import claude_code
+
+        self._claude_installed = bool(claude_code.executable()) and cfg.get("local.auto_claude")
         self.skills = None            # SkillBook, set by the app
         self.last_skill_run: str | None = None
         self.last_doc = None          # (path, time) of the file worked on last, for follow-ups

@@ -102,14 +102,17 @@ def t_autostart(cfg):
 def t_ollama(cfg):
     import urllib.request
 
+    from batsy import llm_hosts
+
     base = cfg.get("local.url")
     tags = json.loads(urllib.request.urlopen(base + "/api/tags", timeout=5).read())
     names = [m["name"] for m in tags.get("models", [])]
     need(any(n.startswith(cfg.get("local.model")) for n in names), f"ollama pull {cfg.get('local.model')}")
     t = time.time()
-    body = json.dumps({"model": cfg.get("local.model"), "stream": False, "keep_alive": cfg.get("local.keep_alive"),
-                       "messages": [{"role": "user", "content": "Reply with one word: ready"}],
-                       "options": {"num_predict": 5}}).encode()
+    body = json.dumps(llm_hosts.prepare_chat(
+        {"model": cfg.get("local.model"), "stream": False, "keep_alive": cfg.get("local.keep_alive"),
+         "messages": [{"role": "user", "content": "Reply with one word: ready"}],
+         "options": {"num_predict": 5}})).encode()
     out = json.loads(urllib.request.urlopen(urllib.request.Request(base + "/api/chat", data=body,
                      headers={"Content-Type": "application/json"}), timeout=120).read())
     return f"replied {out['message']['content'].strip()[:20]!r} in {time.time() - t:.1f}s"

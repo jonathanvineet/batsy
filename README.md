@@ -248,6 +248,8 @@ Batsy lives on the Fedora laptop, but you mostly work at another computer. Witho
 
 The bar keeps the conversation, including what you said by voice. If Batsy asks a yes / no question you can type "yes" or "no" in the bar. With a file attached, Enter on its own sends the file; type a question and Batsy reads the file and answers it.
 
+While you hold the Windows talk key, the laptop overlay now mirrors the listening state and live microphone level; releasing or cancelling the recording clears it. The Windows answer card also has clearer listening and thinking indicators.
+
 ### Everything is customisable
 
 Open Settings from the bat in the menu bar or tray:

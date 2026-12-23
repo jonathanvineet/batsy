@@ -63,6 +63,8 @@ If you want a single `Batsy.exe` that doesn't need Python, run `build.ps1` after
 | `/note …` in the bar | | goes into your brain vault |
 | Copy an error | | a card offers to explain it. Click it and Batsy answers |
 
+While you hold the talk key, the laptop overlay mirrors the Windows app's listening state and live microphone level. Releasing the key or cancelling the recording clears the indicator. On the PC, the answer card shows a compact listening indicator and microphone-level bars, plus a progress indicator while Batsy is thinking.
+
 ## Customise everything (right-click the bat → Settings…)
 
 - **Talk key.**
@@ -74,7 +76,7 @@ If you want a single `Batsy.exe` that doesn't need Python, run `build.ps1` after
   - A mouse side button still does back / forward in a browser.
 - **How talking works.**
   - Hold the key while you talk, or press once to start and again to send.
-  - Set how short a press counts as a tap and is ignored.
+  - Set how short a press counts as a tap and is ignored. The default threshold is 0.15 seconds.
   - Esc cancels a recording.
 - **Shortcuts.** Every action:
   - Click **Change**, then press the new keys. Esc cancels and Backspace turns it off.

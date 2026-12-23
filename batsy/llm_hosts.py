@@ -63,11 +63,18 @@ def failed(cfg) -> None:
         _state["t"] = 0.0
 
 
+def prepare_chat(body: dict) -> dict:
+    """Keep Qwen 3 reasoning out of the separate thinking field, which Batsy does not speak."""
+    model = str(body.get("model") or "").split(":", 1)[0].lower()
+    return {**body, "think": False} if model.startswith("qwen3") else body
+
+
 def open_chat(cfg, body: dict, timeout: int = 300):
     """POST /api/chat to the best host; if the HP fails, once more on this laptop. Returns the open response."""
     import json
     import urllib.error
 
+    body = prepare_chat(body)
     base, own = best(cfg), cfg.get("local.url").rstrip("/")
     if "keep_alive" in body:  # the HP keeps it loaded for good; this laptop only for a while (its RAM)
         body = {**body, "keep_alive": -1 if base != own else cfg.get("local.keep_alive")}
@@ -127,7 +134,7 @@ def background_chat(cfg, body: dict, timeout: int = 600, tries: int = 6) -> str:
     import socket
     import urllib.parse
 
-    body = {**body, "stream": True}
+    body = prepare_chat({**body, "stream": True})
     for _ in range(tries):
         _wait_quiet()
         out, cut, done = "", False, False
