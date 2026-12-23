@@ -242,8 +242,11 @@ def t_quote(app, order: str, price: float):
       tags=r"add .*company|company order|new order|make an order", acts=True, needs=r"add|put|make|order|company|job")
 def t_company_add(app, what: str):
     from batsy.learning import norm
-    from batsy.shop import voice
+    from batsy.shop import orderflow, voice
 
+    if orderflow.customer_in(what):  # "this file for Bennett": a customer with an open order is named: it goes on THAT order, never a new one
+        who = orderflow.customer_in(what)["customer"]
+        return orderflow.attach_latest(app, who), True
     said = voice.handle(app, norm(f"add {what} to the company"))
     return (said or "I couldn't add that."), bool(said and said.lower().startswith("added"))
 
@@ -440,6 +443,26 @@ def t_printer(app, action: str):
 
 
 # --- trackers, to-dos, mail, memory ---------------------------------------------------------------------------------------
+@tool("led_lamp", "The colourful LED / neon strip lamp (Bluetooth, NOT the room light or the printer light): on, off, any colour, brightness, "
+      "moods (sunset, ocean, forest, fire, aurora, romantic, relax, focus, reading, movie, sleep, candle, gaming), the slow colour drift (its default), "
+      "its speed, or one of 110 built-in effects. For ANY colour or feeling described in words (a colour of a thing, a mood), work out the colour yourself and pass it as hex.",
+      {"command": _s("plain words: 'red', 'off', 'sunset', 'effect 12', '30 percent', 'next effect', 'slower', 'slow colours', 'surprise me'"),
+       "hex": _s("optional: an exact colour as #rrggbb when the request describes a colour or a thing (e.g. 'the colour of the sea at night' -> #0a2a6b)")},
+      ("command",), tags=r"led|neon|strip|lamp|colou?r|effect|rainbow|party|mood|ambient|glow|vibe|feel", acts=True)
+def t_led_lamp(app, command: str, hex: str = ""):
+    import re as _re
+
+    from batsy import ledlamp
+
+    m = _re.fullmatch(r"#?([0-9a-fA-F]{6})", (hex or "").strip())
+    if m:
+        h = m.group(1)
+        err = ledlamp.set_colour(app.cfg, tuple(int(h[k:k + 2], 16) for k in (0, 2, 4)))
+        return (f"The LED lamp didn't answer: {err}" if err else f"LED lamp set to #{h}."), True
+    said = ledlamp.handle(app, "led lamp " + command.lower().strip())
+    return (said or f"I couldn't turn '{command}' into something the LED lamp does. Try a colour, a mood, on/off, a brightness, or an effect number."), bool(said)
+
+
 @tool("tracker", "Things he keeps track of (a job or university application, a course, a project): their deadlines; start or stop tracking one. NOT for hackathons: those are on the hackathon radar (erp_hackathons: watch list).", {"action": _s("status | add | stop"), "name": _s("what it's called")}, ("action", "name"),
       tags=r"track|deadline|application|hackathon|due|submit|apply|registration|round", acts=True, needs=r"track|watch|follow|deadline|application|due|monitor|keep an eye")
 def t_tracker(app, action: str, name: str):

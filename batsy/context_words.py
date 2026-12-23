@@ -124,6 +124,7 @@ def _company_names() -> list[str]:
     for o in db.q("SELECT title FROM orders"):
         t = re.sub(r"^[A-Za-z]+'s set: ", "", o["title"]).replace(" turned", "")
         out += [re.sub(r"^\d+× ", "", p).strip() for p in t.split(",")]
+    out += [n.split()[0] for n in list(out) if " " in n and len(n.split()[0]) >= 4 and n[0].isupper()]  # "Bennett" as well as "Bennett Valentina"
     return [x for x in out if x and len(x) >= 3]
 
 
@@ -215,6 +216,7 @@ ALIASES = [
     (r"\b(?:come in|government|comment|comet|commute|commuted|commit in) and (push|pull)\b", r"commit and \1"),
     (r"\b(?:come in|government|comment|comet|commuted) (?:all|everything)\b", "commit all"),
     (r"\bprivate (?:model|mod|mold|mood)\b", "private mode"),
+    (r"\b(?:co|c o|s t l|stl) file\b", "STL file"),
     (r"\b(?:you can|can you) watch (?:again|me again)\b", "you can watch again"),
     (r"\bstart (?:the )?print(?:ing)? (?:the )?(?:latest|last) (?:place|plate|slice)\b", "print it"),
 ]
@@ -232,6 +234,12 @@ def correct(text: str) -> str:
     from batsy import heard
 
     text = heard.fix(text)  # "music had thirty buttons" -> "music at thirty percent"
+    try:
+        from batsy import understand
+
+        text = understand.resolve_slots(text)  # "a bannet order": the word beside "order" can only be a customer
+    except Exception as e:
+        log.debug("slots: %s", e)
     from rapidfuzz import fuzz
 
     from batsy.voice.topics import sound_key
@@ -267,6 +275,8 @@ def correct(text: str) -> str:
                     best = best or (n, size, 101)
                     continue
                 score = fuzz.ratio(key, k)
+                if size == 1 and core.lower() in _dictionary() and score < 92 and not (HINTS.get(n) and HINTS[n] & lower):
+                    continue  # an everyday word ("internal") is not swapped for a name that only nearly sounds like it
                 if score >= (80 if size == 1 and len(k) >= 5 else 92 if size == 1 else 86) and abs(len(key) - len(k)) <= 2 and (not best or score > best[2]):
                     best = (n, size, score)
             if best:
@@ -279,6 +289,13 @@ def correct(text: str) -> str:
             out.append(words[i])
             i += 1
     fixed = commands(" ".join(out))
+    try:
+        from batsy import understand
+
+        fixed = understand.repair(fixed)  # the shape of the sentence picks the verb; repeats teach confusions
+        understand.note(fixed)
+    except Exception as e:
+        log.debug("understand: %s", e)
     if fixed != text:
         log.info("heard (context): %s  ->  %s", text, fixed)
     return fixed

@@ -281,10 +281,11 @@ def fetch_models() -> None:
                     safe = re.sub(r"[^\w .()+-]", "_", n)[:120] or "model.stl"
                     src = d / safe
                     src.write_bytes(data)
-                    if src.suffix.lower() in (".stl", ".3mf", ".obj", ".step", ".stp"):
-                        quote.add_part(r["order_id"], safe, src=src, qty=1)
+                    from batsy.shop import intake
+
+                    res = intake.attach(r["order_id"], src, "website", "website")   # models, zips, reference photos: one door
+                    if res["ok"] and res["parts"] and not res["duplicate"]:
                         got.append(safe)
-                    # anything else (a reference photo) is only kept beside the models, never retried
                     db.run("INSERT OR IGNORE INTO web_files (sid, name, got) VALUES (?, ?, ?)", (r["sid"], n, time.time()))
                 except Exception:
                     log.exception("weborders: model %s of %s", n, r["code"])

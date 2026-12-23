@@ -341,9 +341,9 @@ def route(app, p: dict, method: str, path: str, q: dict, b: dict, h):
         from batsy import colorjob
 
         name = q.get("file", "")
-        f = next((x for x in colorjob.recent(24 * 30) if x.name == name), None)
+        f = next((x for x in colorjob.recent(24 * 30 * 60) if x.name == name), None)
         if path == "/api/shop/color/files":
-            return {"files": [{"name": x.name, "kb": x.stat().st_size // 1024, "t": int(x.stat().st_mtime)} for x in colorjob.recent(24 * 30)]}
+            return {"files": [{"name": x.name, "kb": x.stat().st_size // 1024, "t": int(x.stat().st_mtime)} for x in colorjob.recent(24 * 30 * 60)]}
         if not f:
             raise ValueError("that file isn't in the WhatsApp inbox")
         if path == "/api/shop/color/model":

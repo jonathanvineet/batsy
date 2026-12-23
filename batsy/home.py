@@ -92,9 +92,15 @@ def spot(n: str) -> bool | None:
     return sorted(found)[-1][1] if found else None
 
 
+PRINTER_LIGHT = re.compile(r"\b(?:(?:3d |the |my )?printers?|print(?:ing)? (?:room|bed))(?:'s)? (?=light|lamp)")
+
+
 def handle(app, n: str) -> str | None:
     if len(n.split()) <= 8:
         n = NIGHT_MODE.sub("night mode", n)
+    printer = bool(PRINTER_LIGHT.search(n))
+    if printer:  # "turn on the printer light": the same sentence about the printer's lamp (D4)
+        n = PRINTER_LIGHT.sub("", n)
     if ASK.match(n) or TOGGLE.match(n):
         on = off = None
     else:
@@ -106,7 +112,9 @@ def handle(app, n: str) -> str | None:
     ls = lights(app.cfg)
     if not ls:
         return "I don't have any lights set up. Add them under [home] lights in the config."
-    light = ls[0]
+    light = next((l for l in ls if ("printer" in l.name) == printer), None)
+    if light is None:
+        return "I don't have a printer light set up. Add it under [home.lights] in the config."
     if ask:
         st = light.state()
         return f"The {light.name} isn't answering." if st is None else f"The {light.name} is {'on' if st else 'off'}."
@@ -118,7 +126,7 @@ def handle(app, n: str) -> str | None:
         return f"The {light.name} isn't answering. Is the ESP32 powered and on the Wi-Fi?"
     if got != want:
         return f"I asked, but the {light.name} is still {'on' if got else 'off'}."
-    if "night mode" in n and want:
+    if "night mode" in n and want and not printer:
         return "Night mode. Light on."
     return f"{light.name.capitalize()} {'on' if want else 'off'}."
 
@@ -135,6 +143,8 @@ def clap(app) -> None:
         return
     _last_clap = time.time()
     for light in lights(app.cfg):
+        if "printer" in light.name:
+            continue  # claps are for the room light
         was = _known.get(light.name)
         if was is None:
             was = light.state()
@@ -166,7 +176,14 @@ def off_when_done_speaking(app) -> None:
             return
         app._lights_off_pending = None
         for light in lights(app.cfg):
-            light.set(False)
+            if "printer" not in light.name:  # good night: the printer's lamp stays as it is
+                light.set(False)
+        try:
+            from batsy import ledlamp
+
+            ledlamp.night_off(app.cfg)  # the LED lamp too: its colours stop drifting
+        except Exception:
+            log.exception("lamp off for the night")
 
     threading.Thread(target=wait, daemon=True, name="lights-off-now").start()
 
@@ -190,6 +207,13 @@ def off_after_conversation(app, quiet: float = 4, longest: float = 600) -> None:
             return
         app._lights_off_pending = None
         for light in lights(app.cfg):
-            light.set(False)
+            if "printer" not in light.name:  # good night: the printer's lamp stays as it is
+                light.set(False)
+        try:
+            from batsy import ledlamp
+
+            ledlamp.night_off(app.cfg)  # the LED lamp too: its colours stop drifting
+        except Exception:
+            log.exception("lamp off for the night")
 
     threading.Thread(target=wait, daemon=True, name="lights-off-later").start()

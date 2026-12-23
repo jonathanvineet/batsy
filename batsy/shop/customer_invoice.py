@@ -41,7 +41,7 @@ def _details(parts: list[dict]) -> list[dict]:
     try:
         from batsy import colorjob
 
-        files = {f.name.replace(" (1)", "").lower().replace("_", " "): f for f in colorjob.recent(24 * 90)}
+        files = {f.name.replace(" (1)", "").lower().replace("_", " "): f for f in colorjob.recent(24 * 90 * 60)}
     except Exception:
         colorjob, files = None, {}
     for p in parts:

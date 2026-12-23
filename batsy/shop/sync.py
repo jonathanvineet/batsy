@@ -253,7 +253,20 @@ def _marker(code: str) -> str:
     return f"[Batsy {code}]"
 
 
+_push_locks: dict = {}
+_push_locks_guard = threading.Lock()
+
+
 def push(oid: int) -> None:
+    """One push per order at a time: two at once (confirm, then a print linking) both found "no site order yet" and each made
+    one: two copies of Karuna's order on the board."""
+    with _push_locks_guard:
+        lock = _push_locks.setdefault(oid, threading.Lock())
+    with lock:
+        _push(oid)
+
+
+def _push(oid: int) -> None:
     if not enabled():
         _pending(add=oid)  # neither the site nor Supabase credentials right now: send it when one is back
         return
@@ -298,6 +311,7 @@ def push(oid: int) -> None:
             time.sleep(0.2 * (attempt + 1))  # the team edited the order between our read and write: read again
         else:
             raise OSError("the order kept changing underneath the update (conflict)")
+        db.set_setting(f"sync.sent.{oid}", send["status"])  # what the site was last told (pipeline.pull_status)
         from batsy.shop import erp
 
         erp.register_link(str(sid), oid)

@@ -277,9 +277,9 @@ function needCard(n, plate) {
   return items.length ? `<section class="card ${n.asks.length ? 'need' : ''}" aria-labelledby="h-need"><h2 id="h-need" class="lab">NEEDS YOU</h2><ul class="list">${items.join('')}</ul></section>` : '';
 }
 fetchers.home = async () => {
-  const [st, nd, shop, plate, light, me] = await Promise.all([api('/api/status'), api('/api/needs'), api('/api/shop/overview').catch(() => null), api('/api/plate').catch(() => null), api('/api/home').catch(() => null), store.get('name') ? null : fetch('/api/web/me').then(r => r.json()).catch(() => null)]);
+  const [st, nd, shop, plate, light, lamp, me] = await Promise.all([api('/api/status'), api('/api/needs'), api('/api/shop/overview').catch(() => null), api('/api/plate').catch(() => null), api('/api/home').catch(() => null), api('/api/lamp').catch(() => null), store.get('name') ? null : fetch('/api/web/me').then(r => r.json()).catch(() => null)]);
   if (me && me.name) store.set('name', me.name);
-  return {st, nd, shop, plate, light};
+  return {st, nd, shop, plate, light, lamp};
 };
 function tiles(light, b) {
   const on = light && light.on, known = light && light.on !== null && light.on !== undefined;
@@ -290,7 +290,21 @@ function tiles(light, b) {
     ${t(b.voice_muted ? 'on' : '', `data-quick="${b.voice_muted ? 'unmute yourself' : 'mute yourself'}"`, b.voice_muted ? 'mute' : 'sound', 'Voice', b.voice_muted ? 'Muted · tap to unmute' : 'On · tap to mute')}
     ${t('', 'data-stop', 'stop', 'Stop', 'Batsy')}</div>`;
 }
-function homeHtml({st, nd, shop, plate, light}) {
+function lampCard(l) {
+  if (!l || !l.lamp) return '';
+  l = l.lamp; const hex = '#' + (l.rgb || [255, 0, 0]).map(v => v.toString(16).padStart(2, '0')).join('');
+  const opts = Array.from({length: l.max_effect}, (_, i) => `<option value="${i + 1}" ${l.mode === i + 1 ? 'selected' : ''}>Effect ${i + 1}</option>`).join('');
+  const row = (label, inner) => `<label style="display:flex;align-items:center;gap:12px;margin-top:12px"><span class="dim small" style="width:78px">${label}</span>${inner}</label>`;
+  return `<section class="card" aria-labelledby="h-lamp"><h2 id="h-lamp" class="lab">LED LAMP</h2>
+    <button class="t ${l.on ? 'on' : ''}" data-lamp="${l.on ? 'off' : 'on'}" aria-pressed="${!!l.on}" style="width:100%">${ico('bulb')}<b>LED lamp</b><small>${l.on == null ? 'Tap to turn on' : l.on ? 'On · tap to turn off' : 'Off · tap to turn on'}</small></button>
+    ${row('Colour', `<input type="color" data-lamp-in="colour" value="${hex}" style="width:56px;height:36px">`)}
+    ${row('Brightness', `<input type="range" class="grow" min="1" max="100" value="${l.level || 100}" data-lamp-in="level">`)}
+    ${row('Speed', `<input type="range" class="grow" min="1" max="100" value="${l.speed || 50}" data-lamp-in="speed">`)}
+    ${row('Mood', `<select class="grow" data-lamp-in="scene"><option value="">${l.ambient ? (l.scene ? 'Mood…' : 'Slow colour drift') : 'Choose…'}</option><option value="ambient">Slow colour drift</option>${(l.scenes || []).map(s => `<option value="${s}" ${l.scene === s ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}</select>`)}
+    ${row('Effect', `<select class="grow" data-lamp-in="effect"><option value="">Built-in effects…</option>${opts}</select>`)}
+  </section>`;
+}
+function homeHtml({st, nd, shop, plate, light, lamp}) {
   const b = st.batsy || {}, m = shop && shop.month ? shop.month : null, p = st.printer || {};
   const on = p.printing || p.paused;
   const machines = (st.machines || []).filter(x => x.online).map(x => `<li><b class="grow">${esc(x.name)}</b><span class="dim small">CPU ${Math.round(x.cpu)}% · RAM ${Math.round(x.ram)}%</span></li>`).join('');
@@ -305,15 +319,26 @@ function homeHtml({st, nd, shop, plate, light}) {
     ${need}
     <div class="h2cols">
       <div class="h2main">${printerCard(p, shop)}${m ? `<a class="card strip" href="#company"><div><span>Profit · 30 d</span><b class="${m.profit < 0 ? 'bad' : 'good'}">${inr(m.profit)}</b></div><div><span>Owed to you</span><b>${inr(m.owed)}</b></div><div><span>Ready</span><b>${nd.ready.length}</b></div></a>` : ''}</div>
-      <div class="h2side">${music}<section class="card" aria-labelledby="h-up"><h2 id="h-up" class="lab">COMING UP</h2>${coming ? `<ul class="list">${coming}</ul>` : '<p class="empty">Nothing on the list.</p>'}</section>
+      <div class="h2side">${lampCard(lamp)}${music}<section class="card" aria-labelledby="h-up"><h2 id="h-up" class="lab">COMING UP</h2>${coming ? `<ul class="list">${coming}</ul>` : '<p class="empty">Nothing on the list.</p>'}</section>
         <details class="card"><summary><h2 class="lab" style="display:inline">SYSTEM</h2> <span class="dim small">${(st.machines || []).filter(x => x.online).length} online${fil ? ' · ' + esc(fil.colour) + ' ' + Math.round(fil.left_g) + ' g' : ''}</span></summary>
           ${machines ? `<ul class="list" style="margin-top:10px">${machines}</ul>` : '<p class="empty">No machines online.</p>'}</details></div>
     </div></div>`;
 }
+async function lampDo(what, value) {
+  try { const r = await api('/api/lamp', {what, value}, 40000); if (r.ok === false) toast(r.say); const cur = cacheGet('home'); if (cur && r.lamp) { cur.lamp = {ok: true, lamp: r.lamp}; cacheSet('home', cur); } } catch (err) { toast(err.message); }
+}
 function bindHome(v) {
+  v.onchange = async e => {
+    const i = e.target.closest('[data-lamp-in]'); if (!i) return;
+    if (!i.value) return;
+    if (i.dataset.lampIn === 'scene') await lampDo(i.value === 'ambient' ? 'ambient' : 'scene', i.value);
+    else await lampDo(i.dataset.lampIn, i.value);
+    delete v.dataset.sig; try { drawHome(v, await load('home')); } catch {}
+  };
   v.onclick = async e => {
     const b = e.target.closest('button, a'); if (!b) return;
     try {
+      if (b.dataset.lamp) { b.disabled = true; await lampDo(b.dataset.lamp); delete v.dataset.sig; try { drawHome(v, await load('home')); } catch {} return; }
       if (b.dataset.ans !== undefined) { const r = await api('/api/needs', {action: 'answer', id: b.dataset.ans === 'app' ? 'app' : +b.dataset.ans, yes: b.dataset.yes === '1'}); toast(r.say); return screens.home.refresh(); }
       if (b.dataset.heard !== undefined) { await api('/api/needs', {action: 'heard'}); return screens.home.refresh(); }
       if (b.dataset.cancelcall) { const r = await api('/api/calls', {action: 'cancel', t: +b.dataset.cancelcall}); toast(r.say); return screens.home.refresh(); }

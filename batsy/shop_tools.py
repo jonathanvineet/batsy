@@ -92,7 +92,7 @@ def t_color(app, action: str, value: str = "", number: int = 1, **kw):
         return (f"Made the internal invoice {pdf.stem} (DreamForge logo, job by part, making cost, profit, the split: cost ÷ 2 between DreamForge and "
                 f"Eucreate3D, profit ÷ 4 between Jonathan, Rehaan, Karan and Eucreate3D). It is attached in the chat." if acting.files is not None
                 else f"Made the internal invoice: {pdf}"), True
-    files = colorjob.recent(24 * 7)
+    files = colorjob.recent(24 * 7 * 60)
     if value:
         words = [w for w in value.lower().replace("_", " ").split() if len(w) > 2 and w not in {"the", "file", "files", "print", "set", "sets", "3mf"}]
         hit = [f for f in files if all(w in f.name.lower().replace("_", " ") for w in words)] if words else []

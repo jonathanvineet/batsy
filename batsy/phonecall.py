@@ -143,6 +143,21 @@ def _say_time(when) -> str:
     return f"{t} today" if days == 0 else f"{t} tomorrow" if days == 1 else f"{t} on {when.strftime('%A')}"
 
 
+def _auto_yes() -> bool:
+    """"Auto yes for now": DATA_DIR/auto_yes_calls holds the time until which calls need no yes/no (an hour at most, then
+    the question comes back by itself). Only calls; every other confirmation is unchanged."""
+    f = DATA_DIR / "auto_yes_calls"
+    try:
+        until = float(f.read_text().strip())
+    except (OSError, ValueError):
+        return False
+    if time.time() > until:
+        f.unlink(missing_ok=True)
+        return False
+    log.info("call: auto-yes is on for another %d min", (until - time.time()) / 60)
+    return True
+
+
 def _place(app, name: str, num: str, what: str, when=None) -> str:
     num = _dialable(num)
     if _busy.locked() and not when:
@@ -152,7 +167,7 @@ def _place(app, name: str, num: str, what: str, when=None) -> str:
     # A call is never placed without asking: said aloud AND shown as a yes / no card on the phone and website, however it
     # was asked (spoken: it asked nothing, waiting 90 s on the very thread running it; typed: it dialled at once). Only a
     # call to himself needs no yes. _confirm_now knows which thread it's on (the voice loop answers itself).
-    if num[-10:] != ME and not app._confirm_now(f"Call {name or 'the number'} on {spoken}{later}"
+    if num[-10:] != ME and not _auto_yes() and not app._confirm_now(f"Call {name or 'the number'} on {spoken}{later}"
                                                 + (f", to {what}" if what else "") + "?"):
         return "Okay, I won't call."
     if when:  # a call for later: kept, and made when its time comes (even after a restart)

@@ -166,5 +166,33 @@
   "why": "tool erp_sendfile failed: Not done: nothing he said asks for erp sendfile. Don't guess what he wants: answ",
   "when": "2026-12-21 21:39",
   "expect": {}
+ },
+ {
+  "id": "auto-1797956858",
+  "say": "Attach it to Bennett order.",
+  "why": "tool erp_sendfile failed: Not done: nothing he said asks for erp sendfile. Don't guess what he wants: answ",
+  "when": "2026-12-22 21:57",
+  "expect": {}
+ },
+ {
+  "id": "auto-1797956891",
+  "say": "Uh slice iron-man-mark-iii three uh with point one two layer height and then I want it in a very detailed manner. Uh I want uh three supports.",
+  "why": "tool company_add failed: Not done: nothing he said asks for company add. Don't guess what he wants: answe",
+  "when": "2026-12-22 21:58",
+  "expect": {}
+ },
+ {
+  "id": "auto-1798025249",
+  "say": "Mark where the artifact and then do it.",
+  "why": "tool company_deliver failed: Not done: nothing he said asks for company deliver. Don't guess what he wants: a",
+  "when": "2026-12-23 16:57",
+  "expect": {}
+ },
+ {
+  "id": "auto-1798025477",
+  "say": "Open Bennett Order.",
+  "why": "tool command failed: No command matched 'open order PD-2612-010'.",
+  "when": "2026-12-23 17:01",
+  "expect": {}
  }
 ]

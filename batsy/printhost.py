@@ -79,6 +79,23 @@ def alive(st: dict) -> bool:
     return st.get("state") in ("printing", "paused", "starting") and time.time() - (st.get("t") or 0) < 30
 
 
+def verify(st: dict) -> bool | None:
+    """Ask the HP itself whether the print's process is alive: True / False, or None when the HP can't be reached right now
+    (a flaky link is not a dead print: it marked a healthy print "failed" three times at 22:40 on 2026-12-21)."""
+    try:
+        pid = int(st.get("pid"))
+    except (TypeError, ValueError):
+        return None
+    try:
+        cp = _ssh(f"kill -0 {pid} 2>/dev/null && echo alive || echo dead", timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if cp.returncode != 0:
+        return None
+    out = (cp.stdout or "").strip()
+    return True if out == "alive" else False if out == "dead" else None
+
+
 def mirror() -> None:
     """Every 2 s: the HP's print status into this laptop's (with the G-code path as it is here)."""
     from batsy import printstream
@@ -112,6 +129,10 @@ def _stop_local_streams() -> None:
     import os
     import signal
 
+    if any(Path("/dev").glob("ttyUSB*")) or any(Path("/dev").glob("ttyACM*")):
+        # this machine HAS the printer's cable (the HP: the standby Batsy that starts while the laptop is down): the streamer
+        # here is the one printing. It killed a print at 21:59 on 2026-12-21 (the standby "stopped the old streamer").
+        return
     for d in Path("/proc").iterdir():
         if not d.name.isdigit() or int(d.name) == os.getpid():
             continue

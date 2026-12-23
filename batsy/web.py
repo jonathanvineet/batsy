@@ -573,7 +573,13 @@ def live(app, p: Person) -> dict:
                         home._known[l.name] = st
                 threading.Thread(target=_ask, daemon=True, name="light-state").start()
             out["controls"] = {"voice_muted": time.time() < app.speaker.muted_until, "mic_muted": time.time() < getattr(app, "muted_mic_until", 0.0),
-                               "volume": round(app.speaker.volume * 100), "has_light": bool(ls), "light": home._known.get(ls[0].name) if ls else None}
+                               "volume": round(app.speaker.volume * 100), "has_light": bool(ls), "light": home._known.get(ls[0].name) if ls else None,
+                               "has_printer_light": any("printer" in l.name for l in ls),
+                               "printer_light": next((home._known.get(l.name) for l in ls if "printer" in l.name), None)}
+            from batsy import ledlamp
+
+            if ledlamp.configured(app.cfg):  # the Bluetooth LED lamp (it never answers: this is what Batsy last told it)
+                out["controls"]["lamp"] = ledlamp.status()
         except Exception as e:
             log.debug("controls: %s", e)
     else:
@@ -694,9 +700,17 @@ def remote_action(app, body: dict) -> dict:
              "state": "is the light on"}.get(body.get("what", ""))
         if not w:
             return {"ok": False, "say": "Unknown."}
+        pr = body.get("which") == "printer"
+        if pr:
+            w = w.replace("the light", "the printer light")
         ls = home.lights(app.cfg)
         said = home.handle(app, w)
-        return {"ok": True, "say": said or "Done.", "light": (ls[0].state() if ls else None)}
+        pick = next((l for l in ls if ("printer" in l.name) == pr), None)
+        return {"ok": True, "say": said or "Done.", "light": (pick.state() if pick else None)}
+    if a == "lamp":  # the Bluetooth LED lamp (also the phone app's /api/lamp)
+        from batsy import ledlamp
+
+        return ledlamp.api(app.cfg, body)
     if a == "self":  # the self-control buttons: the same commands as saying them (batsy/selfctl.py)
         from batsy import selfctl
 
@@ -711,6 +725,12 @@ def remote_action(app, body: dict) -> dict:
 
 
 def start(app) -> None:
+    try:
+        from batsy import ledlamp
+
+        ledlamp.start(app)  # the LED lamp picks its slow colour drift up again
+    except Exception:
+        log.exception("ledlamp start")
     threading.Thread(target=_reminder_loop, args=(app,), daemon=True, name="web-reminders").start()
     with _lock, _db():
         pass

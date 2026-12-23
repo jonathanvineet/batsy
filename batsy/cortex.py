@@ -22,6 +22,11 @@ from batsy import cortex_tools as T
 from batsy import focus, groq, persona, world
 
 log = logging.getLogger("batsy.cortex")
+# Tools that reach other people or can't be undone keep the "his words must ask for it" check (a garbled sentence once cancelled a
+# call). Everything else (slicing, attaching, quoting, order work, reminders) is chosen by what he MEANS, whatever words the
+# microphone gave: a keyword check refused "slice it" whenever the words were a little off.
+OUTWARD = {"call_person", "call_cancel", "erp_sendfile", "erp_customer_reply", "erp_social", "erp_instagram", "erp_leads",
+           "erp_followup", "erp_site", "company_deliver", "company_paid", "mail_link", "mac", "erp_supply", "erp_hackathons"}
 MAX_STEPS = 5
 MODEL = os.environ.get("BATSY_CORTEX_MODEL") or None  # (None: groq.py's order; the eval can compare models)
 
@@ -115,9 +120,35 @@ def think(app, text: str, source: str = "voice", abort=None, status=None) -> dic
             mem = ""
         if mem:
             ctx += "\n\n" + mem
+        try:  # what is going on in the shop right now, so "it", "that file", "the Bennett order" mean something
+            from batsy.shop import orderflow
+
+            situ = orderflow.situation()
+            if situ:
+                ctx += "\n\n" + situ
+        except Exception:
+            log.debug("situation", exc_info=True)
     except Exception:
         log.exception("cortex context")
         return None
+    m_att = re.match(r"(?i)\W*(?:please\s+)?(?:(?:attach|add|put|link)\s+(?:it|that|this|the (?:file|model|stl)|[\w.-]+\.\w{3,4})\s+(?:to|on|onto)\s+(?:the\s+)?(?P<a>[\w .'-]{2,30}?)(?:'s)?\s+order|(?:i(?:'ve| have)?\s+sent\s+(?:an?\s+|the\s+)?[\w ]{0,12}file,?\s+)?(?:that|this|it)(?:\s+is|'s)?\s+(?:the file\s+)?for\s+(?:an?\s+|the\s+)?(?P<b>[\w .'-]{2,30}?)(?:'s)?\s+order|i(?:'ve| have)?\s+sent\s+(?:an?\s+|the\s+)?[\w ]{0,12}file,?\s+(?:that|which)\s+is\s+for\s+(?:an?\s+|the\s+)?(?P<c>[\w .'-]{2,30}?)(?:'s)?\s+order)\W*$", text or "")
+    if m_att:   # "attach it to Bennett's order": onto THAT customer's open order, never a new order (it made one once)
+        try:
+            from batsy.shop import orderflow
+
+            receipt = orderflow.attach_latest(app, m_att.group("a") or m_att.group("b") or m_att.group("c"))
+            return {"text": _speakable(receipt), "tools": [f"orderflow.attach_latest -> {receipt[:60]}"], "spoke": False}
+        except Exception:
+            log.exception("cortex: attach shortcut")
+    if re.search(r"(?i)\bslice\b", text or ""):   # "slice it point one two layer height, three supports, 12 cm tall": the settings go on the file's part
+        try:
+            from batsy.shop import orderflow
+
+            receipt = orderflow.set_slice(app, text)
+            if receipt:
+                return {"text": _speakable(receipt), "tools": [f"orderflow.set_slice -> {receipt[:60]}"], "spoke": False}
+        except Exception:
+            log.exception("cortex: slice settings shortcut")
     m_ord = re.match(r"(?i)\s*(?:please\s+)?slice\s+(?:in\s+|the\s+)?([\w .'-]{2,40}?)(?:'s)?\s+order\W*$", text or "")
     if m_ord:   # "slice Henrita's order": the order's own model, no guessing and no asking which file (the AI kept asking)
         try:
@@ -192,7 +223,7 @@ def think(app, text: str, source: str = "voice", abort=None, status=None) -> dic
                 status(f"Running {name.replace('_', ' ')}")
             args = T.fix_args(name, args, text)
             tl0 = T.TOOLS.get(name)
-            if tl0 and tl0.needs and not re.search(tl0.needs, text, re.I):
+            if tl0 and tl0.needs and name in OUTWARD and not re.search(tl0.needs, text, re.I):
                 receipt, ok = (f"Not done: nothing he said asks for {name.replace('_', ' ')}. Don't guess what he wants: "
                                "answer or ask him.", False)
             elif tl0 and tl0.acts and name != "command" and INFO_Q.match(text.strip()) and not re.search(

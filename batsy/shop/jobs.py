@@ -431,9 +431,15 @@ def _alive(pid) -> bool:
 
 def watch(app) -> None:
     def loop():
+        n = 0
         while True:
             try:
                 check(app)
+                n += 1
+                if n % 10 == 0:   # every half-minute: everything that can drift is brought back in line (pipeline.py)
+                    from batsy.shop import pipeline
+
+                    pipeline.reconcile(app)
             except Exception:
                 log.exception("shop watcher")
             time.sleep(3)
@@ -465,6 +471,16 @@ def _finish_part(part: dict, gcode_name: str) -> None:
         log.exception("jobs: finishing the part from its print")
 
 
+def customer_unnotified(order_id: int) -> bool:
+    """True for a website order whose customer hasn't been told it is confirmed: confirming it WhatsApps them "your order is
+    confirmed at ₹… and queued". Only a person's say-so (confirm_order, the board) may do that, never a print starting."""
+    try:
+        w = db.one("SELECT confirmed_sent, closed FROM web_orders WHERE order_id = ?", (order_id,))
+    except Exception:
+        return False
+    return bool(w and not w["confirmed_sent"] and not w["closed"])
+
+
 def adopt(who: str = "Batsy") -> dict | None:
     """A print started from the app or by voice (not from the queue) that matches a part of an open order: that
     order is confirmed, its parts queued, and this print becomes the running job of that part."""
@@ -478,9 +494,11 @@ def adopt(who: str = "Batsy") -> dict | None:
     for part in db.q("SELECT p.*, o.status AS ostatus FROM parts p JOIN orders o ON o.id = p.order_id "
                      "WHERE o.status IN ('quote', 'confirmed', 'printing') ORDER BY p.id"):
         pn = (part["name"] or "").strip().lower()
-        if len(pn) < 4 or pn not in name:
+        if len(pn) < 5 or pn in ("part", "parts", "model", "plate", "print", "object", "design", "custom") or pn not in name:
             continue
         if part["ostatus"] == "quote":
+            if customer_unnotified(part["order_id"]):
+                continue  # confirming would WhatsApp the customer; a print must never do that by itself
             confirm(part["order_id"], who)
         j = db.one("SELECT * FROM jobs WHERE part_id = ? AND status IN ('waiting', 'ready', 'slicing') ORDER BY id LIMIT 1", (part["id"],))
         if not j:
@@ -517,6 +535,12 @@ def check(app=None) -> None:
     if state in ("done", "failed", "cancelled"):
         close(r["id"], state, st, app=app)
     elif not _streaming(st) and time.time() - r["started"] > 30:
+        from batsy import printhost
+
+        if printhost.enabled():   # the status here went stale: ask the HP itself before calling a print dead
+            alive = printhost.verify(st)
+            if alive is True or (alive is None and time.time() - (st.get("t") or 0) < 900):
+                return   # it is printing (or the link is down for a moment): not failed
         close(r["id"], "failed", st, error="The print process ended without finishing.", app=app)
 
 

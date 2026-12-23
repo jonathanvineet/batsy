@@ -917,6 +917,29 @@ async function glance() {
 const _live = loaders.live; loaders.live = async function () { await _live(); glance(); setBadge('live', $('#confirms')?.children.length || 0); };
 setInterval(() => { if (!document.hidden && me?.owner) everything(true).catch(() => {}); }, 60000);
 
+// the Bluetooth LED lamp: a switch, a colour, brightness, speed and its ~110 built-in effects
+function lampCard(l) {
+  const hex = '#' + (l.rgb || [255, 0, 0]).map(v => v.toString(16).padStart(2, '0')).join('');
+  const opts = Array.from({length: l.max_effect}, (_, i) => `<option value="${i + 1}" ${l.mode === i + 1 ? 'selected' : ''}>Effect ${i + 1}</option>`).join('');
+  return `<div class="q lamp" style="grid-column:1/-1;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <button type="button" class="q ${l.on ? 'on' : ''}" data-lamp="${l.on ? 'off' : 'on'}" aria-pressed="${!!l.on}">${svg('bulb')}<span>LED lamp</span><i>${l.on == null ? '?' : l.on ? 'on' : 'off'}</i></button>
+    <label>Colour <input type="color" data-lamp-in="colour" value="${hex}"></label>
+    <label>Brightness <input type="range" min="1" max="100" value="${l.level || 100}" data-lamp-in="level"></label>
+    <label>Speed <input type="range" min="1" max="100" value="${l.speed || 50}" data-lamp-in="speed"></label>
+    <label>Mood <select data-lamp-in="scene"><option value="">${l.ambient ? (l.scene ? 'Mood…' : 'Slow colour drift') : 'Choose…'}</option><option value="ambient">Slow colour drift</option>${(l.scenes || []).map(s => `<option value="${s}" ${l.scene === s ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}</select></label>
+    <label>Effect <select data-lamp-in="effect"><option value="">Built-in effects…</option>${opts}</select></label>
+  </div>`;
+}
+async function lampDo(what, value) {
+  try { const r = await api('/api/web/remote', {action: 'lamp', what, value}, 40000); if (!r.ok) toast(r.say); } catch (x) { toast(x.message); }
+}
+$('#c-controls').addEventListener('change', e => {
+  const i = e.target.closest('[data-lamp-in]'); if (!i) return;
+  if (!i.value) return;
+  if (i.dataset.lampIn === 'scene') return lampDo(i.value === 'ambient' ? 'ambient' : 'scene', i.value);
+  lampDo(i.dataset.lampIn, i.value);
+});
+
 // the switches: light, voice, microphone, volume (they used to hide in Remote)
 function controls(c) {
   if (!c) return; $('#c-controls').hidden = false;
@@ -924,16 +947,20 @@ function controls(c) {
   const a = (attr, icon, label) => `<button type="button" class="q" ${attr} title="${label}">${svg(icon)}<span>${label}</span></button>`;
   $('#controls').innerHTML = [
     c.has_light ? t('light', 'bulb', 'Light', c.light, c.light == null ? '?' : c.light ? 'on' : 'off') : '',
+    c.has_printer_light ? t('plight', 'bulb', 'Printer light', c.printer_light, c.printer_light == null ? '?' : c.printer_light ? 'on' : 'off') : '',
     t('voice', 'speaker', 'Voice', !c.voice_muted, c.voice_muted ? 'muted' : 'on'),
     t('mic', 'mic', 'Listening', !c.mic_muted, c.mic_muted ? 'off' : 'on'),
     `<span class="q vol" title="Volume"><button type="button" data-vol="quieter" aria-label="Quieter">−</button><span>${c.volume}%</span><button type="button" data-vol="louder" aria-label="Louder">+</button></span>`,
     c.has_light ? a('data-night="1"', 'moon', 'Night mode') : '', a('data-stop="1"', 'stop', 'Stop talking'),
+    c.lamp ? lampCard(c.lamp) : '',
   ].join('');
 }
 $('#c-controls').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.lamp) { b.disabled = true; await lampDo(b.dataset.lamp); b.disabled = false; return loaders.live(); }
   let body;
   if (b.dataset.sw === 'light') body = {action: 'light', what: b.classList.contains('on') ? 'off' : 'on'};
+  else if (b.dataset.sw === 'plight') body = {action: 'light', which: 'printer', what: b.classList.contains('on') ? 'off' : 'on'};
   else if (b.dataset.sw === 'voice') body = {action: 'self', what: b.classList.contains('on') ? 'mute' : 'unmute'};
   else if (b.dataset.sw === 'mic') body = {action: 'self', what: b.classList.contains('on') ? 'mic_off' : 'mic_on'};
   else if (b.dataset.vol) body = {action: 'self', what: b.dataset.vol};

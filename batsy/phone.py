@@ -1390,6 +1390,10 @@ def _handler(hub: Hub):
                 return self._send(200, {k: v for k, v in (last or {}).items() if k not in ("gcode", "paths", "preview")})
             if self.path.startswith("/api/home"):
                 return self._send(200, hub.home_action("state"))
+            if self.path.startswith("/api/lamp"):  # the Bluetooth LED lamp: what Batsy last told it
+                from batsy import ledlamp
+
+                return self._send(200, ledlamp.api(hub.cfg, {}) if ledlamp.configured(hub.cfg) else {"ok": False, "say": "No lamp is set up."})
             self._send(404, {"error": "no such thing"})
 
         def do_POST(self):
@@ -1550,6 +1554,10 @@ def _handler(hub: Hub):
                     return self._send(200, hub.pc_action(str(body.get("action", ""))))
                 if self.path == "/api/home":
                     return self._send(200, hub.home_action(str(body.get("action", ""))))
+                if self.path == "/api/lamp":
+                    from batsy import ledlamp
+
+                    return self._send(200, ledlamp.api(hub.cfg, body) if ledlamp.configured(hub.cfg) else {"ok": False, "say": "No lamp is set up."})
                 if self.path == "/api/push/subscribe":
                     from batsy import push
 

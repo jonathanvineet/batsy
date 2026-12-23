@@ -39,7 +39,12 @@ def orders_find(app, actor, ref: str = "", status: str = "", limit: int = 20, **
         if bad:
             return bad
         full = jobs.order(o["id"], money=actor["role"] == "admin")
-        return receipt("completed", f"{o['code']} {o['title']}: {o['status']}, owed ₹{_owed(o):g}.", record=full)
+        who = ""
+        if actor["role"] == "admin":  # the admin may ask "Megha's number": it is in the customer's record
+            c = (full.get("customer") or {}) if isinstance(full, dict) else {}
+            if c.get("name") or c.get("phone"):
+                who = f" Customer: {c.get('name') or '?'}" + (f", phone {c['phone']}" if c.get("phone") else ", no phone saved") + "."
+        return receipt("completed", f"{o['code']} {o['title']}: {o['status']}, owed ₹{_owed(o):g}.{who}", record=full)
     real = {"quote", "confirmed", "printing", "ready", "delivered", "cancelled"}
     want = [x.strip().lower() for x in (status or "").split(",") if x.strip()]
     if not want or not set(want) <= real or {"pending", "open", "active", "ongoing", "current"} & set(want):
@@ -406,12 +411,16 @@ def quote_model(app, actor, ref: str = "", path: str = "", qty: int = 1, options
     src = Path(path).expanduser()
     if not src.is_file():
         return receipt("failed", f"No file at {path}.", issues=["no_file"])
-    try:
-        part = quote.add_part(o["id"], src.name, src=src, options=options, qty=qty)
-    except ValueError as e:
-        return receipt("failed", str(e), issues=["bad_file"])
+    from batsy.shop import intake
+
+    got = intake.attach(o["id"], src, actor["name"], "chat", qty=qty, options=options)
+    if not got["ok"]:
+        return receipt("failed", got["say"], issues=["bad_file"])
     erp.remember("order", o["id"])
-    return receipt("queued", f"{part['name']} attached to {o['code']}. Slicing carries on in the background and does NOT hold anything up: "
+    if not got["parts"]:   # a picture or a G-code, or a model that was already on the order
+        return receipt("completed", got["say"], record={"order": o["id"], "kind": got["kind"]})
+    part = got["parts"][0]
+    return receipt("queued", f"{got['say']} Slicing carries on in the background and does NOT hold anything up: "
                    "the order can be confirmed right now (erp_orders confirm_order), and if they asked to confirm, do it in this same turn.",
                    record={"part": part["id"], "order": o["id"]})
 

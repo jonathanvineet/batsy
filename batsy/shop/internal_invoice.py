@@ -42,7 +42,7 @@ def numbers(order: dict) -> dict:
     parts_db = order.get("parts") or []
     qty = max((p.get("qty") or 1) for p in parts_db) if parts_db else 1
     files = {}
-    for f in colorjob.recent(24 * 90):
+    for f in colorjob.recent(24 * 90 * 60):
         files.setdefault(f.name.replace(" (1)", "").lower(), f)
     rows, calc, skipped = [], [], []
     for p in parts_db:

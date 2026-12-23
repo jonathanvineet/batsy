@@ -35,6 +35,13 @@ FILAMENT_TEMPS = {"PLA": (200, 60), "PETG": (235, 75), "ABS": (240, 95), "ASA": 
 
 
 # --- options -> OrcaSlicer ----------------------------------------------------------------------------------------
+ORCA_OK = {"resolution", "ironing_type", "top_shell_layers", "bottom_shell_layers", "wall_loops", "support_speed",
+           "inner_wall_speed", "sparse_infill_speed", "outer_wall_acceleration", "default_acceleration", "enable_arc_fitting", "support_style",
+           "support_threshold_angle", "support_base_pattern_spacing", "tree_support_branch_diameter", "tree_support_wall_count",
+           "tree_support_tip_diameter", "tree_support_brim_width", "support_on_build_plate_only", "support_critical_regions_only", "outer_wall_speed", "seam_position", "slow_down_layer_time", "support_interface_top_layers", "inner_wall_acceleration", "sparse_infill_acceleration",
+           "internal_solid_infill_speed", "support_top_z_distance", "brim_width"}
+
+
 def clean_options(o: dict | None) -> dict:
     o = dict(o or {})
     out = {"material": str(o.get("material") or "PLA").upper(), "color": str(o.get("color") or "")[:40]}
@@ -59,6 +66,10 @@ def clean_options(o: dict | None) -> dict:
             out[k] = o[k]
     if o.get("orient") in ("as_sent", "auto"):
         out["orient"] = o["orient"]
+    if isinstance(o.get("orca"), dict):  # a few raw slicer settings said by hand (speed vs detail): only these are accepted
+        ok = {k: str(v) for k, v in o["orca"].items() if k in ORCA_OK}
+        if ok:
+            out["orca"] = ok
     if o.get("process"):
         out["process"] = str(o["process"])[:60]
     if o.get("notes"):
@@ -83,6 +94,9 @@ def to_slicer(o: dict) -> tuple[str | None, dict, dict]:
         p.update(brim_type=["outer_only"], brim_width=["5"])
     elif o.get("brim") == "off":
         p["brim_type"] = ["no_brim"]
+    for k, v in (o.get("orca") or {}).items():
+        if k in ORCA_OK:
+            p[k] = [str(v)]
     f: dict = {}
     mat = o.get("material", "PLA")
     if mat != "PLA" and mat in FILAMENT_TEMPS:  # PLA keeps your tested temperature (slicer.settings nozzle_temp)
@@ -102,7 +116,7 @@ def to_slicer(o: dict) -> tuple[str | None, dict, dict]:
 def slice_key(part: dict, per_plate: int = 1) -> str:
     o = part.get("options") or {}
     relevant = {k: o.get(k) for k in ("material", "layer_height", "infill", "walls", "supports", "brim", "scale_pct",
-                                      "orient", "process")}
+                                      "orient", "process", "orca")}
     return hashlib.sha1(json.dumps([part["file"], relevant, per_plate], sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -112,6 +126,29 @@ def safe_name(name: str) -> str:
     stem, suf = Path(name).stem, Path(name).suffix.lower()
     stem = re.sub(r"[^A-Za-z0-9 ._-]+", "_", stem).strip(" ._") or "model"
     return f"{stem[:80]}{suf}"
+
+
+def digest(path: Path) -> str:
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def same_file(order_id: int, path: Path) -> dict | None:
+    """The part of this order that already holds exactly this file (by content), if any."""
+    try:
+        size, want = path.stat().st_size, None
+        for p in db.q("SELECT * FROM parts WHERE order_id = ? AND file != ''", (order_id,)):
+            other = Path(p["file"])
+            if other != path and other.is_file() and other.stat().st_size == size:
+                want = want or digest(path)
+                if digest(other) == want:
+                    return p
+    except OSError:
+        pass
+    return None
 
 
 def add_part(order_id: int, filename: str, stream=None, length: int = 0, src: Path | None = None,
@@ -138,6 +175,11 @@ def add_part(order_id: int, filename: str, stream=None, length: int = 0, src: Pa
                     break
                 f.write(chunk)
                 left -= len(chunk)
+    same = same_file(order_id, dest)
+    if same:   # the same model sent twice (a customer's upload and the one in the group): one part, not two
+        dest.unlink(missing_ok=True)
+        same["duplicate"] = True
+        return same
     now = time.time()
     pid = db.insert("parts", order_id=order_id, name=Path(name).stem.replace("_", " "), file=str(dest),
                     qty=max(1, int(qty or 1)), options=clean_options(options), status="new", created=now, updated=now)
@@ -180,7 +222,34 @@ def _mesh_file(part: dict) -> Path:
             m.apply_scale(pct / 100)
             m.export(str(out))
         f = out
-    return f
+    return _lighter(f)
+
+
+MAX_FACES = 700_000   # beyond this a mesh is finer than the nozzle can print, and every extra triangle is another tiny move (1.5M: 28 h, 3.5M: 30 h)
+
+
+def _lighter(f: Path) -> Path:
+    """A huge mesh (a 174 MB figure has 3.5 million triangles) is simplified to MAX_FACES, in a copy beside the original, which
+    stays untouched. Only big STL files are looked at; everything else comes back as it is."""
+    try:
+        if f.suffix.lower() != ".stl" or f.stat().st_size < 60_000_000:
+            return f
+        out = f.with_name(f"{f.stem} @{MAX_FACES // 1000}k.stl")
+        if out.exists():
+            return out
+        import trimesh
+
+        m = trimesh.load(str(f), force="mesh")
+        if len(m.faces) <= MAX_FACES:
+            return f
+        before = len(m.faces)
+        m = m.simplify_quadric_decimation(face_count=MAX_FACES)
+        m.export(str(out))
+        log.info("quote: %s simplified from %d to %d triangles (%s)", f.name, before, len(m.faces), out.name)
+        return out
+    except Exception as e:
+        log.warning("quote: couldn't simplify %s (%s): slicing it as it is", f.name, e)
+        return f
 
 
 def grams_per_hour(layer_height: float = 0.2) -> float:
@@ -247,6 +316,8 @@ def estimate(part_id: int) -> dict:
 _work: "queue.Queue[tuple[int, int]]" = queue.Queue()
 _started = False
 _start_lock = threading.Lock()
+_queued: set = set()
+_queued_lock = threading.Lock()
 
 
 def _ensure_worker() -> None:
@@ -262,9 +333,20 @@ def queue_slice(part_id: int, per_plate: int = 1, for_job: int | None = None) ->
     if not p or not p.get("file"):
         return
     _ensure_worker()
+    item = (part_id, per_plate if for_job else 1, for_job or 0)
+    with _queued_lock:
+        if item in _queued:
+            return  # the same slice is already waiting or running: asking again only repeats it
+        _queued.add(item)
+    sl = p.get("slice") or {}
+    if for_job is None and sl.get("key") and sl["key"] == slice_key(p, 1) and p["status"] != "failed":
+        with _queued_lock:
+            _queued.discard(item)
+        db.update("parts", part_id, status="sliced")  # it already has exactly this slice
+        return
     if for_job is None and p["status"] != "failed":
         db.update("parts", part_id, status="slicing", updated=time.time())
-    _work.put((part_id, per_plate if for_job else 1, for_job or 0))
+    _work.put(item)
 
 
 def _worker() -> None:
@@ -274,6 +356,9 @@ def _worker() -> None:
             slice_now(part_id, per_plate, job_id or None)
         except Exception:
             log.exception("shop slicing part %s", part_id)
+        finally:
+            with _queued_lock:
+                _queued.discard((part_id, per_plate, job_id))
 
 
 def slice_now(part_id: int, per_plate: int = 1, job_id: int | None = None) -> dict:

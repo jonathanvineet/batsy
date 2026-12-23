@@ -854,6 +854,8 @@ class Batsy:
             kind, title = "open", "Open"
         if hot := re.search(r"\bthe (laptop|pc) is running hot at (\d+)", low):  # the phone jumps to that temperature
             kind, extra = "temp", {"machine": hot[1], "temp": int(hot[2])}
+        if not hasattr(self, "events"):   # an announcement before __init__ got that far crashed the monitors thread (35 times in the log)
+            self.events = []
         self.events = (self.events + [{"id": (self.events[-1]["id"] + 1) if self.events else int(time.time()),
                                        "t": time.time(), "kind": kind, "title": title, "text": text, **extra}])[-20:]
 
@@ -1429,7 +1431,9 @@ class Batsy:
             self._route = "instant"
             self._reply(said)
             return True
-        said = home.handle(self, n) if self._may("home") else None  # "turn on the light", "night mode": the ESP32
+        from batsy import ledlamp
+
+        said = (ledlamp.handle(self, n) or home.handle(self, n)) if self._may("home") else None  # "turn on the light", "night mode": the ESP32
         if said is not None:
             self._route = "instant"
             self._took("home")
