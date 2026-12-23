@@ -16,6 +16,7 @@ final class SpaceModel: ObservableObject {
     @Published var shop: [String: Any] = [:]       // the company: /api/shop/overview
     @Published var orders: [[String: Any]] = []    // open orders and quotes
     @Published var confirmPrint: Int?              // a queued job waiting for "bed clear?"
+    @Published var camera: NSImage?                // the printer camera's newest picture
     var shopAt = Date.distantPast
 }
 
@@ -95,6 +96,11 @@ final class Space: NSObject, NSWindowDelegate {
             await MainActor.run {
                 if let s { self.model.status = s }
                 self.model.connected = s != nil
+            }
+            if let u = try? Batsy.shared.url("/api/camera/frame"),
+               let (d, r) = try? await URLSession.shared.data(from: u),
+               (r as? HTTPURLResponse)?.statusCode == 200, let img = NSImage(data: d) {
+                await MainActor.run { self.model.camera = img }
             }
             // the company changes slowly: every 6 s is plenty
             guard Date().timeIntervalSince(model.shopAt) > 6 else { return }
@@ -211,7 +217,7 @@ private func clock(_ t: Double) -> String {
 }
 
 /// The palette: System Settings' icon colours, one per kind of thing, and nothing else coloured.
-private enum Tint {
+enum Tint {
     static let batsy = Color(red: 0.55, green: 0.52, blue: 0.62)
     static let today = Color(red: 1.0, green: 0.27, blue: 0.23)
     static let printer = Color(red: 1.0, green: 0.58, blue: 0.0)
@@ -232,38 +238,47 @@ struct SpaceView: View {
     private var s: [String: Any] { model.status }
     private var batsy: [String: Any] { dict(s["batsy"]) }
 
+    @State private var natural: CGFloat = 0   // the content's own height, to shrink it when the screen is short
+
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.35).contentShape(Rectangle()).onTapGesture { space.hide() }
-            VStack(spacing: 16) {
-                header
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 16) {
-                        askBox
-                        Grid(horizontalSpacing: 14, verticalSpacing: 14) {
-                            GridRow(alignment: .top) {
-                                VStack(spacing: 14) { controlsCard; roomCard }
-                                VStack(spacing: 14) { printerCard; musicCard }
-                                VStack(spacing: 14) { machinesCard }
-                                VStack(spacing: 14) { todayCard; claudeCard; recentCard }
-                            }
-                        }
-                        companyCard
-                    }
-                    .padding(.vertical, 2)
-                }
-                footer
+        GeometryReader { geo in
+            let width = min(geo.size.width - 80, 1680)
+            let fit: CGFloat = 1  // never shrunk: the layout is made to fit a 1080p screen as it is
+            ZStack {
+                Color.black.opacity(0.35).contentShape(Rectangle()).onTapGesture { space.hide() }
+                content
+                    .frame(width: width)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background(GeometryReader { g in Color.clear.preference(key: Natural.self, value: g.size.height) })
+                    .scaleEffect(fit * (shown ? 1 : 0.97))
+                    .opacity(shown ? 1 : 0)
             }
-            .frame(width: 1160)
-            .padding(.vertical, 36)
-            .scaleEffect(shown ? 1 : 0.97)
-            .opacity(shown ? 1 : 0)
+            .frame(width: geo.size.width, height: geo.size.height)
         }
+        .onPreferenceChange(Natural.self) { natural = $0 }
         .environment(\.colorScheme, .dark)
         .onReceive(NotificationCenter.default.publisher(for: .batsySpaceFocus)) { _ in
             shown = false
             withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { shown = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { typing = true }
+        }
+    }
+
+    /// Everything on one screen, no scrolling: five columns, then the company across the bottom.
+    private var content: some View {
+        VStack(spacing: 14) {
+            header
+            askBox
+            Grid(horizontalSpacing: 14, verticalSpacing: 14) {
+                GridRow(alignment: .top) {
+                    VStack(spacing: 14) { controlsCard; roomCard; recentCard }
+                    VStack(spacing: 14) { printerCard; musicCard }
+                    machinesCard
+                    todayCard
+                }
+            }
+            companyCard
+            footer
         }
     }
 
@@ -275,13 +290,13 @@ struct SpaceView: View {
                     Text(tl.date, format: .dateTime.weekday(.wide).day().month(.wide))
                         .font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary)
                     Text(tl.date, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute())
-                        .font(.system(size: 54, weight: .semibold, design: .rounded)).monospacedDigit()
+                        .font(.system(size: 44, weight: .semibold, design: .rounded)).monospacedDigit()
                 }
             }
             Spacer()
             HStack(spacing: 8) {
                 Circle().fill(stateColor).frame(width: 7, height: 7)
-                Text(stateLine).font(.system(size: 13, weight: .medium))
+                Text(stateLine).font(.system(size: 12, weight: .medium))
             }
             .padding(.horizontal, 12).padding(.vertical, 7)
             .background(Capsule().fill(.white.opacity(0.08)))
@@ -319,7 +334,7 @@ struct SpaceView: View {
                 if model.busy {
                     ProgressView().controlSize(.small)
                 } else if !model.input.isEmpty {
-                    Text("↩").font(.system(size: 13, weight: .medium)).foregroundStyle(.tertiary)
+                    Text("↩").font(.system(size: 12, weight: .medium)).foregroundStyle(.tertiary)
                 }
             }
             .padding(.horizontal, 18).padding(.vertical, 15)
@@ -340,7 +355,7 @@ struct SpaceView: View {
                 Spacer()
             }
             if !model.reply.isEmpty {
-                Text(markdown(model.reply)).font(.system(size: 14)).textSelection(.enabled).lineSpacing(2)
+                Text(markdown(model.reply)).font(.system(size: 14)).textSelection(.enabled).lineSpacing(2).lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(16)
                     .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(0.06)))
@@ -397,32 +412,60 @@ struct SpaceView: View {
         let p = dict(s["printer"])
         let printing = p["printing"] as? Bool == true, paused = p["paused"] as? Bool == true
         let pct = num(p["progress"]) ?? 0
+        let job = str(p["job"]).components(separatedBy: " · ").last ?? ""
+        let connected = !p.isEmpty && p["connected"] as? Bool != false
+        let noz = num(p["hotend"]) ?? 0, nozT = num(p["hotend_target"]) ?? 0
+        let bed = num(p["bed"]) ?? 0, bedT = num(p["bed_target"]) ?? 0
         return Card("Printer", symbol: "cube.fill", tint: Tint.printer) {
-            if p.isEmpty || p["connected"] as? Bool == false {
+            if !connected {
                 Empty(p.isEmpty ? "No printer" : "Not connected")
             } else {
-                HStack(spacing: 16) {
-                    Ring(value: printing ? pct / 100 : 0, tint: Tint.printer, width: 7) {
-                        VStack(spacing: 0) {
-                            Text(printing ? "\(Int(pct))" : "–").font(.system(size: 22, weight: .semibold, design: .rounded))
-                            Text(printing ? "%" : "idle").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 12) {
+                    // the camera, small (a new picture every 2 s while the Space is open)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.black.opacity(0.35))
+                        if let img = model.camera {
+                            Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
+                        } else {
+                            Image(systemName: "video.slash").foregroundStyle(.white.opacity(0.25))
                         }
                     }
-                    .frame(width: 76, height: 76)
-                    VStack(alignment: .leading, spacing: 4) {
-                        let job = str(p["job"]).components(separatedBy: " · ").last ?? ""
+                    .frame(width: 96, height: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(printing ? (job.isEmpty ? "Printing" : job) : (p["done"] as? Bool == true ? "Finished" : "Ready"))
-                            .font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                        if printing, let r = num(p["remaining_s"]) {
-                            Text(paused ? "Paused" : "\(dur(r)) left").font(.system(size: 12)).foregroundStyle(.secondary)
+                            .font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                        if printing {
+                            Text("\(Int(pct)) %\(paused ? " · paused" : "")")
+                                .font(.system(size: 20, weight: .semibold, design: .rounded)).monospacedDigit()
+                            if let r = num(p["remaining_s"]) {
+                                Text("\(dur(r)) left · done \(clock(Date().timeIntervalSince1970 + r))")
+                                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        } else {
+                            Text("Bed is free").font(.system(size: 11)).foregroundStyle(.secondary)
                         }
-                        HStack(spacing: 6) {
-                            Stat("\(Int(num(p["hotend"]) ?? 0))°", "nozzle")
-                            Stat("\(Int(num(p["bed"]) ?? 0))°", "bed")
-                        }
-                        .padding(.top, 2)
                     }
                     Spacer(minLength: 0)
+                }
+                if printing {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(.white.opacity(0.1))
+                            Capsule().fill(paused ? Color.white.opacity(0.5) : Tint.printer)
+                                .frame(width: max(6, g.size.width * pct / 100))
+                        }
+                    }
+                    .frame(height: 6)
+                }
+                HStack(spacing: 6) {
+                    Stat("\(Int(noz))°" + (nozT > 0 ? " / \(Int(nozT))°" : ""), "nozzle")
+                    Stat("\(Int(bed))°" + (bedT > 0 ? " / \(Int(bedT))°" : ""), "bed")
+                    Spacer(minLength: 0)
+                }
+                if !str(p["error"]).isEmpty {
+                    Label(str(p["error"]), systemImage: "exclamationmark.triangle.fill").font(.system(size: 11))
+                        .foregroundStyle(.orange).lineLimit(1)
                 }
                 HStack(spacing: 8) {
                     if printing {
@@ -481,7 +524,7 @@ struct SpaceView: View {
                 let online = m["online"] as? Bool == true
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        Image(systemName: icon(for: str(m["kind"]))).font(.system(size: 13)).foregroundStyle(.secondary)
+                        Image(systemName: icon(for: str(m["kind"]))).font(.system(size: 12)).foregroundStyle(.secondary)
                             .frame(width: 18)
                         Text(str(m["name"])).font(.system(size: 14, weight: .semibold))
                         Spacer()
@@ -546,22 +589,6 @@ struct SpaceView: View {
         }
     }
 
-    private var claudeCard: some View {
-        let c = dict(s["claude"])
-        let ses = dict(c["session"]), wk = dict(c["week"])
-        return Card("Claude", symbol: "sparkle", tint: Tint.claude) {
-            HStack(spacing: 18) {
-                Usage(label: "Session", pct: num(ses["pct"]) ?? 0, reset: num(ses["resets_at"]))
-                Usage(label: "Week", pct: num(wk["pct"]) ?? 0, reset: num(wk["resets_at"]))
-                Spacer(minLength: 0)
-            }
-            let running = list(c["running"]).count, open = list(c["sessions"]).count
-            if running + open > 0 {
-                Text("\(running) running · \(open) open").font(.system(size: 11)).foregroundStyle(.secondary)
-            }
-        }
-    }
-
     private var recentCard: some View {
         let ev = list(s["events"])
         return Card("Recent", symbol: "bell.fill", tint: Tint.recent) {
@@ -585,11 +612,11 @@ struct SpaceView: View {
                 HStack(alignment: .top, spacing: 14) {
                     moneyPane.frame(width: 230)
                     Divider().overlay(.white.opacity(0.06))
-                    ordersPane.frame(maxWidth: .infinity)
+                    ordersPane.frame(width: 400)
                     Divider().overlay(.white.opacity(0.06))
-                    queuePane.frame(maxWidth: .infinity)
+                    queuePane.frame(width: 360)
                     Divider().overlay(.white.opacity(0.06))
-                    activityPane.frame(width: 250)
+                    activityPane.frame(maxWidth: .infinity)
                 }
             }
         }
@@ -628,7 +655,7 @@ struct SpaceView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Pane("Open orders · \(os.count)")
             if os.isEmpty { Empty("No open orders") }
-            ForEach(Array(os.prefix(6).enumerated()), id: \.offset) { _, o in
+            ForEach(Array(os.prefix(4).enumerated()), id: \.offset) { _, o in
                 let cust = str(dict(o["customer"])["name"])
                 let due = str(o["due"])
                 let late = !due.isEmpty && due < String(ISO8601DateFormatter().string(from: Date()).prefix(10))
@@ -658,7 +685,7 @@ struct SpaceView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Pane("Print queue · \(q.count)")
             if q.isEmpty { Empty("Nothing queued") }
-            ForEach(Array(q.prefix(5).enumerated()), id: \.offset) { _, j in
+            ForEach(Array(q.prefix(4).enumerated()), id: \.offset) { _, j in
                 let jid = Int(num(j["id"]) ?? 0)
                 let st = str(j["status"])
                 HStack(alignment: .center, spacing: 8) {
@@ -737,7 +764,7 @@ struct Card<Content: View>: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous).fill(tint)
                     .overlay(Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white))
                     .frame(width: 22, height: 22)
-                Text(title).font(.system(size: 13, weight: .semibold))
+                Text(title).font(.system(size: 12, weight: .semibold))
             }
             content
         }
@@ -894,7 +921,7 @@ struct Usage: View {
     var body: some View {
         HStack(spacing: 10) {
             Ring(value: pct / 100, tint: pct >= 85 ? .orange : Color(red: 0.85, green: 0.47, blue: 0.34), width: 5) {
-                Text("\(Int(pct.rounded()))").font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit()
+                Text("\(Int(pct.rounded()))").font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
             }
             .frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 1) {
@@ -995,3 +1022,9 @@ struct Small: View {
         .buttonStyle(Press())
     }
 }
+
+private struct Natural: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
