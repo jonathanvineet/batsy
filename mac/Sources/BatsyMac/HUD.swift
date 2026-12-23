@@ -19,9 +19,12 @@ final class HUD {
     private var hideWork: DispatchWorkItem?
     private var onTap: (() -> Void)?
 
+    private var host: NSHostingView<AnyView>?
+    private var blur: NSVisualEffectView?
+
     private func ensure() -> NSPanel {
         if let panel { return panel }
-        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 80),
+        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 44),
                         styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
         p.level = .statusBar
         p.isOpaque = false
@@ -29,12 +32,27 @@ final class HUD {
         p.hasShadow = true
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         p.hidesOnDeactivate = false
-        let host = NSHostingView(rootView: HUDView(model: model).onTapGesture { [weak self] in
+        // The glass: macOS's own blur of whatever is behind the card (what system HUDs use). SwiftUI's in-window
+        // materials have nothing to blur in a transparent panel and come out invisible.
+        let v = NSVisualEffectView()
+        v.material = .hudWindow
+        v.blendingMode = .behindWindow
+        v.state = .active
+        v.wantsLayer = true
+        v.layer?.masksToBounds = true
+        v.layer?.cornerCurve = .continuous
+        v.layer?.borderWidth = 0.5
+        v.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        let h = NSHostingView(rootView: AnyView(HUDView(model: model).onTapGesture { [weak self] in
             let act = self?.onTap
             self?.hide()
             act?()
-        })
-        p.contentView = host
+        }))
+        h.autoresizingMask = [.width, .height]
+        v.addSubview(h)
+        p.contentView = v
+        host = h
+        blur = v
         panel = p
         return p
     }
@@ -43,8 +61,10 @@ final class HUD {
         onTap = nil
         let p = ensure()
         hideWork?.cancel()
-        p.contentView?.layoutSubtreeIfNeeded()
-        let size = p.contentView?.fittingSize ?? NSSize(width: 460, height: 80)
+        host?.layoutSubtreeIfNeeded()
+        var size = host?.fittingSize ?? NSSize(width: 300, height: 44)
+        if size.width < 60 || size.height < 20 { size = NSSize(width: 300, height: 44) }  // never an invisible sliver
+        blur?.layer?.cornerRadius = model.mode == .answer ? 16 : min(22, size.height / 2)
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main!
         let f = screen.visibleFrame
@@ -52,7 +72,9 @@ final class HUD {
         let x = place.hasSuffix("Right") ? f.maxX - size.width - 16 : f.midX - size.width / 2
         let y = place.hasPrefix("bottom") ? f.minY + 24 : f.maxY - size.height - 12
         p.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+        host?.frame = NSRect(origin: .zero, size: size)
         p.orderFrontRegardless()
+        p.invalidateShadow()
         if let s = autoHide {
             let w = DispatchWorkItem { [weak self] in self?.hide() }
             hideWork = w
@@ -114,7 +136,6 @@ struct HUDView: View {
     @ObservedObject var model: HUDModel
 
     private var pill: Bool { model.mode != .answer }
-    private var radius: CGFloat { pill ? 22 : 16 }
 
     var body: some View {
         HStack(alignment: pill ? .center : .top, spacing: 10) {
@@ -135,20 +156,17 @@ struct HUDView: View {
                 Bars(level: model.level).frame(width: 30, height: 14)
             }
         }
-        .padding(.horizontal, pill ? 16 : 16).padding(.vertical, pill ? 11 : 13)
-        .frame(width: model.mode == .answer ? 480 : nil, alignment: .leading)
-        .frame(minWidth: pill ? 200 : nil, maxWidth: 380, alignment: .leading)
-        .fixedSize(horizontal: model.mode != .answer, vertical: false)
-        .background { surface }
+        .padding(.horizontal, 16).padding(.vertical, pill ? 11 : 13)
+        .frame(width: width, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
-    @ViewBuilder private var surface: some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        if #available(macOS 26.0, *) {
-            Color.clear.glassEffect(.regular, in: shape)
-        } else {
-            shape.fill(.regularMaterial)
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+    private var width: CGFloat {
+        switch model.mode {
+        case .answer: return 480
+        case .listening: return 260
+        case .thinking: return model.heard.isEmpty ? 220 : 380
+        default: return 360
         }
     }
 
