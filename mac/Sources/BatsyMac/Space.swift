@@ -67,8 +67,9 @@ final class Space: NSObject, NSWindowDelegate {
         p.isReleasedWhenClosed = false
         p.delegate = self
         p.onEscape = { [weak self] in self?.hide() }
+        p.appearance = NSAppearance(named: .darkAqua)  // the Space is always dark, like Control Center
         let blur = NSVisualEffectView()
-        blur.material = .fullScreenUI
+        blur.material = .hudWindow
         blur.blendingMode = .behindWindow
         blur.state = .active
         let host = NSHostingView(rootView: SpaceView(model: model, space: self))
@@ -180,10 +181,10 @@ private func dur(_ s: Double) -> String {
 
 private func ago(_ t: Double) -> String {
     let s = Date().timeIntervalSince1970 - t
-    if s < 60 { return "just now" }
-    if s < 3600 { return "\(Int(s / 60)) min ago" }
-    if s < 86400 { return "\(Int(s / 3600)) h ago" }
-    return "\(Int(s / 86400)) d ago"
+    if s < 60 { return "now" }
+    if s < 3600 { return "\(Int(s / 60))m" }
+    if s < 86400 { return "\(Int(s / 3600))h" }
+    return "\(Int(s / 86400))d"
 }
 
 private func clock(_ t: Double) -> String {
@@ -192,192 +193,228 @@ private func clock(_ t: Double) -> String {
     return f.string(from: Date(timeIntervalSince1970: t))
 }
 
+/// The palette: System Settings' icon colours, one per kind of thing, and nothing else coloured.
+private enum Tint {
+    static let batsy = Color(red: 0.55, green: 0.52, blue: 0.62)
+    static let today = Color(red: 1.0, green: 0.27, blue: 0.23)
+    static let printer = Color(red: 1.0, green: 0.58, blue: 0.0)
+    static let music = Color(red: 0.19, green: 0.82, blue: 0.35)
+    static let room = Color(red: 1.0, green: 0.8, blue: 0.0)
+    static let machines = Color(red: 0.04, green: 0.52, blue: 1.0)
+    static let claude = Color(red: 0.85, green: 0.47, blue: 0.34)
+    static let recent = Color(red: 0.69, green: 0.32, blue: 0.87)
+}
+
 struct SpaceView: View {
     @ObservedObject var model: SpaceModel
     let space: Space
     @FocusState private var typing: Bool
+    @State private var shown = false
 
     private var s: [String: Any] { model.status }
     private var batsy: [String: Any] { dict(s["batsy"]) }
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.25).contentShape(Rectangle()).onTapGesture { space.hide() }
-            VStack(alignment: .leading, spacing: 18) {
+            Color.black.opacity(0.35).contentShape(Rectangle()).onTapGesture { space.hide() }
+            VStack(spacing: 16) {
                 header
                 askBox
-                HStack(alignment: .top, spacing: 14) {
-                    VStack(spacing: 14) { controlsCard; todayCard }.frame(maxWidth: .infinity)
-                    VStack(spacing: 14) { printerCard; musicCard; homeCard }.frame(maxWidth: .infinity)
-                    VStack(spacing: 14) { machinesCard; claudeCard; eventsCard }.frame(maxWidth: .infinity)
+                Grid(horizontalSpacing: 14, verticalSpacing: 14) {
+                    GridRow(alignment: .top) {
+                        VStack(spacing: 14) { controlsCard; roomCard }
+                        VStack(spacing: 14) { printerCard; musicCard }
+                        VStack(spacing: 14) { machinesCard }
+                        VStack(spacing: 14) { todayCard; claudeCard; recentCard }
+                    }
                 }
                 footer
             }
-            .padding(28)
-            .frame(maxWidth: 1180)
-            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(nsColor: .windowBackgroundColor).opacity(0.72)))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.25), radius: 30, y: 12)
-            .padding(40)
+            .frame(width: 1160)
+            .scaleEffect(shown ? 1 : 0.97)
+            .opacity(shown ? 1 : 0)
         }
+        .environment(\.colorScheme, .dark)
         .onReceive(NotificationCenter.default.publisher(for: .batsySpaceFocus)) { _ in
+            shown = false
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { shown = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { typing = true }
         }
     }
 
     // --- top ---------------------------------------------------------------------------------------------------------
     private var header: some View {
-        HStack(alignment: .center, spacing: 12) {
-            BatShape().fill(Color.primary.opacity(0.85)).frame(width: 30, height: 16)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Batsy").font(.system(size: 20, weight: .semibold))
-                Text(stateLine).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+        HStack(alignment: .lastTextBaseline) {
+            TimelineView(.periodic(from: .now, by: 1)) { tl in
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(tl.date, format: .dateTime.weekday(.wide).day().month(.wide))
+                        .font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary)
+                    Text(tl.date, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute())
+                        .font(.system(size: 54, weight: .semibold, design: .rounded)).monospacedDigit()
+                }
             }
             Spacer()
-            if !model.connected {
-                Label("Can't reach the laptop", systemImage: "wifi.exclamationmark").font(.system(size: 12))
-                    .foregroundStyle(.orange)
+            HStack(spacing: 8) {
+                Circle().fill(stateColor).frame(width: 7, height: 7)
+                Text(stateLine).font(.system(size: 13, weight: .medium))
             }
-            Text("Esc to close").font(.system(size: 11)).foregroundStyle(.tertiary)
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(Capsule().fill(.white.opacity(0.08)))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.08), lineWidth: 0.5))
+        }
+    }
+
+    private var stateColor: Color {
+        if !model.connected { return .orange }
+        switch str(batsy["state"]) {
+        case "listening": return .red
+        case "thinking": return .yellow
+        case "speaking": return .green
+        default: return .white.opacity(0.5)
         }
     }
 
     private var stateLine: String {
+        if !model.connected { return "Can't reach the laptop" }
         let st = str(batsy["state"]), status = str(batsy["status"])
-        var bits = [status.isEmpty ? (st.isEmpty ? "connected" : st.capitalized) : status]
-        if batsy["voice_muted"] as? Bool == true { bits.append("voice muted") }
+        var bits = ["Batsy · " + (status.isEmpty ? (st.isEmpty ? "connected" : st) : status)]
+        if batsy["voice_muted"] as? Bool == true { bits.append("muted") }
         if batsy["listening_paused"] as? Bool == true { bits.append("mic off") }
         return bits.joined(separator: " · ")
     }
 
     private var askBox: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkle").foregroundStyle(.secondary)
-                TextField("Ask Batsy, or start something…", text: $model.input)
-                    .textFieldStyle(.plain).font(.system(size: 16))
+            HStack(spacing: 12) {
+                BatShape().fill(.white.opacity(0.9)).frame(width: 24, height: 13)
+                TextField("", text: $model.input, prompt: Text("Ask Batsy, or start something").foregroundStyle(.white.opacity(0.35)))
+                    .textFieldStyle(.plain).font(.system(size: 19))
                     .focused($typing)
                     .onSubmit { space.ask() }
-                if model.busy { ProgressView().controlSize(.small) }
+                if model.busy {
+                    ProgressView().controlSize(.small)
+                } else if !model.input.isEmpty {
+                    Text("↩").font(.system(size: 13, weight: .medium)).foregroundStyle(.tertiary)
+                }
             }
-            .padding(.horizontal, 14).padding(.vertical, 11)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.06)))
+            .padding(.horizontal, 18).padding(.vertical, 15)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(0.09)))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.1), lineWidth: 0.5))
             HStack(spacing: 8) {
-                ForEach(["Research ", "Remind me to ", "Play ", "Find the file ", "Print ", "What's my status?"], id: \.self) { p in
-                    Button(p.trimmingCharacters(in: .whitespaces)) {
+                ForEach([("magnifyingglass", "Research "), ("bell", "Remind me to "), ("play", "Play "),
+                         ("doc", "Find the file "), ("cube", "Print "), ("waveform.path.ecg", "What's my status?")], id: \.1) { icon, p in
+                    Button {
                         model.input = p
                         typing = true
                         if p.hasSuffix("?") { space.ask() }
+                    } label: {
+                        Label(p.trimmingCharacters(in: .whitespaces), systemImage: icon)
                     }
                     .buttonStyle(Chip())
                 }
+                Spacer()
             }
             if !model.reply.isEmpty {
-                Text(markdown(model.reply)).font(.system(size: 13)).textSelection(.enabled)
+                Text(markdown(model.reply)).font(.system(size: 14)).textSelection(.enabled).lineSpacing(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.04)))
+                    .padding(16)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(0.06)))
             } else if !str(batsy["said"]).isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    Text("Last:").foregroundStyle(.tertiary)
-                    Text("\(str(batsy["you"]).isEmpty ? "" : "“\(str(batsy["you"]))” → ")\(str(batsy["said"]))")
-                        .foregroundStyle(.secondary).lineLimit(2)
-                }.font(.system(size: 12))
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if !str(batsy["you"]).isEmpty {
+                        Text(str(batsy["you"])).foregroundStyle(.white.opacity(0.45)).lineLimit(1)
+                        Image(systemName: "arrow.right").font(.system(size: 9)).foregroundStyle(.white.opacity(0.3))
+                    }
+                    Text(str(batsy["said"])).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                }
+                .font(.system(size: 12)).padding(.horizontal, 4)
             }
         }
     }
 
     // --- cards -------------------------------------------------------------------------------------------------------
     private var controlsCard: some View {
-        Card("Batsy", symbol: "slider.horizontal.3") {
-            let muted = batsy["voice_muted"] as? Bool == true, micOff = batsy["listening_paused"] as? Bool == true
-            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                GridRow {
-                    Ctl("Stop talking", "stop.fill") { space.run("/api/batsy", ["action": "stop"]) }
-                    Ctl(muted ? "Unmute voice" : "Mute voice", muted ? "speaker.wave.2" : "speaker.slash") {
-                        space.run("/api/web/remote", ["action": "self", "what": muted ? "unmute" : "mute"])
-                    }
+        let muted = batsy["voice_muted"] as? Bool == true, micOff = batsy["listening_paused"] as? Bool == true
+        return Card("Batsy", symbol: "slider.horizontal.3", tint: Tint.batsy) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 14) {
+                Toggle1("Stop", "stop.fill") { space.run("/api/batsy", ["action": "stop"]) }
+                Toggle1(muted ? "Muted" : "Voice", muted ? "speaker.slash.fill" : "speaker.wave.2.fill", on: !muted) {
+                    space.run("/api/web/remote", ["action": "self", "what": muted ? "unmute" : "mute"])
                 }
-                GridRow {
-                    Ctl(micOff ? "Mic on" : "Mic off", micOff ? "mic" : "mic.slash") {
-                        space.run("/api/web/remote", ["action": "self", "what": micOff ? "mic_on" : "mic_off"])
-                    }
-                    Ctl("Quieter / louder", "speaker.wave.1") {
-                        space.run("/api/web/remote", ["action": "self", "what": "quieter"])
-                    }
+                Toggle1(micOff ? "Mic off" : "Mic", micOff ? "mic.slash.fill" : "mic.fill", on: !micOff) {
+                    space.run("/api/web/remote", ["action": "self", "what": micOff ? "mic_on" : "mic_off"])
                 }
-                GridRow {
-                    Ctl("Update", "arrow.down.circle") { space.run("/api/web/remote", ["action": "update"]) }
-                    Ctl("Restart", "arrow.clockwise") { space.run("/api/web/remote", ["action": "restart"]) }
+                Toggle1("Quieter", "speaker.wave.1.fill") { space.run("/api/web/remote", ["action": "self", "what": "quieter"]) }
+                Toggle1("Update", "arrow.down") { space.run("/api/web/remote", ["action": "update"]) }
+                Toggle1("Restart", "arrow.clockwise") { space.run("/api/web/remote", ["action": "restart"]) }
+                Toggle1("Website", "safari.fill") {
+                    if let u = try? Batsy.shared.url("/web/") { NSWorkspace.shared.open(u) }
+                    space.hide()
                 }
-                GridRow {
-                    Ctl("Website", "safari") {
-                        if let u = try? Batsy.shared.url("/web/") { NSWorkspace.shared.open(u) }
-                        space.hide()
-                    }
-                    Ctl("Settings", "gearshape") {
-                        space.hide()
-                        (NSApp.delegate as? AppDelegate)?.openSettings()
-                    }
+                Toggle1("Settings", "gearshape.fill") {
+                    space.hide()
+                    (NSApp.delegate as? AppDelegate)?.openSettings()
                 }
             }
         }
     }
 
-    private var todayCard: some View {
-        Card("Today", symbol: "checklist") {
-            let today = list(batsy["today"]), coming = list(batsy["coming"])
-            let next = dict(batsy["next_reminder"])
-            if let at = num(next["at"]) {
-                Row(icon: "bell", text: str(next["what"]), detail: clock(at))
+    private var roomCard: some View {
+        Card("Room", symbol: "lightbulb.fill", tint: Tint.room) {
+            HStack(spacing: 10) {
+                Wide("On", "lightbulb.fill", on: model.lightsOn == true, tint: Tint.room) { space.lights(true) }
+                Wide("Off", "lightbulb.slash", on: model.lightsOn == false) { space.lights(false) }
             }
-            ForEach(Array(today.prefix(5).enumerated()), id: \.offset) { _, t in
-                Row(icon: t["done"] as? Bool == true ? "checkmark.circle.fill" : "circle", text: str(t["text"]))
-            }
-            ForEach(Array(coming.prefix(4).enumerated()), id: \.offset) { _, t in
-                Row(icon: "calendar", text: str(t["text"]), detail: str(t["when"]))
-            }
-            if today.isEmpty && coming.isEmpty && next.isEmpty { Empty("Nothing due.") }
         }
     }
 
     private var printerCard: some View {
-        Card("Printer", symbol: "cube") {
-            let p = dict(s["printer"])
+        let p = dict(s["printer"])
+        let printing = p["printing"] as? Bool == true, paused = p["paused"] as? Bool == true
+        let pct = num(p["progress"]) ?? 0
+        return Card("Printer", symbol: "cube.fill", tint: Tint.printer) {
             if p.isEmpty || p["connected"] as? Bool == false {
-                Empty(p.isEmpty ? "No printer." : "The printer isn't connected.")
+                Empty(p.isEmpty ? "No printer" : "Not connected")
             } else {
-                let printing = p["printing"] as? Bool == true, paused = p["paused"] as? Bool == true
-                if printing {
-                    let job = str(p["job"]).components(separatedBy: " · ").last ?? ""
-                    Text(job.isEmpty ? "Printing" : job).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                    ProgressView(value: (num(p["progress"]) ?? 0) / 100).tint(.primary)
-                    HStack {
-                        Text("\(Int(num(p["progress"]) ?? 0)) %\(paused ? " · paused" : "")")
-                        Spacer()
-                        if let r = num(p["remaining_s"]) { Text("\(dur(r)) left") }
-                    }.font(.system(size: 11)).foregroundStyle(.secondary)
-                } else {
-                    Text(p["done"] as? Bool == true ? "Finished" : "Idle").font(.system(size: 13, weight: .medium))
+                HStack(spacing: 16) {
+                    Ring(value: printing ? pct / 100 : 0, tint: Tint.printer, width: 7) {
+                        VStack(spacing: 0) {
+                            Text(printing ? "\(Int(pct))" : "–").font(.system(size: 22, weight: .semibold, design: .rounded))
+                            Text(printing ? "%" : "idle").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(width: 76, height: 76)
+                    VStack(alignment: .leading, spacing: 4) {
+                        let job = str(p["job"]).components(separatedBy: " · ").last ?? ""
+                        Text(printing ? (job.isEmpty ? "Printing" : job) : (p["done"] as? Bool == true ? "Finished" : "Ready"))
+                            .font(.system(size: 15, weight: .semibold)).lineLimit(1)
+                        if printing, let r = num(p["remaining_s"]) {
+                            Text(paused ? "Paused" : "\(dur(r)) left").font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                        HStack(spacing: 6) {
+                            Stat("\(Int(num(p["hotend"]) ?? 0))°", "nozzle")
+                            Stat("\(Int(num(p["bed"]) ?? 0))°", "bed")
+                        }
+                        .padding(.top, 2)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Text("Nozzle \(Int(num(p["hotend"]) ?? 0))° / \(Int(num(p["hotend_target"]) ?? 0))°  ·  Bed \(Int(num(p["bed"]) ?? 0))° / \(Int(num(p["bed_target"]) ?? 0))°")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
                     if printing {
-                        Ctl(paused ? "Resume" : "Pause", paused ? "play.fill" : "pause.fill") {
+                        Wide(paused ? "Resume" : "Pause", paused ? "play.fill" : "pause.fill") {
                             space.run("/api/printer", ["action": paused ? "resume" : "pause"])
                         }
                         if model.confirmCancel {
-                            Ctl("Really cancel?", "xmark.octagon", role: .destructive) {
+                            Wide("Really cancel?", "xmark.octagon.fill", on: true, tint: .red) {
                                 model.confirmCancel = false
                                 space.run("/api/printer", ["action": "cancel"])
                             }
                         } else {
-                            Ctl("Cancel", "xmark") { model.confirmCancel = true }
+                            Wide("Cancel", "xmark") { model.confirmCancel = true }
                         }
                     } else {
-                        Ctl("Preheat", "flame") { space.run("/api/printer", ["action": "preheat"]) }
-                        Ctl("Cool down", "snowflake") { space.run("/api/printer", ["action": "cool"]) }
+                        Wide("Preheat", "flame.fill") { space.run("/api/printer", ["action": "preheat"]) }
+                        Wide("Cool", "snowflake") { space.run("/api/printer", ["action": "cool"]) }
                     }
                 }
             }
@@ -385,102 +422,143 @@ struct SpaceView: View {
     }
 
     private var musicCard: some View {
-        Card("Music", symbol: "music.note") {
-            let sp = dict(s["spotify"])
-            if str(sp["title"]).isEmpty {
-                Empty("Nothing playing.")
-            } else {
-                Text(str(sp["title"])).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                Text(str(sp["artist"])).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-            }
-            HStack(spacing: 8) {
-                Ctl("", "backward.fill") { space.run("/api/spotify", ["action": "previous"]) }
-                Ctl("", (sp["playing"] as? Bool ?? false) ? "pause.fill" : "play.fill") {
-                    space.run("/api/spotify", ["action": "toggle"])
+        let sp = dict(s["spotify"])
+        let playing = sp["playing"] as? Bool ?? false
+        return Card("Music", symbol: "music.note", tint: Tint.music) {
+            HStack(spacing: 12) {
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.08))
+                    .overlay(Image(systemName: "music.note").font(.system(size: 20)).foregroundStyle(.white.opacity(0.4)))
+                    .frame(width: 52, height: 52)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(str(sp["title"]).isEmpty ? "Not playing" : str(sp["title"]))
+                        .font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    Text(str(sp["artist"]).isEmpty ? "Spotify" : str(sp["artist"]))
+                        .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                 }
-                Ctl("", "forward.fill") { space.run("/api/spotify", ["action": "next"]) }
+                Spacer(minLength: 0)
             }
-        }
-    }
-
-    private var homeCard: some View {
-        Card("Room", symbol: "lightbulb") {
-            HStack(spacing: 8) {
-                Ctl("Lights on", "lightbulb.fill") { space.lights(true) }
-                Ctl("Lights off", "lightbulb.slash") { space.lights(false) }
+            HStack(spacing: 28) {
+                Spacer()
+                Plain("backward.fill", 17) { space.run("/api/spotify", ["action": "previous"]) }
+                Plain(playing ? "pause.fill" : "play.fill", 24) { space.run("/api/spotify", ["action": "toggle"]) }
+                Plain("forward.fill", 17) { space.run("/api/spotify", ["action": "next"]) }
+                Spacer()
             }
+            .padding(.top, 2)
         }
     }
 
     private var machinesCard: some View {
-        Card("Machines", symbol: "desktopcomputer") {
-            let ms = list(s["machines"])
-            if ms.isEmpty { Empty("No machines.") }
-            ForEach(Array(ms.enumerated()), id: \.offset) { _, m in
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Circle().fill(m["online"] as? Bool == true ? Color.green : Color.secondary.opacity(0.5))
-                            .frame(width: 6, height: 6)
-                        Text(str(m["name"])).font(.system(size: 13, weight: .medium))
+        let ms = list(s["machines"])
+        return Card("Machines", symbol: "desktopcomputer", tint: Tint.machines) {
+            if ms.isEmpty { Empty("No machines") }
+            ForEach(Array(ms.enumerated()), id: \.offset) { i, m in
+                let online = m["online"] as? Bool == true
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: icon(for: str(m["kind"]))).font(.system(size: 13)).foregroundStyle(.secondary)
+                            .frame(width: 18)
+                        Text(str(m["name"])).font(.system(size: 14, weight: .semibold))
                         Spacer()
                         if let b = num(m["battery"]) {
-                            Text("\(Int(b)) %\(m["charging"] as? Bool == true ? " ⚡︎" : "")")
+                            Label("\(Int(b))%", systemImage: m["charging"] as? Bool == true ? "battery.100.bolt" : "battery.75")
                                 .font(.system(size: 11)).foregroundStyle(.secondary)
+                        } else if !online {
+                            Text("Offline").font(.system(size: 11)).foregroundStyle(.tertiary)
                         }
                     }
-                    if m["online"] as? Bool == true {
-                        let bits = [num(m["cpu"]).map { "CPU \(Int($0)) %" }, num(m["ram"]).map { "RAM \(Int($0)) %" },
-                                    num(m["temp"]).map { "\(Int($0))°C" }, num(m["disk_free_gb"]).map { "\(Int($0)) GB free" }]
-                        Text(bits.compactMap { $0 }.joined(separator: "  ·  ")).font(.system(size: 11))
-                            .foregroundStyle((num(m["temp"]) ?? 0) >= 90 ? Color.orange : Color.secondary)
+                    if online {
+                        HStack(spacing: 0) {
+                            Mini(label: "CPU", value: num(m["cpu"]) ?? 0, text: "\(Int(num(m["cpu"]) ?? 0))")
+                            Mini(label: "RAM", value: num(m["ram"]) ?? 0, text: "\(Int(num(m["ram"]) ?? 0))")
+                            let t = num(m["temp"])
+                            Mini(label: "°C", value: t ?? 0, text: t.map { "\(Int($0))" } ?? "–", hot: (t ?? 0) >= 90)
+                            Mini(label: "Disk", value: num(m["disk"]) ?? 0, text: "\(Int(num(m["disk"]) ?? 0))")
+                        }
                     }
                     if str(m["kind"]) == "pc" {
                         HStack(spacing: 8) {
-                            if m["online"] as? Bool == true {
-                                Ctl("Lock", "lock") { space.run("/api/pc", ["action": "lock"]) }
-                                Ctl("Sleep", "moon") { space.run("/api/pc", ["action": "sleep"]) }
+                            if online {
+                                Wide("Lock", "lock.fill") { space.run("/api/pc", ["action": "lock"]) }
+                                Wide("Sleep", "moon.fill") { space.run("/api/pc", ["action": "sleep"]) }
                             } else {
-                                Ctl("Wake", "power") { space.run("/api/pc", ["action": "wake"]) }
+                                Wide("Wake", "power") { space.run("/api/pc", ["action": "wake"]) }
                             }
                         }
                     }
                 }
+                if i < ms.count - 1 { Divider().overlay(.white.opacity(0.06)) }
             }
+        }
+    }
+
+    private func icon(for kind: String) -> String {
+        switch kind {
+        case "laptop": return "laptopcomputer"
+        case "pc": return "pc"
+        case "ai": return "cpu"
+        default: return "desktopcomputer"
+        }
+    }
+
+    private var todayCard: some View {
+        let today = list(batsy["today"]), coming = list(batsy["coming"])
+        let next = dict(batsy["next_reminder"])
+        return Card("Today", symbol: "checklist", tint: Tint.today) {
+            if let at = num(next["at"]) {
+                HStack(alignment: .top, spacing: 10) {
+                    Text(clock(at)).font(.system(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(Tint.today)
+                    Text(str(next["what"])).font(.system(size: 12)).lineLimit(2)
+                }
+            }
+            ForEach(Array(today.prefix(4).enumerated()), id: \.offset) { _, t in
+                Row(icon: t["done"] as? Bool == true ? "checkmark.circle.fill" : "circle", text: str(t["text"]))
+            }
+            ForEach(Array(coming.prefix(3).enumerated()), id: \.offset) { _, t in
+                Row(icon: "calendar", text: str(t["text"]), detail: str(t["when"]))
+            }
+            if today.isEmpty && coming.isEmpty && next.isEmpty { Empty("Nothing due") }
         }
     }
 
     private var claudeCard: some View {
-        Card("Claude", symbol: "gauge.medium") {
-            let c = dict(s["claude"])
-            let ses = dict(c["session"]), wk = dict(c["week"])
-            Meter(label: "This session", pct: num(ses["pct"]) ?? 0, reset: num(ses["resets_at"]))
-            Meter(label: "This week", pct: num(wk["pct"]) ?? 0, reset: num(wk["resets_at"]))
-            let running = list(c["running"]), sessions = list(c["sessions"])
-            if !running.isEmpty || !sessions.isEmpty {
-                Text("\(running.count) running · \(sessions.count) open session\(sessions.count == 1 ? "" : "s")")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+        let c = dict(s["claude"])
+        let ses = dict(c["session"]), wk = dict(c["week"])
+        return Card("Claude", symbol: "sparkle", tint: Tint.claude) {
+            HStack(spacing: 18) {
+                Usage(label: "Session", pct: num(ses["pct"]) ?? 0, reset: num(ses["resets_at"]))
+                Usage(label: "Week", pct: num(wk["pct"]) ?? 0, reset: num(wk["resets_at"]))
+                Spacer(minLength: 0)
+            }
+            let running = list(c["running"]).count, open = list(c["sessions"]).count
+            if running + open > 0 {
+                Text("\(running) running · \(open) open").font(.system(size: 11)).foregroundStyle(.secondary)
             }
         }
     }
 
-    private var eventsCard: some View {
-        Card("Recent", symbol: "bell.badge") {
-            let ev = list(s["events"])
-            if ev.isEmpty { Empty("Nothing new.") }
-            ForEach(Array(ev.prefix(4).enumerated()), id: \.offset) { _, e in
-                Row(icon: "exclamationmark.circle", text: str(e["text"]).isEmpty ? str(e["title"]) : str(e["text"]),
-                    detail: num(e["t"]).map(ago) ?? "")
+    private var recentCard: some View {
+        let ev = list(s["events"])
+        return Card("Recent", symbol: "bell.fill", tint: Tint.recent) {
+            if ev.isEmpty { Empty("All quiet") }
+            ForEach(Array(ev.prefix(3).enumerated()), id: \.offset) { _, e in
+                Row(icon: "circle.fill", text: str(e["text"]).isEmpty ? str(e["title"]) : str(e["text"]),
+                    detail: num(e["t"]).map(ago) ?? "", small: true)
             }
         }
     }
 
     private var footer: some View {
         HStack {
-            Text(model.toast).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+            Text(model.toast).font(.system(size: 12)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                .animation(.easeOut(duration: 0.2), value: model.toast)
             Spacer()
-            Text("Top-right corner opens this · \(HotAction.space.shortcut.isNone ? "" : HotAction.space.shortcut.display + " · ")menu bar bat → Batsy Space")
-                .font(.system(size: 11)).foregroundStyle(.tertiary)
+            Text("esc").font(.system(size: 10, weight: .semibold)).padding(.horizontal, 5).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 4).strokeBorder(.white.opacity(0.25), lineWidth: 0.8))
+                .foregroundStyle(.white.opacity(0.45))
+            Text("to close").font(.system(size: 11)).foregroundStyle(.white.opacity(0.35))
         }
+        .padding(.horizontal, 4)
     }
 }
 
@@ -488,72 +566,205 @@ struct SpaceView: View {
 struct Card<Content: View>: View {
     let title: String
     let symbol: String
+    let tint: Color
     @ViewBuilder let content: Content
 
-    init(_ title: String, symbol: String, @ViewBuilder content: () -> Content) {
+    init(_ title: String, symbol: String, tint: Color, @ViewBuilder content: () -> Content) {
         self.title = title
         self.symbol = symbol
+        self.tint = tint
         self.content = content()
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Label(title, systemImage: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                .textCase(.uppercase)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(tint)
+                    .overlay(Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white))
+                    .frame(width: 22, height: 22)
+                Text(title).font(.system(size: 13, weight: .semibold))
+            }
             content
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.05)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.white.opacity(0.075)))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.09), lineWidth: 0.5))
     }
 }
 
-struct Ctl: View {
+/// A round control with its name under it (Control Center's buttons). White when it's on.
+struct Toggle1: View {
     let title: String
     let symbol: String
-    var role: ButtonRole?
+    var on = false
     let action: () -> Void
 
-    init(_ title: String, _ symbol: String, role: ButtonRole? = nil, action: @escaping () -> Void) {
+    init(_ title: String, _ symbol: String, on: Bool = false, action: @escaping () -> Void) {
         self.title = title
         self.symbol = symbol
-        self.role = role
+        self.on = on
         self.action = action
     }
 
     var body: some View {
-        Button(role: role, action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: symbol).frame(width: 14)
-                if !title.isEmpty { Text(title).lineLimit(1) }
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(on ? Color.black : Color.white)
+                    .frame(width: 42, height: 42)
+                    .background(Circle().fill(on ? Color.white : Color.white.opacity(0.12)))
+                Text(title).font(.system(size: 10.5)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
             }
-            .font(.system(size: 12))
-            .frame(maxWidth: title.isEmpty ? nil : .infinity, alignment: .leading)
-            .padding(.horizontal, 10).padding(.vertical, 7)
             .contentShape(Rectangle())
         }
-        .buttonStyle(CtlStyle(destructive: role == .destructive))
+        .buttonStyle(Press())
     }
 }
 
-struct CtlStyle: ButtonStyle {
-    var destructive = false
+/// A wide button: icon and words. Filled with its colour when it's the current state.
+struct Wide: View {
+    let title: String
+    let symbol: String
+    var on = false
+    var tint: Color = .white
+    let action: () -> Void
 
+    init(_ title: String, _ symbol: String, on: Bool = false, tint: Color = .white, action: @escaping () -> Void) {
+        self.title = title
+        self.symbol = symbol
+        self.on = on
+        self.tint = tint
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol).font(.system(size: 12, weight: .medium))
+                Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+            }
+            .foregroundStyle(on ? (tint == .white ? Color.black : Color.white) : Color.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(on ? tint : Color.white.opacity(0.1)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(Press())
+    }
+}
+
+struct Plain: View {
+    let symbol: String
+    let size: CGFloat
+    let action: () -> Void
+
+    init(_ symbol: String, _ size: CGFloat, action: @escaping () -> Void) {
+        self.symbol = symbol
+        self.size = size
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: size)).foregroundStyle(.white).frame(width: 34, height: 34)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(Press())
+    }
+}
+
+struct Press: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(destructive ? Color.red : Color.primary)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : 0.07)))
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
 struct Chip: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12))
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(Capsule().fill(Color.primary.opacity(configuration.isPressed ? 0.14 : 0.06)))
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 11).padding(.vertical, 6)
+            .background(Capsule().fill(.white.opacity(configuration.isPressed ? 0.16 : 0.08)))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.08), lineWidth: 0.5))
+    }
+}
+
+struct Ring<Inner: View>: View {
+    let value: Double
+    let tint: Color
+    var width: CGFloat = 6
+    @ViewBuilder let inner: Inner
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(.white.opacity(0.1), lineWidth: width)
+            Circle().trim(from: 0, to: max(0.001, min(1, value)))
+                .stroke(tint, style: StrokeStyle(lineWidth: width, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.easeOut(duration: 0.5), value: value)
+            inner
+        }
+    }
+}
+
+/// A small ring with a number in it and a word under it (CPU, RAM…).
+struct Mini: View {
+    let label: String
+    let value: Double
+    let text: String
+    var hot = false
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Ring(value: value / 100, tint: hot ? .orange : .white.opacity(0.85), width: 3.5) {
+                Text(text).font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
+            }
+            .frame(width: 40, height: 40)
+            Text(label).font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+struct Usage: View {
+    let label: String
+    let pct: Double
+    let reset: Double?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Ring(value: pct / 100, tint: pct >= 85 ? .orange : Color(red: 0.85, green: 0.47, blue: 0.34), width: 5) {
+                Text("\(Int(pct.rounded()))").font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit()
+            }
+            .frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label).font(.system(size: 12, weight: .medium))
+                Text(reset.map { "resets \(clock($0))" } ?? "%").font(.system(size: 10)).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+struct Stat: View {
+    let value: String
+    let label: String
+    init(_ value: String, _ label: String) {
+        self.value = value
+        self.label = label
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(value).font(.system(size: 11, weight: .semibold)).monospacedDigit()
+            Text(label).font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 7).padding(.vertical, 3)
+        .background(Capsule().fill(.white.opacity(0.08)))
     }
 }
 
@@ -561,11 +772,12 @@ struct Row: View {
     let icon: String
     let text: String
     var detail = ""
+    var small = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: icon).font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 14)
-            Text(text).font(.system(size: 12)).lineLimit(2)
+            Image(systemName: icon).font(.system(size: small ? 5 : 11)).foregroundStyle(.secondary).frame(width: 12)
+            Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.9)).lineLimit(2)
             Spacer(minLength: 4)
             if !detail.isEmpty { Text(detail).font(.system(size: 11)).foregroundStyle(.tertiary) }
         }
@@ -575,23 +787,5 @@ struct Row: View {
 struct Empty: View {
     let text: String
     init(_ text: String) { self.text = text }
-    var body: some View { Text(text).font(.system(size: 12)).foregroundStyle(.tertiary) }
-}
-
-struct Meter: View {
-    let label: String
-    let pct: Double
-    let reset: Double?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(label).font(.system(size: 12))
-                Spacer()
-                Text("\(Int(pct.rounded())) %").font(.system(size: 12)).monospacedDigit()
-            }
-            ProgressView(value: min(1, pct / 100)).tint(pct >= 85 ? .orange : .primary)
-            if let r = reset { Text("Resets \(clock(r))").font(.system(size: 10)).foregroundStyle(.tertiary) }
-        }
-    }
+    var body: some View { Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.35)) }
 }
