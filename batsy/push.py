@@ -3,6 +3,7 @@
 Standard Web Push: the app subscribes once ("Turn on notifications"), and Batsy sends to the push service the phone
 named (Apple's web.push.apple.com for an iPhone) signed with its own VAPID key, encrypted for that phone. No
 account, no third-party app. Used for the 3D printer (done, failed, paused by itself) and reminders.
+Yours also show as a banner on the Mac (its menu-bar app), when it's running.
 
   vapid.pem          Batsy's signing key (made once)
   push_subs.json     the phones that subscribed; ones the push service says are gone get dropped
@@ -71,9 +72,31 @@ def unsubscribe(endpoint: str) -> None:
         SUBS.write_text(json.dumps([s for s in _subs() if s["endpoint"] != endpoint]))
 
 
+_mac_sent: dict[str, float] = {}
+
+
+def _mac_new(title: str, body: str) -> bool:
+    """The same message twice within a minute (a retry, a second path) is one banner."""
+    k, now = f"{title}|{body}", time.time()
+    for old in [x for x, t in _mac_sent.items() if now - t > 60]:
+        _mac_sent.pop(old, None)
+    if k in _mac_sent:
+        return False
+    _mac_sent[k] = now
+    return True
+
+
 def notify(title: str, body: str, tag: str = "batsy", url: str = "/app/", user: str | None = None) -> int:
     """Send to your subscribed devices (user=None), or to one friend's browsers (user = their key), in the
     background. Returns how many it's sending to."""
+    if not user:  # yours: a banner on the Mac too (printer, reminders, orders, research...), if its app is running
+        try:
+            from batsy import macapi
+
+            if _mac_new(title, body):
+                macapi.notify(title, body, url=CLAIM + url if url.startswith("/") else url, to="mac")
+        except Exception as e:
+            log.debug("mac banner: %s", e)
     subs = [s for s in _subs() if s.get("user", "") == (user or "")]
     if not subs:
         return 0
