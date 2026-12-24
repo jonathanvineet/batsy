@@ -13,6 +13,7 @@
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>LSUIElement</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSBluetoothAlwaysUsageDescription</key><string>Batsy listens for your iPhone's Bluetooth signal, to know when you're at this Mac. Nothing is connected or sent.</string>
 	<key>NSMicrophoneUsageDescription</key><string>Hold fn and talk: Batsy hears you through this Mac's microphone.</string>
 	<key>NSAppleEventsUsageDescription</key><string>Batsy reads the address of the page you're on, so "this page" means something.</string>
 	<key>NSScreenCaptureUsageDescription</key><string>Batsy reads your screen when you ask about it, and reads its text on this Mac.</string>

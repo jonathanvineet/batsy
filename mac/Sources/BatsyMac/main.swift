@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ClipboardWatch.shared.start()
         CommandLoop.shared.start()
         HotCorner.shared.start()  // top-right corner: Batsy Space
+        PhoneNear.shared.start()  // your iPhone leaving / coming back: away, screens dark / on
 
         if !UserDefaults.standard.bool(forKey: "welcomed") {
             UserDefaults.standard.set(true, forKey: "welcomed")
@@ -117,6 +118,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(action("Open Batsy's website") {
             if let u = try? Batsy.shared.url("/web/") { NSWorkspace.shared.open(u) }
         })
+        menu.addItem(disabled(PhoneNear.shared.summary))
+        menu.addItem(action("Phone proximity test…") { ProximityTest.shared.show() })
         menu.addItem(action("Update Batsy (pull and restart)") { self.remote("update", "arrow.down.circle") })
         menu.addItem(action("Restart Batsy") { self.remote("restart", "arrow.clockwise") })
         menu.addItem(.separator())
@@ -231,6 +234,8 @@ struct SettingsView: View {
     @State private var hudPlace = Prefs.hudPlace
     @State private var hudSeconds = Prefs.hudSeconds
     @State private var spaceCorner = Prefs.spaceCorner
+    @State private var phonePresence = Prefs.phonePresence
+    @State private var phoneBlackout = Prefs.phoneBlackout
     @State private var excluded = Prefs.excluded.joined(separator: "\n")
     @State private var test = ""
     @State private var atLogin = SMAppService.mainApp.status == .enabled
@@ -304,6 +309,15 @@ struct SettingsView: View {
                     Slider(value: $hudSeconds, in: 8...120, step: 1).onChange(of: hudSeconds) { _, v in Prefs.hudSeconds = v }
                     Text("\(Int(hudSeconds)) s").monospacedDigit().frame(width: 44)
                 }
+            }
+            Section("My iPhone") {
+                Toggle("When my iPhone leaves the room, mark me away", isOn: $phonePresence)
+                    .onChange(of: phonePresence) { _, v in Prefs.phonePresence = v }
+                Toggle("…and black out the screens (this Mac and the laptop), back on when I return", isOn: $phoneBlackout)
+                    .onChange(of: phoneBlackout) { _, v in Prefs.phoneBlackout = v }
+                    .disabled(!phonePresence)
+                Text("Pick your phone once in the menu → Phone proximity test…. Nothing locks, and it never counts you away while you're using this Mac.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Batsy Space") {
                 Toggle("Open it when the mouse rests in the top-right corner", isOn: $spaceCorner)

@@ -36,6 +36,16 @@ enum Prefs {
         get { d.object(forKey: "minHold") as? Double ?? 0.15 }
         set { d.set(newValue, forKey: "minHold") }
     }
+    /// Your iPhone leaving the room marks you away (PhoneNear).
+    static var phonePresence: Bool {
+        get { d.object(forKey: "phonePresence") as? Bool ?? true }
+        set { d.set(newValue, forKey: "phonePresence") }
+    }
+    /// …and darkens the screens (this Mac's display sleeps, the laptop's goes dark); back on when you return.
+    static var phoneBlackout: Bool {
+        get { d.object(forKey: "phoneBlackout") as? Bool ?? true }
+        set { d.set(newValue, forKey: "phoneBlackout") }
+    }
     /// Resting the mouse in the top-right corner opens Batsy Space.
     static var spaceCorner: Bool {
         get { d.object(forKey: "spaceCorner") as? Bool ?? true }

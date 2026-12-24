@@ -1,0 +1,139 @@
+import AppKit
+import CoreBluetooth
+
+/// Is your iPhone in the room? Listens for the phone you picked in "Phone proximity test…" (its Bluetooth signal,
+/// nothing connected) and decides here / away the careful way, because the signal jumps around:
+///   away  not heard for 75 s, or its signal sat well below your usual desk level for 30 s
+///   here  back near your usual desk level for 6 s (or you touch this Mac)
+/// Never "away" while you're using this Mac. The desk level learns itself while you're here and working.
+/// Away: Batsy (on the laptop) marks you away and darkens the laptop; this Mac's display sleeps. Here: all back on.
+final class PhoneNear: NSObject, CBCentralManagerDelegate {
+    static let shared = PhoneNear()
+    enum State: String { case unknown, here, away }
+
+    private(set) var state = State.unknown
+    private var central: CBCentralManager?
+    private var packets: [(t: Date, v: Double)] = []
+    private var lastHeard = Date.distantPast
+    private var belowSince: Date?
+    private var nearSince: Date?
+    private var timer: Timer?
+
+    var phone: UUID? { UserDefaults.standard.string(forKey: "proximity.phone").flatMap(UUID.init) }
+
+    /// Your usual signal at the desk (dBm). Starts at -65, then follows you.
+    private var home: Double {
+        get { UserDefaults.standard.object(forKey: "proximity.home") as? Double ?? -65 }
+        set { UserDefaults.standard.set(min(-45, max(-80, newValue)), forKey: "proximity.home") }
+    }
+
+    var summary: String {
+        guard Prefs.phonePresence else { return "iPhone presence is off" }
+        guard phone != nil else { return "iPhone presence: pick your phone in the proximity test" }
+        switch state {
+        case .unknown: return "iPhone: listening…"
+        case .here: return "iPhone: here"
+        case .away: return "iPhone: away (since \(DateFormatter.localizedString(from: awaySince, dateStyle: .none, timeStyle: .short)))"
+        }
+    }
+    private var awaySince = Date()
+
+    func start() {
+        if central == nil { central = CBCentralManager(delegate: self, queue: .main) }
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.evaluate() }
+    }
+
+    func centralManagerDidUpdateState(_ c: CBCentralManager) {
+        if c.state == .poweredOn {
+            c.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+        }
+    }
+
+    func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral, advertisementData ad: [String: Any],
+                        rssi RSSI: NSNumber) {
+        guard p.identifier == phone else { return }
+        let v = RSSI.doubleValue
+        guard v < 0, v > -110 else { return }
+        let now = Date()
+        lastHeard = now
+        packets.append((now, v))
+        packets.removeAll { now.timeIntervalSince($0.t) > 120 }
+    }
+
+    /// The median of the last 20 s (nil with fewer than 2 heard): steadier than any single reading.
+    private func level(_ now: Date) -> Double? {
+        let vs = packets.filter { now.timeIntervalSince($0.t) <= 20 }.map(\.v).sorted()
+        return vs.count >= 2 ? vs[vs.count / 2] : nil
+    }
+
+    /// Seconds since a key or the mouse on this Mac.
+    private var macIdle: Double {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+    }
+
+    private func evaluate() {
+        guard Prefs.phonePresence, phone != nil else { state = .unknown; return }
+        let now = Date()
+        let lv = level(now)
+        let recent = packets.filter { now.timeIntervalSince($0.t) <= 10 }.count
+        let using = macIdle < 60
+
+        // near: at (or close to) your desk level
+        if let lv, lv >= home - 7, recent >= 2 {
+            nearSince = nearSince ?? now
+        } else {
+            nearSince = nil
+        }
+        // far: well below it
+        if let lv, lv < home - 12 {
+            belowSince = belowSince ?? now
+        } else if lv != nil {
+            belowSince = nil
+        }
+
+        switch state {
+        case .unknown:  // first look: decide quietly, do nothing
+            if let n = nearSince, now.timeIntervalSince(n) >= 4 { state = .here }
+            else if now.timeIntervalSince(lastHeard) > 75 && !using { state = .away; awaySince = now }
+        case .here:
+            if using, let lv { home = home * 0.995 + lv * 0.005 }  // at the Mac, working: this is your desk level
+            let silent = now.timeIntervalSince(lastHeard) > 75
+            let far = belowSince.map { now.timeIntervalSince($0) >= 30 } ?? false
+            if (silent || far) && !using { leave(silent ? "not heard for 75 s" : "signal well below your desk level") }
+        case .away:
+            if let n = nearSince, now.timeIntervalSince(n) >= 6 { arrive("phone is back") }
+            else if macIdle < 3 { arrive("you touched the Mac") }
+        }
+    }
+
+    private func leave(_ why: String) {
+        state = .away
+        awaySince = Date()
+        NSLog("Batsy: iPhone away (\(why))")
+        Task {
+            _ = try? await Batsy.shared.call("/api/mac/presence", method: "POST", json: ["here": false], timeout: 15)
+            if Prefs.phoneBlackout {
+                await MainActor.run {
+                    HUD.shared.hide()
+                    Space.shared.hide()
+                }
+                Self.shell("/usr/bin/pmset", ["displaysleepnow"])  // the display sleeps; nothing is closed
+            }
+        }
+    }
+
+    private func arrive(_ why: String) {
+        state = .here
+        NSLog("Batsy: iPhone here (\(why))")
+        if Prefs.phoneBlackout { Self.shell("/usr/bin/caffeinate", ["-u", "-t", "2"]) }  // wake the display
+        Task { _ = try? await Batsy.shared.call("/api/mac/presence", method: "POST", json: ["here": true], timeout: 15) }
+    }
+
+    private static func shell(_ path: String, _ args: [String]) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        try? p.run()
+    }
+}
