@@ -866,14 +866,10 @@ class Batsy:
         ck = getattr(self, "cockpit", None)
         if ck is not None and getattr(ck, "night", False) and time.time() < getattr(ck, "asleep_until", 0):
             return False
-        from batsy import phonenear, presence
+        from batsy import presence, roomwatch
 
-        if phonenear.away():  # his iPhone left the room (the Mac heard it go): away, unless the camera sees him now
-            seen = pr is not None and getattr(pr, "is_alive", lambda: False)() and \
-                time.time() - getattr(pr, "last_seen", 0) < 60 and time.time() - getattr(pr, "last_seen", 0) >= 0
-            if not seen or getattr(pr, "last_seen", 0) < phonenear.STATE["since"]:
-                return False
-            phonenear.STATE["away"] = False  # back without his phone: the camera wins
+        if roomwatch.away():  # his phone left the room (or he left home) and nothing's been touched: away
+            return False
         if presence.private():
             return True
         try:
@@ -1727,6 +1723,12 @@ class Batsy:
                      mic=lambda: getattr(self, "mic_now", "")).start()
             except Exception:
                 log.exception("clap listener unavailable")
+        try:  # phone + both computers + the home automation: away -> screens black, back -> on (roomwatch.py)
+            from batsy import roomwatch
+
+            roomwatch.start(self)
+        except Exception:
+            log.exception("roomwatch unavailable")
         try:  # Batsy sees you (presence.py): here/away, welcome back, hand signs; never in private mode
             from batsy.presence import Presence
 

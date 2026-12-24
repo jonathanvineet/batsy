@@ -681,6 +681,10 @@ def remote_action(app, body: dict) -> dict:
 
         threading.Thread(target=later, daemon=True).start()
         return {"ok": True, "say": "Updating and restarting…" if a == "update" else "Restarting…"}
+    if a == "home":  # iPhone Shortcuts: "When I leave / arrive home" (roomwatch.py)
+        from batsy import roomwatch
+
+        return roomwatch.from_home(app, bool(body.get("home")))
     if a == "forget_screen":  # wipe what Batsy kept from watching the Mac's / PC's screen
         from batsy import macapi
 

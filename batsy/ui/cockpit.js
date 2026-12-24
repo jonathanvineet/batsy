@@ -206,6 +206,7 @@ const handlers = {
   appear() { body.classList.add('on'); size(); },
   away() { body.classList.remove('on'); },
   night(m) { body.classList.toggle('night', !!m.on); },
+  blackout(m) { body.classList.toggle('blackout', !!m.on); },  // he's away (roomwatch.py): nothing but black
   data(m) { render(m); },
   holo(m) { holoLoad(m.shape, m.key); },
   state(m) {  // the window opening mid-conversation: what was just said

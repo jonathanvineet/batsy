@@ -11,7 +11,7 @@ Mac. The Mac app (a menu bar app) fixes that, all over Tailscale, on the hub's p
   POST /api/mac/ask               {text, image (base64 JPEG/PNG)?, kind?: screen|region|window|clipboard|photo|file,
                                    path?, speak?: bool} -> {say}. Typed (or attached) on the Mac.
   POST /api/mac/voice?speak=0|1   raw audio (the fn key held down): transcribed here, answered like a request
-  POST /api/mac/presence          {here}: the iPhone left the Mac / came back (phonenear.py: away, screens dark / on)
+  POST /api/mac/presence          {idle, phone: here|left, touched}: roomwatch.py (away: screens black; back)
   POST /api/mac/listening         {on} / {level} / {} (let go) / {cancel}: the talk key on the Mac, mirrored on the overlay
   POST /api/mac/upload?name=&to=  raw file body. to=inbox: arrives like a Taildrop file. to=ask: kept for a question
   POST /api/mac/shot?id=          raw JPEG: the answer to a "shot" command
@@ -532,11 +532,10 @@ def _post(hub, path: str, q: dict, h) -> dict | None:
             box["data"] = data
             box["done"].set()
         return {"ok": bool(box)}
-    if path == "presence":  # the Mac heard the iPhone leave or come back (batsy/phonenear.py)
-        from batsy import phonenear
+    if path == "presence":  # the Mac: its idle time, and whether it hears the iPhone (batsy/roomwatch.py)
+        from batsy import roomwatch
 
-        body = h._body()
-        return phonenear.update(app, bool(body.get("here")), d)
+        return roomwatch.from_mac(app, h._body(), d)
     if path == "listening":  # the talk key is down on the Mac: the laptop's overlay shows it's listening too
         body = h._body()
         busy = app.turn_lock.locked()

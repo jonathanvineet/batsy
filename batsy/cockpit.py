@@ -183,6 +183,15 @@ class Cockpit:
         self.send("night", on=False)
         log.info("cockpit: night mode over (%s)", why)
 
+    def blackout(self, on: bool) -> None:
+        """He's away (roomwatch.py): pure black over everything, the display itself stays on. Off: the black lifts
+        (the cockpit stays if it was open, as after any time away)."""
+        self.dark = on
+        if on and not self.visible:
+            self.open(force=True)
+        self.send("blackout", on=on)
+        log.info("cockpit: blackout %s", "on" if on else "off")
+
     def open(self, force: bool = False, by_batsy: bool = False) -> None:
         if self.visible or not (force or self._allowed()):
             return
@@ -200,6 +209,7 @@ class Cockpit:
         live = dict(getattr(self.app.overlay, "live", {}) or {})
         self.send("state", state=live.get("state", "idle"), you=live.get("you", ""), said=live.get("said", ""))
         self.send("night", on=bool(getattr(self, "night", False)))
+        self.send("blackout", on=bool(getattr(self, "dark", False)))
         self.send("show")
         self.visible = True
         self.wake.set()
@@ -288,13 +298,16 @@ class Cockpit:
                 touched_since_open = time.time() - ms / 1000 > self.opened_at + 0.5
                 if ms < 1000 and touched_since_open:
                     self.end_night("you touched the laptop")
+                    if getattr(self, "dark", False):  # away's black screen lifts at once (roomwatch hears it next)
+                        self.dark = False
+                        self.send("blackout", on=False)
                     if self.visible and not self.pinned():  # a model / camera / picture keeps the mouse for itself
                         live = getattr(self.app.overlay, "live", {}) or {}
                         if self.by_batsy and live.get("state") not in ("idle", None):
                             self.app.overlay.muted = True  # this request mustn't pop it back up
                         self.close()
-                elif (self.idle_open and ms >= self.after_ms) or getattr(self, "night", False):
-                    self.open(force=getattr(self, "night", False))
+                elif (self.idle_open and ms >= self.after_ms) or getattr(self, "night", False) or getattr(self, "dark", False):
+                    self.open(force=getattr(self, "night", False) or getattr(self, "dark", False))
             time.sleep(0.25 if self.visible else 1.0)
 
     # --- what: the whole picture, refreshed while it's open ----------------------------------------------------------

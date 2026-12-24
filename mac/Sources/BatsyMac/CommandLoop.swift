@@ -97,6 +97,8 @@ final class CommandLoop {
             if let s = c["url"] as? String, let u = URL(string: s) { NSWorkspace.shared.open(u) }
         case "say":
             Speech.shared.say(c["text"] as? String ?? "")
+        case "blackout":  // you're away (batsy/roomwatch.py): black screens, or lift them
+            Blackout.shared.set(c["on"] as? Bool ?? false)
         case "watch":
             Watcher.shared.add(id: c["wid"] as? String ?? UUID().uuidString, text: c["text"] as? String ?? "",
                                gone: c["gone"] as? Bool ?? false)
