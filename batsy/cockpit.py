@@ -394,16 +394,6 @@ class Cockpit:
                 phones[0].update(online=True, via="USB")
             else:
                 out.append({"name": "Android phone", "kind": "android", "online": True, "via": "USB"})
-        light = (self.app.cfg.get("home.lights") or {}).get("light") if hasattr(self.app.cfg, "get") else None
-        if light:
-            import urllib.request
-
-            try:
-                urllib.request.urlopen(light, timeout=1.5)
-                up = True
-            except Exception as e:
-                up = "HTTP Error" in str(e)
-            out.append({"name": "Lights", "kind": "light", "online": up})
         out.sort(key=lambda x: (not x["online"], x["name"]))
         self._devices = (time.time(), out)
         return out

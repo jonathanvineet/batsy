@@ -38,7 +38,7 @@ Generated from each file's own description (2026-12-12).
 - **gitops.py** (320 lines): Commit and push, done by Batsy itself (Claude never stages, commits or pushes: Jonathan's rule).
 - **groq.py** (132 lines): Groq (free tier): Qwen 3.8 27B for everyday talk, under a second to the first word. Far smarter than the HP's 3B model, which stays the fallback. Needs GROQ_API_KEY in ~/.config/batsy/env (free at console.groq.com/keys).
 - **guard.py** (66 lines): Claude Code PreToolUse hook: Claude may run any command anywhere, but risky ones need your spoken "yes".
-- **home.py** (195 lines): Lights on the home network: an ESP32 with a tiny web page (GET /on, /off; the page says "Light status: ON").
+- **home.py**: Plain light words ("lights off", "night mode", claps, good night) for the neon LED lamp (ledlamp.py).
 - **idle.py** (27 lines): How long the user has been away from keyboard and mouse (ms), or None if we can't tell.
 - **images.py** (331 lines): Find the *right* picture and facts for something.
 - **inbox.py** (932 lines): Files in and out of this laptop, over Tailscale.
@@ -118,7 +118,7 @@ Generated from each file's own description (2026-12-12).
 
 ## batsy/voice/
 
-- **clap.py** (181 lines): Clap clap: two sharp claps toggle the light (batsy/home.py), no wake word needed.
+- **clap.py** (181 lines): Clap clap: two sharp claps toggle the neon lamp (batsy/home.py), no wake word needed.
 - **ears.py** (327 lines): Microphone input: always-on wake word spotting (Vosk, offline) and utterance recording with a simple VAD.
 - **killword.py** (79 lines): The spoken kill switch: "Batsy, stop" works at any moment, even in the middle of the tour or a long search, when the voice loop is busy and not listening for commands.
 - **personal.py** (185 lines): A wake detector trained only on YOUR "Batsy" (template matching, like the old Snowboy personal models).
@@ -200,7 +200,7 @@ Generated from each file's own description (2026-12-12).
 - **mac/**: the Mac menu-bar app (Swift)
 - **windows/**: the Windows tray app (Python)
 - **browser-extension/**: browser extension
-- **firmware/**: Arduino/ESP32 sketches: camera mount, light, servo test
+- **firmware/**: Arduino sketches: camera mount, servo test
 - **packaging/**: desktop entry, config example, fan control
 - **scripts/**: batsy-logs, dreamforge workstation check, ubuntu-system-setup (new)
 - **tests/**: brain evals, ERP integration tests

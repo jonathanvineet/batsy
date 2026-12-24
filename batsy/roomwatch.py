@@ -9,9 +9,9 @@ is dark when he walks in):
 
   away   left home, or: the phone left the room AND nobody touched the Mac or the laptop for 2 minutes
          -> both screens go black (a black picture over everything: the displays stay on, nothing switches off),
-            the room light goes off
+            the neon lamp goes off
   back   arrived home, the phone is back, or a key / the mouse on either computer
-         -> the black lifts, the light comes back on if it was on, a welcome if he was gone 2 min or more
+         -> the black lifts, the lamp comes back as it was, a welcome if he was gone 2 min or more
 
 Nothing locks. [presence] auto_dark = false turns it off; away_idle (default 120) is the "nobody touched" time.
 Good night's night mode is left alone.
@@ -22,7 +22,7 @@ import time
 
 log = logging.getLogger("batsy.roomwatch")
 
-STATE = {"away": False, "since": 0.0, "light_was_on": False}
+STATE = {"away": False, "since": 0.0}
 PHONE = {"here": None, "t": 0.0}     # None: no phone set up on the Mac / Bluetooth presence off
 HOME = {"home": None, "t": 0.0}      # None: no Shortcuts automation heard yet
 MAC = {"idle": None, "t": 0.0}
@@ -85,37 +85,9 @@ def _laptop_idle():
 
 
 def _lights(app, on: bool) -> None:
-    """The room light (home.lights, its ESP32 is slow on Wi-Fi) and the LED lamp. Leaving: both off, remembering what
-    was on (a light that doesn't answer counts as on: switch it off anyway). Back: what was on comes back on."""
+    """The neon lamp. Leaving: off (always: it may have been switched on from its own app). Back: exactly what it
+    was showing comes back, if it was on."""
     def run():
-        try:
-            from batsy import home
-
-            ls = home.lights(app.cfg)
-        except Exception:
-            ls = []
-        for l in ls[:1]:
-            for attempt in range(3):
-                try:
-                    if not on:
-                        was = l.state()
-                        if attempt == 0:
-                            STATE["light_was_on"] = was is not False
-                        if was is False:
-                            log.info("light: already off")
-                            break
-                        got = l.set(False)
-                    else:
-                        if not STATE.get("light_was_on"):
-                            break
-                        got = l.set(True)
-                    if got is on:
-                        log.info("light %s", "on" if on else "off")
-                        break
-                    log.info("light didn't answer (try %d)", attempt + 1)
-                except Exception as e:
-                    log.info("light: %s (try %d)", e, attempt + 1)
-                time.sleep(3)
         try:
             from batsy import ledlamp
 

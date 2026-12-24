@@ -58,15 +58,11 @@ Log out and back in once so the Arduino serial-port permission (`dialout` group)
 
 Typed replies to a yes/no question ("yes" in the Super+T box or the phone app) answer it. Filler noises ("uh", "mm-hmm") are never taken as requests.
 
-## Lights (ESP32 on the network)
+## The light (the neon lamp)
 
-"Turn on the light" · "lights off" · "is the light on?" · **"night mode"** (the night light **on**) · "it's too dark". Batsy reads the light's real state back after every switch. Said messily ("Kachi turn off the light", "light offs") it still works, and "don't turn off the light" doesn't.
+"Turn on the light" · "lights off" · "is the light on?" · **"night mode"** (the lamp on, dim and warm) · two claps (flip it). Plain light words go to the neon LED lamp (`[home.lamp]`); its colours, scenes and effects are under its own name ("neon light sunset"). Said messily ("Kachi turn off the light", "light offs") it still works, and "don't turn off the light" doesn't.
 
-**Good night:** after "good night" and your answer ("that's it"), the light goes off the moment Batsy says "Sleep well".
-```toml
-[home.lights]
-light = "http://192.168.1.70"     # an ESP32 page with /on, /off and "Light status: ON/OFF"
-```
+**Good night:** after "good night" and your answer ("that's it"), the lamp goes off the moment Batsy says "Sleep well".
 
 ## Your desktop PC (over SSH)
 

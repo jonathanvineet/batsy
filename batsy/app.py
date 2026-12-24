@@ -1435,7 +1435,7 @@ class Batsy:
             return True
         from batsy import ledlamp
 
-        said = (ledlamp.handle(self, n) or home.handle(self, n)) if self._may("home") else None  # "turn on the light", "night mode": the ESP32
+        said = (ledlamp.handle(self, n) or home.handle(self, n)) if self._may("home") else None  # "turn on the light", "night mode": the neon lamp
         if said is not None:
             self._route = "instant"
             self._took("home")
@@ -1646,7 +1646,7 @@ class Batsy:
             self._tool(["playerctl", "next"])
             return True
         # Last: something Batsy taught itself. After every built-in command, so a learned skill can never take
-        # over one ("play spotify" is Spotify's, "turn off the light" the ESP32's, "restart" asks first).
+        # over one ("play spotify" is Spotify's, "turn off the light" the lamp's, "restart" asks first).
         hit = self.skills.match(n)
         if hit:
             self._run_skill(hit[0], hit[1], text)
@@ -1714,7 +1714,7 @@ class Batsy:
                 KillWord(self.ears, self.cfg.get("voice.wake_words"), self.busy, self.kill).start()
             except Exception:
                 log.exception("kill word unavailable")
-        if self.cfg.get("home.clap") and self.cfg.get("home.lights"):  # clap clap: the light flips
+        if self.cfg.get("home.clap") and self.cfg.get("home.lamp"):  # clap clap: the lamp flips
             try:
                 from batsy.voice.clap import Clap
 

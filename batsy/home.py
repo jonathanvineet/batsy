@@ -1,65 +1,42 @@
-"""Lights on the home network: an ESP32 with a tiny web page (GET /on, /off; the page says "Light status: ON").
+"""The room's light is the neon LED lamp (batsy/ledlamp.py, Bluetooth). Plain light words go to it, instantly, no AI:
+"turn on the light", "lights off", "night mode" (the lamp on, dim and warm), "is the light on?", two claps (flip it).
 
-"Turn on the light", "lights off", "night mode" (the night light on), "is the light on?" are handled here instantly, no AI. After every
-switch Batsy reads the light's real state back, so it never claims something happened that didn't.
-Lights are in the config: [home] lights = {"light": "http://192.168.1.70"}.
-
-Good night: routines.night() asks off_after_conversation(): the light goes off only once the whole good-night talk
-is over (Batsy done speaking, nothing said or shown for a few seconds), never in the middle of it.
+Good night: routines.night() asks off_after_conversation(): the lamp goes off only once the whole good-night talk is
+over (Batsy done speaking, nothing said or shown for a few seconds), never in the middle of it.
 """
 import re
 import logging
 import threading
 import time
-import urllib.error
-import urllib.request
 
 THING = r"(?:the |my |room |bedroom |)(?:light|lights|lamp|room light|bedroom light)"
-ON = re.compile(rf"^(?:please )?(?:(?:turn|switch|put|flip) on {THING}|(?:turn|switch|put|flip) {THING} on|{THING} on|"
-                rf"night mode|(?:switch to |turn on |enable )night mode|it'?s (?:too )?dark(?: in here)?|"
-                rf"i can'?t see(?: anything)?|let there be light)(?: please| now)?$")  # night mode = the night light on
-OFF = re.compile(rf"^(?:please )?(?:(?:turn|switch|put|flip) off {THING}|(?:turn|switch|put|flip) {THING} off|{THING} off|"
-                 rf"lights out|kill {THING})(?: please| now)?$")
 ASK = re.compile(rf"^(?:is|are) {THING} (?:on|off)|{THING} status|(?:is|are) {THING} on or off$")
 TOGGLE = re.compile(rf"^(?:please )?(?:toggle|flip|switch) {THING}$")
 
 
 log = logging.getLogger("batsy.home")
 
-class Light:
-    def __init__(self, name: str, url: str):
-        self.name, self.url = name, url.rstrip("/")
 
-    def _get(self, path: str) -> str:
-        with urllib.request.urlopen(self.url + path, timeout=8) as r:  # (its Wi-Fi: replies took up to 4.7 s)
-            return r.read().decode("utf-8", "replace")
+def _lamp(app):
+    from batsy import ledlamp
 
-    def state(self) -> bool | None:
-        """True / False from the page, None if the light can't be reached."""
-        try:
-            page = self._get("/")
-        except (urllib.error.URLError, OSError, ValueError):
-            return None
-        m = re.search(r"status:\s*(?:<[^>]+>)?\s*(ON|OFF)", page, re.I)
-        return None if not m else m.group(1).upper() == "ON"
-
-    def set(self, on: bool) -> bool | None:
-        """Switch, then read back the real state (one retry if it didn't take)."""
-        for _ in range(2):
-            try:
-                self._get("/on" if on else "/off")
-            except (urllib.error.URLError, OSError, ValueError):
-                pass
-            now = self.state()
-            if now == on:
-                _known[self.name] = now  # (a clap later needn't ask first)
-                return now
-            time.sleep(0.3)
-        return self.state()
+    return ledlamp if ledlamp.configured(app.cfg) else None
 
 
-def lights(cfg) -> list[Light]:
-    return [Light(name, url) for name, url in (cfg.get("home.lights") or {}).items()]
+def lamp_on(app) -> bool | None:
+    """What Batsy last told the lamp (it never answers): True / False, None if no lamp or never switched."""
+    ll = _lamp(app)
+    return None if ll is None else ll._state().get("on")
+
+
+def set_lamp(app, on: bool, night: bool = False) -> str | None:
+    """On / off (night: on, dim and warm). None when it worked, else what went wrong."""
+    ll = _lamp(app)
+    if ll is None:
+        return "No lamp is set up."
+    if on and night:
+        return ll.scene(app.cfg, "sleep")
+    return ll.power(app.cfg, on)
 
 
 # how speech recognition tends to write "night mode"
@@ -92,76 +69,43 @@ def spot(n: str) -> bool | None:
     return sorted(found)[-1][1] if found else None
 
 
-PRINTER_LIGHT = re.compile(r"\b(?:(?:3d |the |my )?printers?|print(?:ing)? (?:room|bed))(?:'s)? (?=light|lamp)")
-
-
 def handle(app, n: str) -> str | None:
     if len(n.split()) <= 8:
         n = NIGHT_MODE.sub("night mode", n)
-    printer = bool(PRINTER_LIGHT.search(n))
-    if printer:  # "turn on the printer light": the same sentence about the printer's lamp (D4)
-        n = PRINTER_LIGHT.sub("", n)
-    if ASK.match(n) or TOGGLE.match(n):
-        on = off = None
-    else:
-        want = spot(n)
-        on, off = want is True, want is False
+    if re.search(r"\bprinters?(?:'s)? (?:light|lamp)\b", n):
+        return None  # the printer's own lamp (printer.py), not the room's
     ask, toggle = ASK.match(n), TOGGLE.match(n)
-    if not (on or off or ask or toggle):
+    want = None if (ask or toggle) else spot(n)
+    if want is None and not (ask or toggle):
         return None
-    ls = lights(app.cfg)
-    if not ls:
-        return "I don't have any lights set up. Add them under [home] lights in the config."
-    light = next((l for l in ls if ("printer" in l.name) == printer), None)
-    if light is None:
-        return "I don't have a printer light set up. Add it under [home.lights] in the config."
+    if _lamp(app) is None:
+        return "I don't have a lamp set up. Add it under [home.lamp] in the config."
     if ask:
-        st = light.state()
-        return f"The {light.name} isn't answering." if st is None else f"The {light.name} is {'on' if st else 'off'}."
-    want = (not light.state()) if toggle else bool(on)
+        st = lamp_on(app)
+        return "I haven't switched the lamp yet, so I don't know." if st is None else f"The lamp is {'on' if st else 'off'}."
+    if toggle:
+        want = not lamp_on(app)
     if want:
         app._lights_off_pending = None  # you want it on: cancel a pending good-night switch-off
-    got = light.set(want)
-    if got is None:
-        return f"The {light.name} isn't answering. Is the ESP32 powered and on the Wi-Fi?"
-    if got != want:
-        return f"I asked, but the {light.name} is still {'on' if got else 'off'}."
-    if "night mode" in n and want and not printer:
-        return "Night mode. Light on."
-    return f"{light.name.capitalize()} {'on' if want else 'off'}."
+    night = "night mode" in n and want
+    err = set_lamp(app, bool(want), night=night)
+    if err:
+        return f"The lamp didn't take it: {err}"
+    return "Night mode. Lamp on, dim." if night else f"Lamp {'on' if want else 'off'}."
 
 
-_known: dict[str, bool] = {}  # what each light was last set to: a clap needn't ask the slow ESP32 first
 _last_clap = 0.0
 
 
 def clap(app) -> None:
-    """Two claps (batsy/voice/clap.py): flip the light at once. It sends on/off and doesn't wait for the ESP32 to
-    confirm (its Wi-Fi took 30 s to, and claps meanwhile were dropped); claps within 1.5 s of a flip are ignored."""
+    """Two claps (batsy/voice/clap.py): flip the lamp. Claps within 1.5 s of a flip are ignored."""
     global _last_clap
-    if time.time() - _last_clap < 1.5:
+    if time.time() - _last_clap < 1.5 or _lamp(app) is None:
         return
     _last_clap = time.time()
-    for light in lights(app.cfg):
-        if "printer" in light.name:
-            continue  # claps are for the room light
-        was = _known.get(light.name)
-        if was is None:
-            was = light.state()
-        if was is None:
-            app.speaker.say(f"The {light.name} isn't answering.")
-            continue
-        _known[light.name] = not was
-        log.info("clap: %s %s", light.name, "on" if not was else "off")
-
-        def send(light=light, on=not was):
-            try:
-                light._get("/on" if on else "/off")
-            except (urllib.error.URLError, OSError, ValueError) as e:
-                log.info("clap: %s didn't take it (%s)", light.name, e)
-                _known.pop(light.name, None)  # (ask it next time)
-
-        threading.Thread(target=send, daemon=True, name="clap-send").start()
+    on = not lamp_on(app)
+    log.info("clap: lamp %s", "on" if on else "off")
+    threading.Thread(target=set_lamp, args=(app, on), daemon=True, name="clap-lamp").start()
 
 
 def off_when_done_speaking(app) -> None:
@@ -175,13 +119,10 @@ def off_when_done_speaking(app) -> None:
         if getattr(app, "_lights_off_pending", None) != started:  # you turned it back on meanwhile
             return
         app._lights_off_pending = None
-        for light in lights(app.cfg):
-            if "printer" not in light.name:  # good night: the printer's lamp stays as it is
-                light.set(False)
         try:
             from batsy import ledlamp
 
-            ledlamp.night_off(app.cfg)  # the LED lamp too: its colours stop drifting
+            ledlamp.night_off(app.cfg)  # the lamp goes dark, its colours stop drifting
         except Exception:
             log.exception("lamp off for the night")
 
@@ -206,13 +147,10 @@ def off_after_conversation(app, quiet: float = 4, longest: float = 600) -> None:
         if getattr(app, "_lights_off_pending", None) != started:
             return
         app._lights_off_pending = None
-        for light in lights(app.cfg):
-            if "printer" not in light.name:  # good night: the printer's lamp stays as it is
-                light.set(False)
         try:
             from batsy import ledlamp
 
-            ledlamp.night_off(app.cfg)  # the LED lamp too: its colours stop drifting
+            ledlamp.night_off(app.cfg)  # the lamp goes dark, its colours stop drifting
         except Exception:
             log.exception("lamp off for the night")
 

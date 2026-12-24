@@ -567,8 +567,8 @@ def leaving(app, n: str) -> str:
         try:
             from batsy import home
 
-            for light in home.lights(app.cfg):
-                light.set(False)
+            if home.lamp_on(app) is not False:
+                home.set_lamp(app, False)
         except Exception as e:
             log.info("leaving: light: %s", e)
 

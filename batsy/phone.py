@@ -9,7 +9,7 @@ GET  /app/...      the app's pages (batsy/phone_ui/): the app is a full-screen s
                    change on the laptop without reinstalling anything
 GET  /api/files    files received over Tailscale (batsy/received.py), newest first
 POST /api/files    {"action": "open", "path": ...}: open a received file on the laptop
-POST /api/home     {"action": "on" | "off" | "night"}: the light
+POST /api/home     {"action": "on" | "off" | "night"}: the light (the neon lamp)
 POST /api/pc       {"action": "wake" | "lock" | "sleep" | "restart" | "shutdown"}
 GET  /app.apk      the app itself, to install from the phone's browser
 POST /api/pair     {"code": "123456"} -> {"token": ...}: the code `batsy phone` shows
@@ -897,24 +897,22 @@ class Hub:
         return {"ok": True, "say": ""}
 
     def home_action(self, action: str) -> dict:
+        """The light buttons (phone, website, Mac / Windows Space): the neon lamp."""
         from batsy import home
 
-        ls = home.lights(self.cfg)
-        if not ls:
-            return {"ok": False, "say": "No lights are set up."}
+        if home._lamp(self.app) is None:
+            return {"ok": False, "say": "No lamp is set up."}
         if action == "state":
-            st = ls[0].state()
-            return {"ok": st is not None, "on": st, "say": "" if st is not None else "The light isn't answering."}
+            return {"ok": True, "on": home.lamp_on(self.app), "say": ""}
         if action not in ("on", "off", "night"):
             return {"ok": False, "say": f"Unknown action {action}"}
         want = action != "off"
         if want:
             self.app._lights_off_pending = None
-        got = ls[0].set(want)
-        if got is None:
-            return {"ok": False, "say": "The light isn't answering."}
-        return {"ok": got == want, "on": got, "say": ("Night mode. Light on." if action == "night" else
-                                                      f"Light {'on' if got else 'off'}.")}
+        err = home.set_lamp(self.app, want, night=action == "night")
+        if err:
+            return {"ok": False, "say": f"The lamp didn't take it: {err}"}
+        return {"ok": True, "on": want, "say": "Night mode. Lamp on, dim." if action == "night" else f"Lamp {'on' if want else 'off'}."}
 
     def files(self) -> dict:
         from batsy import received

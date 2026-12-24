@@ -139,8 +139,7 @@ DEFAULTS = {
         "pc_name": "PC",
     },  # the desktop PC, controlled over SSH (batsy/pc.py)
     "home": {
-        "lights": {},                 # name -> ESP32 address, e.g. {"light": "http://192.168.1.70"} (GET /on, /off)
-        "clap": True,                 # two claps flip the light (batsy/voice/clap.py)
+        "clap": True,                 # two claps flip the neon lamp (batsy/voice/clap.py)
     },
     "weather": {
         "city": "Chennai",            # "what's the weather" with no place named

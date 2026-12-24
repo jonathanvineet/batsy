@@ -564,19 +564,11 @@ def live(app, p: Person) -> dict:
         out["spotify"], out["claude"] = s.get("spotify"), s.get("claude")
         out["confirm"] = CONFIRMS.pending()
         try:
-            from batsy import home
-            ls = home.lights(app.cfg)
-            if ls and ls[0].name not in home._known:  # first look after a restart: ask the (slow) light in the background
-                def _ask(l=ls[0]):
-                    st = l.state()
-                    if st is not None:
-                        home._known[l.name] = st
-                threading.Thread(target=_ask, daemon=True, name="light-state").start()
+            from batsy import home, ledlamp
+            lamp = ledlamp.configured(app.cfg)
             out["controls"] = {"voice_muted": time.time() < app.speaker.muted_until, "mic_muted": time.time() < getattr(app, "muted_mic_until", 0.0),
-                               "volume": round(app.speaker.volume * 100), "has_light": bool(ls), "light": home._known.get(ls[0].name) if ls else None,
-                               "has_printer_light": any("printer" in l.name for l in ls),
-                               "printer_light": next((home._known.get(l.name) for l in ls if "printer" in l.name), None)}
-            from batsy import ledlamp
+                               "volume": round(app.speaker.volume * 100), "has_light": lamp, "light": home.lamp_on(app) if lamp else None,
+                               "has_printer_light": False, "printer_light": None}
 
             if ledlamp.configured(app.cfg):  # the Bluetooth LED lamp (it never answers: this is what Batsy last told it)
                 out["controls"]["lamp"] = ledlamp.status()
@@ -697,20 +689,15 @@ def remote_action(app, body: dict) -> dict:
 
         text = pc.setup_everything(app, str(body.get("password") or ""))
         return {"ok": text.startswith("Done"), "say": text.splitlines()[0], "text": text}
-    if a == "light":  # the light switch: on / off / toggle / state (reads the real state back)
+    if a == "light":  # the light switch (the neon lamp): on / off / toggle / state
         from batsy import home
 
         w = {"on": "turn on the light", "off": "turn off the light", "toggle": "toggle the light", "night": "night mode",
              "state": "is the light on"}.get(body.get("what", ""))
         if not w:
             return {"ok": False, "say": "Unknown."}
-        pr = body.get("which") == "printer"
-        if pr:
-            w = w.replace("the light", "the printer light")
-        ls = home.lights(app.cfg)
         said = home.handle(app, w)
-        pick = next((l for l in ls if ("printer" in l.name) == pr), None)
-        return {"ok": True, "say": said or "Done.", "light": (pick.state() if pick else None)}
+        return {"ok": True, "say": said or "Done.", "light": home.lamp_on(app)}
     if a == "lamp":  # the Bluetooth LED lamp (also the phone app's /api/lamp)
         from batsy import ledlamp
 
