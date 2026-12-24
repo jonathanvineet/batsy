@@ -18,6 +18,26 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
     private var belowSince: Date?
     private var nearSince: Date?
     private var timer: Timer?
+    private var unsent: Bool?        // here / away the laptop hasn't confirmed yet: sent again every 10 s
+    private var lastTry = Date.distantPast
+    private var lastNote = Date.distantPast
+
+    /// ~/Library/Logs/Batsy/phone.log: every decision, and the signal once a minute (to tune the thresholds).
+    static func note(_ s: String) {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Batsy")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let f = dir.appendingPathComponent("phone.log")
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let line = "\(df.string(from: Date())) \(s)\n"
+        if let h = try? FileHandle(forWritingTo: f) {
+            h.seekToEndOfFile()
+            h.write(line.data(using: .utf8)!)
+            try? h.close()
+        } else {
+            try? line.write(to: f, atomically: true, encoding: .utf8)
+        }
+    }
 
     var phone: UUID? { UserDefaults.standard.string(forKey: "proximity.phone").flatMap(UUID.init) }
 
@@ -78,6 +98,11 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
         let lv = level(now)
         let recent = packets.filter { now.timeIntervalSince($0.t) <= 10 }.count
         let using = macIdle < 60
+        if now.timeIntervalSince(lastNote) >= 60 {
+            lastNote = now
+            Self.note("state=\(state.rawValue) level=\(lv.map { String(Int($0)) } ?? "none") desk=\(Int(home)) heard \(Int(min(9999, now.timeIntervalSince(lastHeard)))) s ago, \(recent) in 10 s, mac idle \(Int(min(9999, macIdle))) s")
+        }
+        if let want = unsent, now.timeIntervalSince(lastTry) >= 10 { report(want) }
 
         // near: at (or close to) your desk level
         if let lv, lv >= home - 7, recent >= 2 {
@@ -93,9 +118,9 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
         }
 
         switch state {
-        case .unknown:  // first look: decide quietly, do nothing
-            if let n = nearSince, now.timeIntervalSince(n) >= 4 { state = .here }
-            else if now.timeIntervalSince(lastHeard) > 75 && !using { state = .away; awaySince = now }
+        case .unknown:  // first look: here quietly; away (the app started with you gone) counts as leaving
+            if let n = nearSince, now.timeIntervalSince(n) >= 4 { state = .here; Self.note("start: here"); report(true) }
+            else if now.timeIntervalSince(lastHeard) > 75 && !using { leave("not heard since the app started") }
         case .here:
             if using, let lv { home = home * 0.995 + lv * 0.005 }  // at the Mac, working: this is your desk level
             let silent = now.timeIntervalSince(lastHeard) > 75
@@ -110,9 +135,9 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
     private func leave(_ why: String) {
         state = .away
         awaySince = Date()
-        NSLog("Batsy: iPhone away (\(why))")
+        Self.note("AWAY: \(why)")
+        report(false)
         Task {
-            _ = try? await Batsy.shared.call("/api/mac/presence", method: "POST", json: ["here": false], timeout: 15)
             if Prefs.phoneBlackout {
                 await MainActor.run {
                     HUD.shared.hide()
@@ -125,9 +150,26 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
 
     private func arrive(_ why: String) {
         state = .here
-        NSLog("Batsy: iPhone here (\(why))")
+        Self.note("HERE: \(why)")
         if Prefs.phoneBlackout { Self.shell("/usr/bin/caffeinate", ["-u", "-t", "2"]) }  // wake the display
-        Task { _ = try? await Batsy.shared.call("/api/mac/presence", method: "POST", json: ["here": true], timeout: 15) }
+        report(true)
+    }
+
+    /// Tell the laptop; until it answers, try again every 10 s (it may be restarting or out of reach).
+    private func report(_ here: Bool) {
+        unsent = here
+        lastTry = Date()
+        Task {
+            do {
+                let r = try await Batsy.shared.call("/api/mac/presence", method: "POST", json: ["here": here], timeout: 15)
+                await MainActor.run {
+                    if self.unsent == here { self.unsent = nil }
+                    Self.note("laptop: \(r["say"] as? String ?? (r["away"] as? Bool == true ? "away" : "here"))")
+                }
+            } catch {
+                await MainActor.run { Self.note("laptop didn't answer (\(error.localizedDescription)): trying again") }
+            }
+        }
     }
 
     private static func shell(_ path: String, _ args: [String]) {

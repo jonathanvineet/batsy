@@ -66,6 +66,7 @@ def _someone_here(app) -> str:
 
 def update(app, here: bool, dev: str = "mac") -> dict:
     """From the Mac app: the phone came back (here) or left."""
+    log.info("phone presence from the %s: %s (now %s)", dev, "here" if here else "left", "away" if STATE["away"] else "here")
     with _lock:
         was = STATE["away"]
         if not here:
