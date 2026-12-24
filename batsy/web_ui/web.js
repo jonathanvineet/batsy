@@ -419,15 +419,15 @@ $('#ask-text').addEventListener('input', grow);
 $('#ask-text').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#ask').requestSubmit(); } });
 
 // --- research ------------------------------------------------------------------------------------------------
-let openId = null, researchTimer = null;
+let openId = null, researchTimer = null, clockTimer = null;
 loaders.research = async arg => {
   if (arg) openId = +arg;
   const r = await api('/api/web/research').catch(() => ({research: []}));
-  $('#r-list').innerHTML = r.research.map(x => `<li data-id="${x.id}" class="${x.id === openId ? 'on' : ''}"><div class="grow">
-    <div class="title">${esc(x.title)}</div><div class="dim small">${ago(x.t)}${x.sources ? ' · ' + x.sources + ' sources' : ''}</div></div>
-    <span class="tag ${x.status}">${x.status === 'running' ? 'researching' : x.status}</span></li>`).join('')
-    || '<li class="dim">Nothing yet.</li>';
-  if (openId) openResearch(openId);
+  $('#r-list').innerHTML = r.research.map(x => `<li data-id="${x.id}" class="${x.id === openId ? 'on' : ''}"><i class="dot ${x.status}"></i><div>
+    <div class="t">${esc(x.title)}</div><div class="m">${x.status === 'running' ? (x.ask ? 'Updating…' : 'Researching…') : x.status === 'failed' ? 'Didn’t work out' : ago(x.done || x.t)}${x.sources ? ' · ' + x.sources + ' sources' : ''}</div></div></li>`).join('')
+    || '<li class="none">Nothing yet.</li>';
+  if (openId && !r.research.some(x => x.id === openId)) openId = null;
+  if (openId) openResearch(openId); else showBlank();
   clearTimeout(researchTimer);
   if (r.research.some(x => x.status === 'running')) researchTimer = setTimeout(() => !$('#research').hidden && loaders.research(), 8000);
 };
@@ -438,103 +438,131 @@ $('#r-new').addEventListener('submit', async e => {
   try { const r = await api('/api/web/research', {topic}); $('#r-topic').value = ''; location.hash = 'research/' + r.id; }
   catch (x) { toast(x.message); }
 });
+function showBlank() {
+  clearInterval(clockTimer);
+  $('#r-detail').innerHTML = `<div class="rs-blank"><h3>What do you want to know?</h3>
+    <p>Type a question on the left. Batsy searches the web, reads the best sources and writes up what it finds, with a map of how the ideas connect. It takes a few minutes. Afterwards you can ask it to change or extend the report.</p></div>`;
+}
+const paras = t => String(t || '').split(/\n+/).filter(Boolean).map(p => `<p>${esc(p)}</p>`).join('');
 async function openResearch(id) {
+  clearInterval(clockTimer);
   const r = await api('/api/web/research?id=' + id).catch(() => null);
+  if (openId !== id) return;
   const el = $('#r-detail');
-  if (!r || r.error) { el.innerHTML = '<p class="empty dim">Not found.</p>'; return; }
-  const del = `<button class="danger" id="r-del">Delete</button>`;
-  if (r.status !== 'done') {
-    el.innerHTML = `<div class="r-head"><h1>${esc(r.topic)}</h1>${del}</div>
-      ${r.status === 'running' ? `<div class="progress-line"><b></b></div><p class="dim">Searching and reading sources since ${ago(r.t)}. This page updates by itself.</p>`
-        : `<p class="dim">${esc(r.note)}</p>`}`;
+  if (!r || r.error) { el.innerHTML = '<div class="rs-blank"><p>Not found.</p></div>'; return; }
+  const d = r.data || {}, src = d.sources || [], del = '<button class="quiet" id="r-del">Delete</button>';
+  const asked = r.ask ? `<p class="rs-note"><b>${r.status === 'running' ? 'Updating:' : 'Last change:'}</b> ${esc(r.ask)}</p>` : '';
+  if (r.status === 'running') {
+    el.innerHTML = `<div class="rs-head"><div><h1>${esc(d.title || r.topic)}</h1></div>${del}</div>${asked}
+      <div class="running"><b>${r.ask ? 'Updating the report' : 'Researching'} · <span id="r-clock">0:00</span></b><div class="progress-line"><b></b></div>
+      <span>Searching and reading sources. This page updates by itself${r.ask ? '; the current report stays until the new one is ready' : ''}.</span></div>`;
+    const tick = () => { const c = $('#r-clock'); if (!c) return clearInterval(clockTimer); const s = Math.max(0, Math.round(Date.now() / 1000 - r.t));
+      c.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+    tick(); clockTimer = setInterval(tick, 1000);
+  } else if (r.status !== 'done') {
+    el.innerHTML = `<div class="rs-head"><div><h1>${esc(r.topic)}</h1></div>${del}</div><p class="rs-note warn">${esc(r.note)}</p>`;
   } else {
-    const d = r.data, src = d.sources || [];
     const cite = ids => (ids || []).filter(i => src[i]).map(i => `<sup><a href="${esc(src[i].url)}" target="_blank" rel="noopener">[${i + 1}]</a></sup>`).join('');
-    el.innerHTML = `<div class="r-head"><h1>${esc(d.title || r.topic)}</h1>${del}</div>
-      <p class="dim small">Researched ${ago(r.done || r.t)} · ${src.length} sources · drag the map around</p>
-      <div class="map" id="map"></div>
-      <div class="card summary"><h2>Summary</h2>${String(d.summary || '').split(/\n+/).map(p => `<p>${esc(p)}</p>`).join('')}</div>
-      <div class="r-cols" style="margin-top:14px">
-        <div class="card"><h2>Findings</h2><ol class="findings">${(d.findings || []).map(f => `<li>${esc(f.text)}${cite(f.sources)}</li>`).join('')}</ol></div>
-        <div class="card"><h2>Open questions</h2><ul class="findings">${(d.open_questions || []).map(q => `<li>${esc(q)}</li>`).join('')}</ul>
-          <h2 style="margin-top:16px">Next steps</h2><ul class="findings">${(d.next_steps || []).map(q => `<li>${esc(q)}</li>`).join('')}</ul></div>
-      </div>
-      <div class="card" style="margin-top:14px"><h2>Sources</h2><ol class="sources">${src.map((s, i) =>
-        `<li>[${i + 1}] <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a> <span class="tag">${esc(s.kind || '')}</span>
-         <span class="note">${esc(s.note || '')}</span></li>`).join('')}</ol></div>`;
+    const list = a => (a || []).length ? `<ul class="rs-list">${a.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : '<p class="dim">None.</p>';
+    el.innerHTML = `<div class="rs-head"><div><h1>${esc(d.title || r.topic)}</h1>
+        <p class="meta">Updated ${ago(r.done || r.t)} · ${src.length} sources · ${(d.findings || []).length} findings</p></div>${del}</div>
+      ${r.note ? `<p class="rs-note warn">${esc(r.note)}</p>` : ''}${asked}
+      <form class="rs-ask" id="r-refine"><input id="r-ask" autocomplete="off" aria-label="Change or extend this research" placeholder="Ask for a change or add something, e.g. also cover mice">
+        <button class="primary">Update</button></form>
+      <section class="rs-sec"><h2>Summary</h2>${paras(d.summary)}</section>
+      <section class="rs-sec"><h2>How it fits together</h2><div class="map" id="map">${(d.map?.nodes || []).length ? '' : '<div class="nomap"><p>This report has no concept map.</p><button class="primary" id="r-remap">Draw the map</button></div>'}</div></section>
+      <section class="rs-sec"><h2>Findings</h2><ol class="rs-list">${(d.findings || []).map(f => `<li>${esc(f.text)}${cite(f.sources)}</li>`).join('')}</ol></section>
+      <div class="rs-cols"><section class="rs-sec"><h2>Open questions</h2>${list(d.open_questions)}</section>
+        <section class="rs-sec"><h2>Next steps</h2>${list(d.next_steps)}</section></div>
+      <section class="rs-sec"><h2>Sources</h2><ol class="srcs">${src.map((s, i) => `<li><span class="n">${i + 1}</span><div>
+        <a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a>${s.kind ? `<span class="k">${esc(s.kind)}</span>` : ''}
+        ${s.note ? `<span class="note">${esc(s.note)}</span>` : ''}</div></li>`).join('')}</ol></section>`;
+    $('#r-refine').onsubmit = async e => {
+      e.preventDefault();
+      const ask = $('#r-ask').value.trim(); if (!ask) return;
+      try { await api('/api/web/research', {parent: id, ask}); loaders.research(); } catch (err) { toast(err.message); }
+    };
+    const rm = $('#r-remap');
+    if (rm) rm.onclick = async () => {
+      rm.disabled = true; rm.textContent = 'Drawing…';
+      try { await api('/api/web/research', {action: 'remap', id}); } catch (err) { toast(err.message); }
+      setTimeout(() => !$('#research').hidden && openResearch(id), 25000);
+    };
     drawMap($('#map'), d.map || {nodes: [], edges: []});
   }
   $('#r-del').onclick = async () => {
     if (!confirm('Delete this research?')) return;
     await api('/api/web/research', {action: 'delete', id}); openId = null; location.hash = 'research';
-    $('#r-detail').innerHTML = '<p class="empty dim">Deleted.</p>';
   };
 }
 
-// The concept map: a small force layout in SVG. Core in the middle, ideas around it, drag to rearrange.
+// The concept map: a small force layout in SVG, always fitted to the frame. Hover a node to see its links; drag to rearrange.
 const KIND = {core: '#ffc20e', concept: '#6aa8ff', method: '#5bd38a', tool: '#c792ea', question: '#ff9a1f', source: '#8d95a5'};
+const KIND_NAME = {core: 'Topic', concept: 'Idea', method: 'Method', tool: 'Tool', question: 'Open question', source: 'Source'};
 function drawMap(host, map) {
-  const W = host.clientWidth, H = host.clientHeight;
-  const nodes = (map.nodes || []).slice(0, 60).map((n, i) => ({...n, x: W / 2 + Math.cos(i * 2.4) * (40 + i * 8),
-    y: H / 2 + Math.sin(i * 2.4) * (40 + i * 6), vx: 0, vy: 0, r: n.kind === 'core' ? 16 : 6 + 3 * (n.weight || 1)}));
+  const W = 900, H = 520, NS = 'http://www.w3.org/2000/svg', el = (t, a = {}) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); return e; };
+  const cut = s => { s = String(s || ''); return s.length > 30 ? s.slice(0, 29) + '…' : s; };
+  const nodes = (map.nodes || []).slice(0, 24).map((n, i) => ({...n, label: String(n.label || n.id), x: W / 2 + Math.cos(i * 2.4) * (60 + i * 12),
+    y: H / 2 + Math.sin(i * 2.4) * (50 + i * 9), vx: 0, vy: 0, r: n.kind === 'core' ? 14 : 6 + 2.5 * Math.min(3, n.weight || 1)}));
+  if (!nodes.length) return;
   const byId = Object.fromEntries(nodes.map(n => [n.id, n]));
   const edges = (map.edges || []).filter(e => byId[e.a] && byId[e.b]);
-  const core = nodes.find(n => n.kind === 'core'); if (core) { core.x = W / 2; core.y = H / 2; }
-  const NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  const gE = document.createElementNS(NS, 'g'), gN = document.createElementNS(NS, 'g');
-  svg.append(gE, gN);
-  const eEls = edges.map(e => {
-    const l = document.createElementNS(NS, 'line'); l.setAttribute('class', 'edge'); gE.appendChild(l);
-    const t = document.createElementNS(NS, 'text'); t.setAttribute('class', 'edge-label'); t.textContent = e.label || ''; gE.appendChild(t);
-    return [l, t];
-  });
+  const core = nodes.find(n => n.kind === 'core') || nodes[0]; core.x = W / 2; core.y = H / 2;
+  const svg = el('svg', {preserveAspectRatio: 'xMidYMid meet'});
+  const gE = el('g'), gN = el('g'); svg.append(gE, gN);
+  const eEls = edges.map(e => { const l = el('line', {class: 'edge'}), t = el('text', {class: 'edge-label'}); t.textContent = e.label || ''; gE.append(l, t); return [l, t]; });
+  const adj = new Map(nodes.map(n => [n.id, new Set([n.id])])); edges.forEach(e => { adj.get(e.a).add(e.b); adj.get(e.b).add(e.a); });
+  const vb = {x: 0, y: 0, w: W, h: H}; let heat = 1.6, raf = 0;
   const nEls = nodes.map(n => {
-    const g = document.createElementNS(NS, 'g'); g.setAttribute('class', 'node ' + (n.kind || 'concept'));
-    const c = document.createElementNS(NS, 'circle'); c.setAttribute('r', n.r); c.setAttribute('fill', KIND[n.kind] || KIND.concept);
-    const t = document.createElementNS(NS, 'text'); t.setAttribute('x', n.r + 5); t.setAttribute('y', 4); t.textContent = n.label;
-    g.append(c, t); gN.appendChild(g);
+    const g = el('g', {class: 'node ' + (n.kind || 'concept')}), c = el('circle', {r: n.r, fill: KIND[n.kind] || KIND.concept}), t = el('text', {x: n.r + 6, y: 4.5});
+    t.textContent = cut(n.label); const tt = el('title'); tt.textContent = n.label; g.append(c, t, tt); gN.appendChild(g);
+    n.w = n.r + 10 + Math.min(30, n.label.length) * (n.kind === 'core' ? 9 : 6.6);
+    g.addEventListener('pointerenter', () => hover(n)); g.addEventListener('pointerleave', () => hover(null));
     let drag = false;
     c.addEventListener('pointerdown', ev => { drag = true; n.fixed = true; c.setPointerCapture(ev.pointerId); kick(); });
-    c.addEventListener('pointermove', ev => { if (!drag) return; const b = svg.getBoundingClientRect();
-      n.x = (ev.clientX - b.left) * W / b.width; n.y = (ev.clientY - b.top) * H / b.height; kick(); });
-    c.addEventListener('pointerup', () => { drag = false; });
+    c.addEventListener('pointermove', ev => { if (!drag) return; const p = svg.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY;
+      const q = p.matrixTransform(svg.getScreenCTM().inverse()); n.x = q.x; n.y = q.y; kick(); });
+    c.addEventListener('pointerup', () => { drag = false; n.fixed = n === core ? n.fixed : false; kick(); });
     return g;
   });
-  host.innerHTML = ''; host.appendChild(svg);
-  const legend = document.createElement('div'); legend.className = 'legend';
-  legend.innerHTML = Object.entries(KIND).filter(([k]) => nodes.some(n => (n.kind || 'concept') === k))
-    .map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join('');
-  host.appendChild(legend);
-
-  let heat = 1, raf = 0;
-  function kick() { heat = Math.max(heat, .6); if (!raf) raf = requestAnimationFrame(step); }
+  function hover(n) {
+    host.classList.toggle('hov', !!n);
+    nEls.forEach((g, i) => g.classList.toggle('hl', !!n && adj.get(n.id).has(nodes[i].id)));
+    eEls.forEach(([l, t], i) => { const on = !!n && (edges[i].a === n.id || edges[i].b === n.id); l.classList.toggle('hl', on); t.classList.toggle('hl', on); });
+  }
+  host.appendChild(svg);
+  const kinds = [...new Set(nodes.map(n => n.kind || 'concept'))];
+  host.insertAdjacentHTML('afterend', `<div class="legend">${kinds.map(k => `<span><i style="background:${KIND[k] || KIND.concept}"></i>${KIND_NAME[k] || k}</span>`).join('')}</div>`);
+  function kick() { heat = Math.max(heat, .8); raf ||= requestAnimationFrame(step); }
   function step() {
     raf = 0;
-    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {  // keep apart
-      const a = nodes[i], b = nodes[j]; let dx = b.x - a.x, dy = b.y - a.y, d2 = dx * dx + dy * dy + .01;
-      const f = 1400 / d2, d = Math.sqrt(d2); dx /= d; dy /= d;
-      a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j]; let dx = (b.x - a.x) * .6, dy = b.y - a.y; const d2 = dx * dx + dy * dy + .01, d = Math.sqrt(d2);
+      const f = Math.min(20, 9000 / d2); dx /= d; dy /= d; a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
     }
-    for (const e of edges) {  // linked ideas pull together
-      const a = byId[e.a], b = byId[e.b]; const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
-      const f = (d - 90) * .02; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f;
-    }
+    for (const e of edges) { const a = byId[e.a], b = byId[e.b], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, f = (d - 130) * .015;
+      a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f; }
     for (const n of nodes) {
-      n.vx += (W / 2 - n.x) * .002; n.vy += (H / 2 - n.y) * .002;  // gently toward the middle
-      if (n.fixed || n.kind === 'core' && !n.moved) { n.vx = n.vy = 0; if (n.kind === 'core' && !n.fixed) { n.x = W / 2; n.y = H / 2; } }
-      n.x = Math.max(n.r + 4, Math.min(W - n.r - 80, n.x + n.vx * heat)); n.y = Math.max(n.r + 4, Math.min(H - n.r - 4, n.y + n.vy * heat));
-      n.vx *= .6; n.vy *= .6;
+      n.vx += (W / 2 - n.x) * .0016; n.vy += (H / 2 - n.y) * .0022;
+      if (n.fixed || n === core && !n.moved) { n.vx = n.vy = 0; if (n === core && !n.fixed) { n.x = W / 2; n.y = H / 2; } }
+      n.x += n.vx * heat; n.y += n.vy * heat; n.vx *= .6; n.vy *= .6;
     }
-    edges.forEach((e, i) => { const a = byId[e.a], b = byId[e.b]; const [l, t] = eEls[i];
+    edges.forEach((e, i) => { const a = byId[e.a], b = byId[e.b], [l, t] = eEls[i];
       l.setAttribute('x1', a.x); l.setAttribute('y1', a.y); l.setAttribute('x2', b.x); l.setAttribute('y2', b.y);
-      t.setAttribute('x', (a.x + b.x) / 2); t.setAttribute('y', (a.y + b.y) / 2); });
+      t.setAttribute('x', (a.x + b.x) / 2); t.setAttribute('y', (a.y + b.y) / 2 - 3); });
     nodes.forEach((n, i) => nEls[i].setAttribute('transform', `translate(${n.x},${n.y})`));
+    // fit the frame to everything, labels included, easing so it never jumps
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const n of nodes) { x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r); x1 = Math.max(x1, n.x + n.w); y1 = Math.max(y1, n.y + n.r); }
+    const pad = 24, tw = x1 - x0 + 2 * pad, th = y1 - y0 + 2 * pad, ar = host.clientWidth / Math.max(1, host.clientHeight);
+    let w = Math.max(tw, th * ar), h = w / ar; const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const k = heat > .05 ? .18 : 1;   // settled: snap exactly
+    vb.x += (cx - w / 2 - vb.x) * k; vb.y += (cy - h / 2 - vb.y) * k; vb.w += (w - vb.w) * k; vb.h += (h - vb.h) * k;
+    svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
     heat *= .985;
-    if (heat > .02) raf = requestAnimationFrame(step);
+    if (heat > .03) raf = requestAnimationFrame(step);
   }
-  kick();
+  step(); kick();
 }
 
 // --- brain (a friend's own) -----------------------------------------------------------------------------------------
@@ -921,13 +949,17 @@ setInterval(() => { if (!document.hidden && me?.owner) everything(true).catch(()
 function lampCard(l) {
   const hex = '#' + (l.rgb || [255, 0, 0]).map(v => v.toString(16).padStart(2, '0')).join('');
   const opts = Array.from({length: l.max_effect}, (_, i) => `<option value="${i + 1}" ${l.mode === i + 1 ? 'selected' : ''}>Effect ${i + 1}</option>`).join('');
-  return `<div class="q lamp" style="grid-column:1/-1;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-    <button type="button" class="q ${l.on ? 'on' : ''}" data-lamp="${l.on ? 'off' : 'on'}" aria-pressed="${!!l.on}">${svg('bulb')}<span>LED lamp</span><i>${l.on == null ? '?' : l.on ? 'on' : 'off'}</i></button>
-    <label>Colour <input type="color" data-lamp-in="colour" value="${hex}"></label>
-    <label>Brightness <input type="range" min="1" max="100" value="${l.level || 100}" data-lamp-in="level"></label>
-    <label>Speed <input type="range" min="1" max="100" value="${l.speed || 50}" data-lamp-in="speed"></label>
-    <label>Mood <select data-lamp-in="scene"><option value="">${l.ambient ? (l.scene ? 'Mood…' : 'Slow colour drift') : 'Choose…'}</option><option value="ambient">Slow colour drift</option>${(l.scenes || []).map(s => `<option value="${s}" ${l.scene === s ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}</select></label>
-    <label>Effect <select data-lamp-in="effect"><option value="">Built-in effects…</option>${opts}</select></label>
+  const f = (name, body) => `<label class="lf"><span>${name}</span>${body}</label>`;
+  return `<div class="lamp-panel">
+    <div class="lp-head"><b>LED lamp</b>
+      <button type="button" class="q ${l.on ? 'on' : ''}" data-lamp="${l.on ? 'off' : 'on'}" aria-pressed="${!!l.on}">${svg('bulb')}<span>${l.on ? 'On' : 'Off'}</span></button></div>
+    <div class="lp-grid">
+      ${f('Colour', `<input type="color" data-lamp-in="colour" value="${hex}">`)}
+      ${f('Brightness', `<input type="range" min="1" max="100" value="${l.level || 100}" data-lamp-in="level">`)}
+      ${f('Speed', `<input type="range" min="1" max="100" value="${l.speed || 50}" data-lamp-in="speed">`)}
+      ${f('Mood', `<select data-lamp-in="scene"><option value="">${l.ambient ? (l.scene ? 'Mood…' : 'Slow colour drift') : 'Choose…'}</option><option value="ambient">Slow colour drift</option>${(l.scenes || []).map(s => `<option value="${s}" ${l.scene === s ? 'selected' : ''}>${s[0].toUpperCase() + s.slice(1)}</option>`).join('')}</select>`)}
+      ${f('Effect', `<select data-lamp-in="effect"><option value="">Built-in effects…</option>${opts}</select>`)}
+    </div>
   </div>`;
 }
 async function lampDo(what, value) {

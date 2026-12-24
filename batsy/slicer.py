@@ -314,6 +314,37 @@ def cut(model: Path, mm: float, keep: str = "top") -> tuple[Path, str]:
     return out, note
 
 
+def split(model: Path) -> tuple[list[Path], str]:
+    """A model made of several separate pieces, as one file each ("<name> part 1.stl" ...), each lying on its own base at z = 0.
+    Returns (the files, what was found in words). One piece only: (the model itself, a note saying so). Tiny specks (stray
+    shells under 1% of the biggest piece's volume) are left out."""
+    import trimesh
+
+    if model.suffix.lower() == ".3mf":
+        model = usable([model])[0]
+    m = trimesh.load(str(model), force="mesh")
+    pieces = [p for p in m.split(only_watertight=False) if len(p.faces) >= 4]
+    if len(pieces) > 1:
+        big = max(abs(float(p.volume)) for p in pieces)
+        pieces = [p for p in pieces if abs(float(p.volume)) >= big * 0.01]
+    if len(pieces) < 2:
+        return [model], f"{model.stem.replace('_', ' ')} is one piece, nothing to split"
+    from batsy import inbox
+
+    pieces.sort(key=lambda p: -float(p.extents[0] * p.extents[1]))
+    out, sizes = [], []
+    for i, p in enumerate(pieces, 1):
+        p = p.copy()
+        p.apply_translation(-p.bounds[0])
+        f = model.with_name(f"{model.stem} part {i}.stl")
+        inbox.made(f)
+        p.export(str(f))
+        out.append(f)
+        sizes.append("{:g} by {:g} by {:g}".format(*(round(float(v), 1) for v in p.extents)))
+    log.info("split %s into %d pieces", model.name, len(out))
+    return out, f"{model.stem.replace('_', ' ')} is {len(out)} separate pieces ({'; '.join(sizes)} mm)"
+
+
 def resize(model: Path, num: float, unit: str, axis: str | None) -> tuple[Path, str]:
     """A scaled copy next to the model ("mask small 50mm.stl"): its biggest side (or its height/width) becomes the
     size you said, or N percent. Returns (the copy, what was done to say)."""

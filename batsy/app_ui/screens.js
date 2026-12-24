@@ -403,7 +403,7 @@ screens.more = {
   title: 'More',
   async render(v) {
     if (matchMedia('(min-width: 900px)').matches) { location.hash = 'settings'; return; }
-    v.innerHTML = `<div class="stack"><section class="card"><ul class="list">${[['calls', 'Calls', 'Make, schedule and review calls'], ['brain', 'Brain', 'What Batsy knows, did, and how it is'], ['files', 'Files', 'Models and files sent to Batsy'], ['settings', 'Settings', 'Look, text size, notifications']]
+    v.innerHTML = `<div class="stack"><section class="card"><ul class="list">${[['calls', 'Calls', 'Make, schedule and review calls'], ['research', 'Research', 'Look things up in depth, with a map'], ['brain', 'Brain', 'What Batsy knows, did, and how it is'], ['files', 'Files', 'Models and files sent to Batsy'], ['settings', 'Settings', 'Look, text size, notifications']]
       .map(([id, t, d]) => `<li><a href="#${id}" class="row grow" style="text-decoration:none;color:inherit;min-height:56px">${ico(id)}<div class="grow"><b>${t}</b><p class="dim small">${d}</p></div></a></li>`).join('')}</ul></section></div>`;
   },
 };
@@ -444,4 +444,123 @@ screens.brain = {
   title: 'Brain',
   async render(v, my) { await paint(v, my, 'brain', drawBrain, 3); },
   async refresh() { drawBrain($('#view'), await load('brain')); },
+};
+
+
+// --- RESEARCH: ask a question, get a sourced report with a map; ask for changes and it updates the same report --------------
+const RKIND = {core: '#ffc20e', concept: '#6aa8ff', method: '#5bd38a', tool: '#c792ea', question: '#ff9a1f', source: '#8d95a5'};
+const RKIND_NAME = {core: 'Topic', concept: 'Idea', method: 'Method', tool: 'Tool', question: 'Open question', source: 'Source'};
+let resTimer = null, resClock = null, resOpen = null;
+const resParas = t => String(t || '').split(/\n+/).filter(Boolean).map(p => `<p>${esc(p)}</p>`).join('');
+function resMap(host, map) {   // the concept map: a small force layout in SVG, fitted to the frame; touch a node to see its links, drag to move it
+  const W = 900, H = 520, NS = 'http://www.w3.org/2000/svg', el = (t, a = {}) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); return e; };
+  const cut = s => { s = String(s || ''); return s.length > 26 ? s.slice(0, 25) + '…' : s; };
+  const nodes = (map.nodes || []).slice(0, 24).map((n, i) => ({...n, label: String(n.label || n.id), x: W / 2 + Math.cos(i * 2.4) * (60 + i * 12), y: H / 2 + Math.sin(i * 2.4) * (50 + i * 9), vx: 0, vy: 0, r: n.kind === 'core' ? 14 : 6 + 2.5 * Math.min(3, n.weight || 1)}));
+  if (!nodes.length) return;
+  const byId = Object.fromEntries(nodes.map(n => [n.id, n])), edges = (map.edges || []).filter(e => byId[e.a] && byId[e.b]);
+  const core = nodes.find(n => n.kind === 'core') || nodes[0]; core.x = W / 2; core.y = H / 2;
+  const svg = el('svg', {preserveAspectRatio: 'xMidYMid meet', role: 'img', 'aria-label': 'Concept map'}), gE = el('g'), gN = el('g'); svg.append(gE, gN);
+  const eEls = edges.map(e => { const l = el('line', {class: 'edge'}), t = el('text', {class: 'elabel'}); t.textContent = e.label || ''; gE.append(l, t); return [l, t]; });
+  const adj = new Map(nodes.map(n => [n.id, new Set([n.id])])); edges.forEach(e => { adj.get(e.a).add(e.b); adj.get(e.b).add(e.a); });
+  const vb = {x: 0, y: 0, w: W, h: H}; let heat = 1.6, raf = 0, sel = null;
+  function hover(n) {
+    sel = n; host.classList.toggle('hov', !!n);
+    nEls.forEach((g, i) => g.classList.toggle('hl', !!n && adj.get(n.id).has(nodes[i].id)));
+    eEls.forEach(([l, t], i) => { const on = !!n && (edges[i].a === n.id || edges[i].b === n.id); l.classList.toggle('hl', on); t.classList.toggle('hl', on); });
+  }
+  const nEls = nodes.map(n => {
+    const g = el('g', {class: 'node ' + (n.kind || 'concept')}), c = el('circle', {r: n.r, fill: RKIND[n.kind] || RKIND.concept}), hit = el('circle', {r: n.r + 12, fill: 'transparent'}), t = el('text', {x: n.r + 6, y: 4.5});
+    t.textContent = cut(n.label); g.append(hit, c, t); gN.appendChild(g);
+    n.w = n.r + 10 + Math.min(26, n.label.length) * (n.kind === 'core' ? 9 : 6.6);
+    let drag = false, moved = false;
+    hit.addEventListener('pointerdown', ev => { drag = true; moved = false; n.fixed = true; hit.setPointerCapture(ev.pointerId); kick(); });
+    hit.addEventListener('pointermove', ev => { if (!drag) return; moved = true; const p = svg.createSVGPoint(); p.x = ev.clientX; p.y = ev.clientY; const q = p.matrixTransform(svg.getScreenCTM().inverse()); n.x = q.x; n.y = q.y; kick(); });
+    hit.addEventListener('pointerup', () => { drag = false; n.fixed = n === core; if (!moved) hover(sel === n ? null : n); kick(); });
+    return g;
+  });
+  host.appendChild(svg);
+  const kinds = [...new Set(nodes.map(n => n.kind || 'concept'))];
+  host.insertAdjacentHTML('afterend', `<div class="rlegend">${kinds.map(k => `<span><i style="background:${RKIND[k] || RKIND.concept}"></i>${RKIND_NAME[k] || k}</span>`).join('')}</div>`);
+  function kick() { heat = Math.max(heat, .8); raf ||= requestAnimationFrame(step); }
+  function step() {
+    raf = 0;
+    for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodes[i], b = nodes[j]; let dx = (b.x - a.x) * .6, dy = b.y - a.y; const d2 = dx * dx + dy * dy + .01, d = Math.sqrt(d2), f = Math.min(20, 9000 / d2);
+      dx /= d; dy /= d; a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
+    }
+    for (const e of edges) { const a = byId[e.a], b = byId[e.b], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, f = (d - 130) * .015; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f; }
+    for (const n of nodes) { n.vx += (W / 2 - n.x) * .0016; n.vy += (H / 2 - n.y) * .0022; if (n.fixed) n.vx = n.vy = 0; n.x += n.vx * heat; n.y += n.vy * heat; n.vx *= .6; n.vy *= .6; }
+    edges.forEach((e, i) => { const a = byId[e.a], b = byId[e.b], [l, t] = eEls[i]; l.setAttribute('x1', a.x); l.setAttribute('y1', a.y); l.setAttribute('x2', b.x); l.setAttribute('y2', b.y); t.setAttribute('x', (a.x + b.x) / 2); t.setAttribute('y', (a.y + b.y) / 2 - 3); });
+    nodes.forEach((n, i) => nEls[i].setAttribute('transform', `translate(${n.x},${n.y})`));
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const n of nodes) { x0 = Math.min(x0, n.x - n.r); y0 = Math.min(y0, n.y - n.r); x1 = Math.max(x1, n.x + n.w); y1 = Math.max(y1, n.y + n.r); }
+    const pad = 24, ar = host.clientWidth / Math.max(1, host.clientHeight); const w = Math.max(x1 - x0 + 2 * pad, (y1 - y0 + 2 * pad) * ar), h = w / ar, k = heat > .05 ? .18 : 1;
+    vb.x += ((x0 + x1) / 2 - w / 2 - vb.x) * k; vb.y += ((y0 + y1) / 2 - h / 2 - vb.y) * k; vb.w += (w - vb.w) * k; vb.h += (h - vb.h) * k;
+    svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+    heat *= .985; if (heat > .03) raf = requestAnimationFrame(step);
+  }
+  step(); kick();
+}
+async function resDraw(v, my) {
+  clearTimeout(resTimer); clearInterval(resClock);
+  const id = resOpen, root = v;
+  if (id) {
+    const r = await api('/api/web/research?id=' + id).catch(() => null);
+    if (my !== renderToken || !mine(v, 'research') || resOpen !== id) return;
+    return resDetail(v, r, id);
+  }
+  const list = (await api('/api/web/research').catch(() => ({research: []}))).research;
+  if (my !== renderToken || !mine(v, 'research') || resOpen) return;
+  const sub = x => x.status === 'running' ? (x.ask ? 'Updating…' : 'Researching…') : x.status === 'failed' ? 'Didn’t work out' : ago(x.done || x.t);
+  v.innerHTML = `<div class="stack"><form class="card" id="rs-new"><div class="row"><input id="rs-topic" type="text" class="grow" placeholder="Research something…" aria-label="Topic" autocomplete="off"><button class="btn primary">Start</button></div></form>
+    ${list.length ? `<section class="card"><ul class="list">${list.map(x => `<li><a href="#research/${x.id}" class="grow" style="text-decoration:none;color:inherit"><b>${esc(x.title)}</b>
+      <p class="dim small"><span class="rdot ${x.status}"></span>${esc(sub(x))}${x.sources ? ' · ' + x.sources + ' sources' : ''}</p></a></li>`).join('')}</ul></section>`
+      : '<section class="card"><p class="empty">Nothing yet. Type a question above. Batsy reads the best sources, writes up what it finds and maps how it fits together. It takes a few minutes.</p></section>'}</div>`;
+  $('#rs-new').onsubmit = async e => {
+    e.preventDefault(); const topic = $('#rs-topic').value.trim(); if (!topic) return;
+    try { const r = await api('/api/web/research', {topic}); location.hash = 'research/' + r.id; } catch (err) { toast(err.message); }
+  };
+  if (list.some(x => x.status === 'running')) resTimer = setTimeout(() => current === 'research' && !resOpen && resDraw($('#view'), renderToken), 8000);
+}
+function resDetail(v, r, id) {
+  const back = '<a class="btn small" href="#research" style="text-decoration:none">‹ All research</a>';
+  if (!r || r.error) { v.innerHTML = `<div class="stack">${back}<section class="card"><p class="empty">Not found.</p></section></div>`; return; }
+  const d = r.data || {}, src = d.sources || [], del = '<button class="btn small danger" id="rs-del">Delete</button>';
+  const asked = r.ask ? `<p class="dim small" style="margin-top:8px"><b>${r.status === 'running' ? 'Updating' : 'Last change'}:</b> ${esc(r.ask)}</p>` : '';
+  if (r.status === 'running') {
+    v.innerHTML = `<div class="stack"><div class="row">${back}<span class="grow"></span>${del}</div><section class="card"><h2 style="font-size:1.5rem">${esc(d.title || r.topic)}</h2>${asked}
+      <p style="margin-top:14px"><b>${r.ask ? 'Updating the report' : 'Researching'} · <span id="rs-clock">0:00</span></b></p><div class="rbar"><b></b></div>
+      <p class="dim small" style="margin-top:10px">Searching and reading sources. This updates by itself${r.ask ? '; the current report stays until the new one is ready' : ''}.</p></section></div>`;
+    const tick = () => { const c = $('#rs-clock'); if (!c) return clearInterval(resClock); const s = Math.max(0, Math.round(Date.now() / 1000 - r.t)); c.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+    tick(); resClock = setInterval(tick, 1000);
+    resTimer = setTimeout(() => current === 'research' && resOpen === id && resDraw($('#view'), renderToken), 8000);
+  } else if (r.status !== 'done') {
+    v.innerHTML = `<div class="stack"><div class="row">${back}<span class="grow"></span>${del}</div><section class="card"><h2>${esc(r.topic)}</h2><p class="warn" style="margin-top:8px">${esc(r.note)}</p></section></div>`;
+  } else {
+    const cite = ids => (ids || []).filter(i => src[i]).map(i => `<sup><a href="${esc(src[i].url)}" target="_blank" rel="noopener">[${i + 1}]</a></sup>`).join('');
+    const ul = a => (a || []).length ? `<ul class="rlist">${a.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : '<p class="dim">None.</p>';
+    v.innerHTML = `<div class="stack"><div class="row">${back}<span class="grow"></span>${del}</div>
+      <section class="card"><h2 style="font-size:1.6rem;line-height:1.1">${esc(d.title || r.topic)}</h2><p class="dim small" style="margin-top:6px">Updated ${ago(r.done || r.t)} · ${src.length} sources · ${(d.findings || []).length} findings</p>
+        ${r.note ? `<p class="warn small" style="margin-top:8px">${esc(r.note)}</p>` : ''}${asked}
+        <form class="free" id="rs-refine" style="margin-top:14px"><input id="rs-ask" type="text" placeholder="Ask for a change or add something" aria-label="Change or extend this research" autocomplete="off"><button class="btn primary">Update</button></form></section>
+      <section class="card"><header><h2>Summary</h2></header><div class="rtext">${resParas(d.summary)}</div></section>
+      <section class="card"><header><h2>How it fits together</h2></header><div class="rmap" id="rs-map">${(d.map?.nodes || []).length ? '' : '<div class="rnomap"><p class="dim">No concept map yet.</p><button class="btn primary" id="rs-remap">Draw the map</button></div>'}</div></section>
+      <section class="card"><header><h2>Findings</h2></header><ol class="rlist">${(d.findings || []).map(f => `<li>${esc(f.text)}${cite(f.sources)}</li>`).join('')}</ol></section>
+      <section class="card"><header><h2>Open questions</h2></header>${ul(d.open_questions)}</section>
+      <section class="card"><header><h2>Next steps</h2></header>${ul(d.next_steps)}</section>
+      <section class="card"><header><h2>Sources</h2><span class="dim small">${src.length}</span></header><ol class="rsrc">${src.map((s, i) => `<li><span class="dim">${i + 1}</span><div><a href="${esc(s.url)}" target="_blank" rel="noopener" style="overflow-wrap:anywhere">${esc(s.title || s.url)}</a>${s.kind ? ` <span class="dim small">${esc(s.kind)}</span>` : ''}${s.note ? `<p class="dim small">${esc(s.note)}</p>` : ''}</div></li>`).join('')}</ol></section></div>`;
+    $('#rs-refine').onsubmit = async e => {
+      e.preventDefault(); const ask = $('#rs-ask').value.trim(); if (!ask) return;
+      try { await api('/api/web/research', {parent: id, ask}); resDraw($('#view'), renderToken); } catch (err) { toast(err.message); }
+    };
+    const rm = $('#rs-remap');
+    if (rm) rm.onclick = async () => { rm.disabled = true; rm.textContent = 'Drawing…'; try { await api('/api/web/research', {action: 'remap', id}); } catch (err) { toast(err.message); } setTimeout(() => current === 'research' && resOpen === id && resDraw($('#view'), renderToken), 25000); };
+    resMap($('#rs-map'), d.map || {nodes: [], edges: []});
+  }
+  $('#rs-del').onclick = async () => { if (!(await confirmSheet('Delete this research?', 'It can’t be brought back.', 'Delete', true))) return; try { await api('/api/web/research', {action: 'delete', id}); location.hash = 'research'; } catch (err) { toast(err.message); } };
+}
+screens.research = {
+  title: 'Research',
+  render(v, my) { resOpen = +(location.hash.slice(1).split('/')[1] || 0) || null; return resDraw(v, my); },
+  leave() { clearTimeout(resTimer); clearInterval(resClock); },
 };

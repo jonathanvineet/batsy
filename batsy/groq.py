@@ -52,11 +52,10 @@ def _up(prefer: str | None = None) -> list[str]:
 def _rest(model: str, e: Exception, ki: int = 0) -> None:
     """A model failed on one key: rested for the rest of the minute if it's the rate limit, else a while; all out = offline."""
     global _down_until
-    if "413" in str(e):  # the request itself is too big for this model: every key would say the same, so the model rests, not one key
-        for i in range(len(_keys())):
-            _down[f"{model}#{i}"] = time.time() + 20
-    else:
-        _down[f"{model}#{ki}"] = time.time() + (30 if "429" in str(e) else 120)
+    if "413" in str(e):  # the request itself is too big: not an outage, nothing rests (chat() sends it again, smaller)
+        log.warning("groq %s (key %d): %s", model, ki + 1, e)
+        return
+    _down[f"{model}#{ki}"] = time.time() + (30 if "429" in str(e) else 120)
     if not _up():
         _down_until = time.time() + 30
     log.warning("groq %s (key %d): %s", model, ki + 1, e)
@@ -98,7 +97,7 @@ def _stream_one(messages: list[dict], max_tokens: int, model: str, effort: str =
                 yield piece
 
 
-def chat(messages: list[dict], tools: list[dict] | None = None, max_tokens: int = 600, prefer: str | None = None) -> tuple[str, list[dict]]:
+def _chat_once(messages: list[dict], tools: list[dict] | None = None, max_tokens: int = 600, prefer: str | None = None) -> tuple[str, list[dict]]:
     """One answer that may call Batsy's tools. Takes and returns Ollama-style messages and calls (the local
     model's loop runs unchanged): (text, [{"function": {"name", "arguments": {...}}}])."""
     out, ids = [], []
@@ -155,3 +154,43 @@ def chat(messages: list[dict], tools: list[dict] | None = None, max_tokens: int 
         args = {k: v for k, v in args.items() if k} if isinstance(args, dict) else {}  # (it sends {"": {}} for none)
         calls.append({"function": {"name": c["function"]["name"], "arguments": args}})
     return (msg.get("content") or "").strip(), calls
+
+
+def _compact(messages: list[dict], system_chars: int, other_chars: int, keep: int) -> list[dict]:
+    """The same conversation, smaller: the system prompt and every long message cut, only the last `keep` turns."""
+    sys_ = [m for m in messages if m["role"] == "system"][:1]
+    rest = [m for m in messages if m["role"] != "system"][-keep:]
+    while rest and rest[0]["role"] == "tool":   # (a tool result without its call is invalid)
+        rest = rest[1:]
+    out = []
+    for m in sys_ + rest:
+        c = m.get("content") or ""
+        lim = system_chars if m["role"] == "system" else other_chars
+        if len(c) > lim:   # keep the start and the end: the rules come first, the question comes last
+            c = c[:lim * 2 // 3] + "\n[...]\n" + c[-lim // 3:]
+        out.append({**m, "content": c})
+    return out
+
+
+def chat(messages: list[dict], tools: list[dict] | None = None, max_tokens: int = 600, prefer: str | None = None) -> tuple[str, list[dict]]:
+    """Groq's free tier answers 413 "payload too large" when a request is over its tokens-per-minute budget (every model, every
+    key, at once). That used to end the turn with a generic reply. Now the same request is tried again, smaller each time:
+    long messages cut, then older turns dropped, then only the tools' names."""
+    try:
+        return _chat_once(messages, tools, max_tokens, prefer)
+    except urllib.error.HTTPError as e:
+        if e.code != 413:
+            raise
+        err = e
+    for system_chars, other_chars, keep, slim in ((9000, 3000, 8, False), (5000, 1500, 4, True), (2500, 800, 2, True)):
+        small = _compact(messages, system_chars, other_chars, keep)
+        t = [{**x, "function": {**x["function"], "description": (x["function"].get("description") or "")[:140]}} for x in tools] \
+            if (tools and slim) else tools
+        try:
+            log.info("groq: request too large, retrying smaller (%d chars)", sum(len(m.get("content") or "") for m in small))
+            return _chat_once(small, t, max_tokens, prefer)
+        except urllib.error.HTTPError as e2:
+            if e2.code != 413:
+                raise
+            err = e2
+    raise err

@@ -550,11 +550,18 @@ class Batsy:
     def _confirm_now(self, question: str) -> bool:
         """Yes/no from whichever context we're in (voice main loop, turn thread, or console)."""
         if self.ears and threading.current_thread() is threading.main_thread():
-            self.speaker.say(question + " Say yes or no.")
-            self.speaker.wait_idle()
-            self.ears.drain()
-            audio = self.ears.record_utterance(start_timeout=8)
-            ok = safety.is_yes(self.stt.transcribe(audio) if audio is not None else "")
+            # (a typed "yes" counts too: it used to land as a new request, cancel this question and read as "Okay, I won't")
+            req = {"question": question, "done": threading.Event(), "answer": False, "asking": True}
+            self.confirm_request = req
+            try:
+                self.speaker.say(question + " Say yes or no.")
+                self.speaker.wait_idle()
+                self.ears.drain()
+                audio = self.ears.record_utterance(start_timeout=8)
+            finally:
+                self.confirm_request = None
+            typed = req.get("typed_answer")
+            ok = safety.is_yes(typed if typed is not None else (self.stt.transcribe(audio) if audio is not None else ""))
             if not ok:
                 self.speaker.say("Okay, I won't.")
             return ok

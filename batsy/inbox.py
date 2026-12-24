@@ -309,6 +309,10 @@ class Inbox:
             _safely("record", received.record, p, self.sender_of(p) or self.mine, via)
             _safely("vault card", vault_capture.file_received, str(p), self.sender_of(p) or self.mine, via,
                     received.kind_of(p.name), p.stat().st_size if p.exists() else 0)  # a card in the brain
+        from batsy.shop import clientproject
+
+        threading.Thread(target=_safely, args=("client project", clientproject.on_files, self.app, files,
+                                               self.sender_of(files[0]) or self.mine), daemon=True).start()  # a file naming a client company is read into its project
         from batsy import slicer
 
         _safely("slicer", slicer.on_arrival, self.app, files)  # presets -> your printer; models sliced in background

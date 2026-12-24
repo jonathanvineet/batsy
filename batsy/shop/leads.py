@@ -36,8 +36,14 @@ COOL_DAYS = 14
 FOLLOW_AFTER_DAYS = 3
 STATUSES = ("found", "drafted", "approved", "sent", "replied", "won", "lost", "skip", "stop")
 
-ABOUT = ("DreamForge is a small 3D printing company in Chennai: custom keychains, medallions, figurines, signs and branded "
-         "pieces, prototypes and project parts, printed in PLA, quick turnaround, fair prices.")
+_ABOUT_FALLBACK = ("DreamForge is a Chennai-based engineering and fabrication team: 3D printing, CAD, custom software, AI and "
+                   "automation, electronics and IoT.")
+
+
+def _about() -> str:
+    from batsy.shop import company
+
+    return company.short() or _ABOUT_FALLBACK
 
 
 def _tables() -> None:
@@ -118,7 +124,7 @@ def find(app, n: int = NEW_PER_DAY, where: str = "Chennai, India (or online)") -
 
     _tables()
     known = ", ".join(r["name"] for r in db.q("SELECT name FROM leads ORDER BY id DESC LIMIT 80")) or "none yet"
-    out = claude_code.run(FIND.format(about=ABOUT, n=n, where=where, known=known), "lead finder", timeout=600, cfg=getattr(app, "cfg", None),
+    out = claude_code.run(FIND.format(about=_about(), n=n, where=where, known=known), "lead finder", timeout=600, cfg=getattr(app, "cfg", None),
                           args=["--allowedTools", "WebSearch,WebFetch"])
     added = []
     for e in _json_list(out)[:n]:
@@ -138,7 +144,7 @@ def find(app, n: int = NEW_PER_DAY, where: str = "Chennai, India (or online)") -
 def draft(app, lead: dict) -> str:
     from batsy import claude_code
 
-    msg = claude_code.run(DRAFT.format(about=ABOUT, name=lead["name"], kind=lead["kind"] or "business", city=lead["city"] or "Chennai",
+    msg = claude_code.run(DRAFT.format(about=_about(), name=lead["name"], kind=lead["kind"] or "business", city=lead["city"] or "Chennai",
                                        why=lead["why"] or "could use custom printed pieces"), "lead draft", timeout=120, cfg=getattr(app, "cfg", None))
     msg = re.sub(r"\s+", " ", (msg or "").strip().strip('"'))[:300]
     if len(msg) < 20 or msg.lower().startswith(("claude", "i can", "i'm unable")):

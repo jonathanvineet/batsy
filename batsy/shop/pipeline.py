@@ -140,7 +140,7 @@ def pull_status() -> None:
     if time.time() - _last.get("pull", 0) < 45 or not sync.enabled():
         return
     _last["pull"] = time.time()
-    for o in db.q("SELECT id, code, status, external_id FROM orders WHERE external_id IS NOT NULL AND status IN ('confirmed', 'printing', 'ready')"):
+    for o in db.q("SELECT id, code, status, external_id FROM orders WHERE external_id IS NOT NULL AND status IN ('quote', 'confirmed', 'printing', 'ready')"):   # (a quote too: a website order handed over and moved to delivered on the board before Batsy confirmed it)
         rows = sync._req("GET", f"orders?id=eq.{o['external_id']}&select=status") or []
         site = rows[0].get("status") if rows else None
         sent = db.setting(f"sync.sent.{o['id']}")

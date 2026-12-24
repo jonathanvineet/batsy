@@ -180,10 +180,36 @@ def main(argv: list[str]) -> None:
             print("removed")
         elif sub == "key":
             print(whatsapp.key())
+        elif sub == "group" and len(argv) >= 3 and argv[2] == "add" and len(argv) >= 5:   # batsy shop whatsapp group add ID@g.us "Name" [--mode general]
+            mode = argv[argv.index("--mode") + 1] if "--mode" in argv and argv.index("--mode") + 1 < len(argv) else "general"
+            print(whatsapp.group_add(argv[3], argv[4], mode))
+        elif sub == "project" and len(argv) >= 4:   # batsy shop whatsapp project add|brief|log|docs|rebuild SLUG [FILE | --text "..."] [--internal]
+            from batsy.shop import clientproject as cp
+
+            act, slug = argv[2], argv[3]
+            proj = next((g.get("project", slug) for g in whatsapp.groups().values() if g["slug"] == slug), slug)
+            if act == "add":
+                internal = "--internal" in argv
+                if "--text" in argv:
+                    r = cp.add(slug, "Note", argv[argv.index("--text") + 1], "Jonathan", not internal, proj, wait=True)
+                else:
+                    from pathlib import Path
+
+                    r = cp.add_file(slug, Path(argv[4]).expanduser(), "Jonathan", not internal, proj, wait=True)
+                print(r["say"])
+            elif act == "brief":
+                print(cp.brief(slug, internal="--internal" in argv) or "No brief yet.")
+            elif act == "log":
+                print(cp.log_text(slug) or "Nothing logged yet.")
+            elif act == "docs":
+                print("\n".join(cp.docs_list(slug)) or "No documents yet.")
+        elif sub == "groups":
+            for jid, g in whatsapp.groups().items():
+                print(f"{g['mode']:<9} {g['slug']:<14} {jid}  {g.get('name', '')}")
         else:
             for p in whatsapp.people():
                 print(f"+{p['phone']:<14} {p['role']:<6} {p['name']}")
-            print("add: batsy shop whatsapp add 9198xxxxxxxx \"Name\" [--admin]")
+            print("add: batsy shop whatsapp add 9198xxxxxxxx \"Name\" [--admin]   groups: batsy shop whatsapp groups | group add ID@g.us \"Name\" [--mode general]")
     elif cmd == "import-supabase":
         env = argv[argv.index("--env") + 1] if "--env" in argv else None
         print(import_supabase(env))

@@ -109,6 +109,11 @@ def _db() -> sqlite3.Connection:
         CREATE TABLE IF NOT EXISTS research (id INTEGER PRIMARY KEY, who TEXT, t REAL, topic TEXT, status TEXT,
             note TEXT, data TEXT, done REAL);
     """)
+    for col in ("parent INTEGER", "ask TEXT"):   # follow-ups: a revision remembers what it revises and what was asked
+        try:
+            c.execute("ALTER TABLE research ADD COLUMN " + col)
+        except sqlite3.OperationalError:
+            pass
     return c
 
 
@@ -167,8 +172,79 @@ Then reply with ONLY a JSON object, no prose before or after:
   "sources": [{{"title": "...", "url": "https://...", "kind": "paper|article|docs|video|other", "note": "why it matters"}}],
   "map": {{"nodes": [{{"id": "short-id", "label": "Concept", "kind": "core|concept|method|tool|question|source", "weight": 1}}],
           "edges": [{{"a": "id", "b": "id", "label": "relation, 1-3 words"}}]}}}}
-The map is a concept map of the topic: 12-30 nodes, the topic itself as the one "core" node, the main ideas, methods
-and tools around it, open questions, and the key sources linked to what they support. weight 1-3 = importance."""
+The map is a concept map of the topic: 10-18 nodes (never more), the topic itself as the one "core" node, the main ideas,
+methods and tools around it, the main open questions and only the 3-4 key sources linked to what they support. Labels are
+1-4 words. weight 1-3 = importance."""
+
+
+RESEARCH_REVISE = """{name} wants their research report on "{topic}" updated. Their request:
+"{ask}"
+
+You already researched this. Here is what you know so far (a digest; do NOT re-read or re-search the existing sources):
+{digest}
+
+Search the web ONLY for what the request needs, read just the few best new sources, and reply with ONLY a JSON object
+holding the CHANGES, not the whole report (leave out any key that doesn't change):
+{{"title": "new title, only if it should change",
+  "summary": "the full rewritten summary (2-4 paragraphs) that now covers the request",
+  "new_findings": [{{"text": "...", "sources": [{next_src}, {next_src_1}]}}],
+  "edit_findings": [{{"i": 3, "text": "corrected finding", "sources": [0, {next_src}]}}],
+  "drop_findings": [5],
+  "new_sources": [{{"title": "...", "url": "https://...", "kind": "paper|article|docs|video|other", "note": "why it matters"}}],
+  "open_questions": ["the full updated list"],
+  "next_steps": ["the full updated list"],
+  "map_add": {{"nodes": [{{"id": "short-id", "label": "Concept", "kind": "concept|method|tool|question|source", "weight": 1}}],
+              "edges": [{{"a": "id", "b": "id", "label": "1-3 words"}}]}},
+  "map_remove": ["node-id"]}}
+Source numbers in findings are the numbers in the digest; your new_sources continue from {next_src}, in order. Edges
+may link existing node ids to new ones."""
+
+
+def _digest(d: dict) -> str:
+    """The old report squeezed small: what Batsy needs to build on it without rereading or rewriting it all."""
+    out = [f"Title: {d.get('title', '')}", "Summary: " + str(d.get("summary", ""))[:2500], "Findings:"]
+    out += [f"  [{i}] {f.get('text', '')[:300]} (sources {f.get('sources', [])})" for i, f in enumerate(d.get("findings") or [])]
+    out.append("Sources (already read):")
+    out += [f"  [{i}] {s.get('title', '')[:90]} ({s.get('kind', '')})" for i, s in enumerate(d.get("sources") or [])]
+    out.append("Open questions: " + " | ".join(d.get("open_questions") or [])[:800])
+    out.append("Next steps: " + " | ".join(d.get("next_steps") or [])[:800])
+    m = d.get("map") or {}
+    out.append("Map nodes: " + "; ".join(f"{n.get('id')}={n.get('label')} ({n.get('kind')})" for n in m.get("nodes") or [])[:1800])
+    return "\n".join(out)
+
+
+def _merge(old: dict, ch: dict) -> dict:
+    """Apply a revision's changes to the old report."""
+    d = json.loads(json.dumps(old))
+    for k in ("title", "summary"):
+        if isinstance(ch.get(k), str) and ch[k].strip():
+            d[k] = ch[k].strip()
+    for k in ("open_questions", "next_steps"):
+        if isinstance(ch.get(k), list):
+            d[k] = [str(x) for x in ch[k]]
+    fs = d.get("findings") or []
+    for e in ch.get("edit_findings") or []:
+        i = e.get("i")
+        if isinstance(i, int) and 0 <= i < len(fs):
+            fs[i] = {"text": str(e.get("text") or fs[i].get("text")), "sources": e.get("sources", fs[i].get("sources", []))}
+    drop = {i for i in ch.get("drop_findings") or [] if isinstance(i, int)}
+    fs = [f for i, f in enumerate(fs) if i not in drop] + [f for f in ch.get("new_findings") or [] if isinstance(f, dict) and f.get("text")]
+    d["findings"] = fs
+    d["sources"] = (d.get("sources") or []) + [x for x in ch.get("new_sources") or [] if isinstance(x, dict) and x.get("url")]
+    m = d.setdefault("map", {"nodes": [], "edges": []})
+    gone = {str(x) for x in ch.get("map_remove") or []}
+    old_nodes = m.get("nodes") or []
+    if len(gone) > len(old_nodes) // 3:   # a revision adjusts the map; it doesn't wipe it
+        gone = set()
+    nodes = [n for n in old_nodes if str(n.get("id")) not in gone]
+    have = {str(n.get("id")) for n in nodes}
+    add = ch.get("map_add") or {}
+    for n in add.get("nodes") or []:
+        if isinstance(n, dict) and str(n.get("id")) not in have and n.get("label"):
+            nodes.append(n); have.add(str(n["id"]))
+    edges = [e for e in (m.get("edges") or []) + (add.get("edges") or []) if isinstance(e, dict) and str(e.get("a")) in have and str(e.get("b")) in have]
+    m["nodes"], m["edges"] = nodes, edges
+    return d
 
 
 _SANDBOX: list[list[str]] = []
@@ -460,27 +536,50 @@ def _reminder_loop(app) -> None:
 _running: set[int] = set()
 
 
-def start_research(app, p: Person, topic: str) -> dict:
-    topic = topic.strip()[:300]
+def start_research(app, p: Person, topic: str, parent: int = 0, ask: str = "") -> dict:
+    topic, ask = topic.strip()[:300], ask.strip()[:600]
+    previous: dict | None = None
+    if parent:
+        old = research_get(p, parent)
+        if not old or old["status"] != "done":
+            return {"error": "That research isn't finished yet."}
+        topic = old["topic"]
+        d = old["data"]
+        previous = d
+        if len(ask) < 3:
+            return {"error": "What should change?"}
     if len(topic) < 3:
         return {"error": "What should I research?"}
     if _over_daily(app, p):
         return {"error": "That's the research limit for today."}
     if len(_running) >= int(app.cfg.get("web.max_research")):
         return {"error": "I'm already researching a few things. Try again in a few minutes."}
-    rid = _exec("INSERT INTO research (who, t, topic, status, note) VALUES (?,?,?,?,?)",
-                (p.key, time.time(), topic, "running", "Searching the web…"))
+    if parent:   # a revision updates the same research; the old report stays until the new one is ready
+        if parent in _running:
+            return {"error": "That research is already being worked on."}
+        rid = parent
+        _exec("UPDATE research SET status = 'running', note = 'Revising…', ask = ?, t = ? WHERE id = ?", (ask, time.time(), rid))
+    else:
+        rid = _exec("INSERT INTO research (who, t, topic, status, note) VALUES (?,?,?,?,?)",
+                    (p.key, time.time(), topic, "running", "Searching the web…"))
     _running.add(rid)
-    threading.Thread(target=_research, args=(rid, p, topic), daemon=True, name=f"research-{rid}").start()
+    threading.Thread(target=_research, args=(rid, p, topic, ask, previous), daemon=True, name=f"research-{rid}").start()
     return {"id": rid, "topic": topic}
 
 
-def _research(rid: int, p: Person, topic: str) -> None:
+def _research(rid: int, p: Person, topic: str, ask: str = "", previous: dict | None = None) -> None:
     try:
-        reply = _claude(RESEARCH_BRIEF.format(name=p.name, topic=topic), f"web research: {topic[:30]}",
+        n = len((previous or {}).get("sources") or [])
+        brief = (RESEARCH_REVISE.format(name=p.name, topic=topic, ask=ask, digest=_digest(previous), next_src=n, next_src_1=n + 1)
+                 if previous else RESEARCH_BRIEF.format(name=p.name, topic=topic))
+        reply = _claude(brief, f"web research: {topic[:30]}",
                         "WebSearch,WebFetch", 1200)
         m = re.search(r"\{.*\}", reply, re.S)
         data = json.loads(m.group(0)) if m else None
+        if previous is not None:
+            if not isinstance(data, dict) or not data:
+                raise ValueError(reply[:300] or "no answer")
+            data = _merge(previous, data)
         if not isinstance(data, dict) or not data.get("summary"):
             raise ValueError(reply[:300] or "no answer")
         _exec("UPDATE research SET status = 'done', note = '', data = ?, done = ? WHERE id = ?",
@@ -491,14 +590,18 @@ def _research(rid: int, p: Person, topic: str) -> None:
                     user=None if p.owner else p.key)
     except Exception as e:
         log.warning("research %s failed: %s", rid, e)
-        _exec("UPDATE research SET status = 'failed', note = ?, done = ? WHERE id = ?",
-              (f"It didn't work out: {str(e)[:200]}", time.time(), rid))
+        if previous:   # a failed revision leaves the earlier report as it was
+            _exec("UPDATE research SET status = 'done', note = ? WHERE id = ?",
+                  (f"The revision didn't work out ({str(e)[:160]}). This is the earlier report.", rid))
+        else:
+            _exec("UPDATE research SET status = 'failed', note = ?, done = ? WHERE id = ?",
+                  (f"It didn't work out: {str(e)[:200]}", time.time(), rid))
     finally:
         _running.discard(rid)
 
 
 def research_list(p: Person) -> list[dict]:
-    rows = _q("SELECT id, t, topic, status, note, done, data FROM research WHERE who = ? ORDER BY id DESC LIMIT 50",
+    rows = _q("SELECT id, t, topic, status, note, done, data, parent, ask FROM research WHERE who = ? ORDER BY id DESC LIMIT 50",
               (p.key,))
     for r in rows:
         d = json.loads(r.pop("data") or "{}")
@@ -512,6 +615,44 @@ def research_get(p: Person, rid: int) -> dict | None:
     if r:
         r["data"] = json.loads(r["data"] or "{}")
     return r
+
+
+MAP_BRIEF = """Build a concept map of this research report. Reply with ONLY a JSON object, no prose:
+{{"nodes": [{{"id": "short-id", "label": "Concept", "kind": "core|concept|method|tool|question|source", "weight": 1}}],
+ "edges": [{{"a": "id", "b": "id", "label": "relation, 1-3 words"}}]}}
+10-18 nodes (never more), the topic itself as the one "core" node, the main ideas, methods and tools around it, the main
+open questions and only the 3-4 key sources, linked to what they support. Labels are 1-4 words. weight 1-3 = importance.
+Every edge must use node ids you defined.
+
+{digest}"""
+
+
+def research_remap(p: Person, rid: int) -> dict:
+    """Draw the concept map again from the report as it stands (no web search: cheap)."""
+    r = research_get(p, rid)
+    if not r or r["status"] != "done":
+        return {"error": "That research isn't finished."}
+    if rid in _running:
+        return {"error": "That research is already being worked on."}
+    _running.add(rid)
+
+    def work():
+        try:
+            reply = _claude(MAP_BRIEF.format(digest=_digest(r["data"])), "research map", "", 300)
+            m = re.search(r"\{.*\}", reply, re.S)
+            mp = json.loads(m.group(0)) if m else None
+            if not isinstance(mp, dict) or len(mp.get("nodes") or []) < 3:
+                raise ValueError("no map")
+            d = research_get(p, rid)["data"]
+            d["map"] = mp
+            _exec("UPDATE research SET data = ? WHERE id = ?", (json.dumps(d), rid))
+        except Exception as e:
+            log.warning("remap %s failed: %s", rid, e)
+        finally:
+            _running.discard(rid)
+
+    threading.Thread(target=work, daemon=True, name=f"remap-{rid}").start()
+    return {"ok": True}
 
 
 def research_delete(p: Person, rid: int) -> None:
@@ -861,7 +1002,9 @@ def _route(app, p: Person, method: str, path: str, q: dict, body: dict, h):
             if body.get("action") == "delete":
                 research_delete(p, int(body.get("id", 0)))
                 return {"ok": True}
-            return start_research(app, p, str(body.get("topic", "")))
+            if body.get("action") == "remap":
+                return research_remap(p, int(body.get("id", 0)))
+            return start_research(app, p, str(body.get("topic", "")), int(body.get("parent") or 0), str(body.get("ask", "")))
         if q.get("id"):
             return research_get(p, int(q["id"])) or {"error": "not found"}
         return {"research": research_list(p)}

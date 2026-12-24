@@ -194,5 +194,54 @@
   "why": "tool command failed: No command matched 'open order PD-2612-010'.",
   "when": "2026-12-23 17:01",
   "expect": {}
+ },
+ {
+  "id": "auto-1798056249",
+  "say": "Send me the link product.",
+  "why": "tool erp_site failed: Failed: A product needs a category. Open issues: missing_category",
+  "when": "2026-12-24 01:34",
+  "expect": {}
+ },
+ {
+  "id": "auto-1798056259",
+  "say": "Send me the link for a Catalan submission.",
+  "why": "tool mail_link failed: I don't see a recent email about Catalan submission.",
+  "when": "2026-12-24 01:34",
+  "expect": {}
+ },
+ {
+  "id": "auto-1798063922",
+  "say": "restart dreamforge",
+  "why": "tool command failed: No command matched 'systemctl --user restart dreamforge'.",
+  "when": "2026-12-24 03:42",
+  "expect": {}
+ },
+ {
+  "id": "auto-1798132417",
+  "say": "A nakshatra G print is done.",
+  "why": "tool company_deliver failed: Not done: nothing he said asks for company deliver. Don't guess what he wants: a",
+  "when": "2026-12-24 22:43",
+  "expect": {}
+ },
+ {
+  "id": "auto-1798132431",
+  "say": "Uh mark uh nakshatra G print as deli to ready to deliver.",
+  "why": "tool company_deliver failed: Nothing is waiting to be delivered.",
+  "when": "2026-12-24 22:43",
+  "expect": {}
+ },
+ {
+  "id": "auto-1798132446",
+  "say": "Mark Master's print uh to be delivered.",
+  "why": "tool company_deliver failed: Nothing is waiting to be delivered.",
+  "when": "2026-12-24 22:44",
+  "expect": {}
+ },
+ {
+  "id": "auto-1798134437",
+  "say": "Split that into separate models and then place it on the bin.",
+  "why": "tool company_deliver failed: Not done: nothing he said asks for company deliver. Don't guess what he wants: a",
+  "when": "2026-12-24 23:17",
+  "expect": {}
  }
 ]

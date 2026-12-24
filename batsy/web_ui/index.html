@@ -117,17 +117,16 @@
   </section>
 
   <!-- RESEARCH -------------------------------------------------------------------------------------- -->
-  <section id="research" class="tab" hidden>
+  <section id="research" class="tab rs-page" hidden>
     <div class="split">
-      <aside class="list">
-        <form id="r-new" class="row">
-          <input id="r-topic" placeholder="Research a topic…" aria-label="Topic">
+      <aside class="rs-side">
+        <form id="r-new" class="rs-new">
+          <input id="r-topic" placeholder="Research something…" aria-label="Topic" autocomplete="off">
           <button class="primary">Start</button>
         </form>
-        <ul id="r-list" class="items"></ul>
+        <ul id="r-list" class="rlist"></ul>
       </aside>
-      <div class="detail" id="r-detail"><p class="empty dim">Start a research, or pick one. Batsy searches the web,
-        reads the best sources and maps how it all fits together. It takes a few minutes.</p></div>
+      <div class="detail" id="r-detail"></div>
     </div>
   </section>
 

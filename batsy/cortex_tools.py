@@ -419,6 +419,59 @@ def t_cut(app, mm: float = 0, keep: str = "top", model: str = "", slice: bool = 
     return said + ". " + receipt, ok
 
 
+@tool("split_model", "Split a 3D file that holds several separate pieces into one model per piece, and slice them all together on one bed, each laid out by the slicer. 'Split that into separate models and put them on the bed' / 'slice each piece'. The file just sent is the default. Never starts a print.",
+      {"model": _s("name, or empty for the file just sent / being talked about"), "preset": _s("fast, nicee (default) or fineeee"),
+       "tweaks": _s("anything else in words: 'supports', 'layer height 0.12'"), "slice": {"type": "boolean", "description": "slice them afterwards (default true)"}},
+      tags=r"split|separate|each piece|individual|pieces|parts|apart|bed|plate|arrange", acts=True,
+      needs=r"split|separate|each (?:piece|part)|individual|apart|pieces")
+def t_split(app, model: str = "", preset: str = "", tweaks: str = "", slice: bool = True):
+    from batsy import printagent, slicer
+
+    path = _model_path(app, model)
+    if path is None:
+        return "I don't know which model. Send one, or say its name.", False
+    try:
+        files, said = slicer.split(path)
+    except Exception as e:
+        return f"I couldn't split it: {e}", False
+    if len(files) < 2 or not slice:
+        return said + ("." if not slice else ", so I left it as it is."), len(files) > 1
+    if getattr(app, "_slicing", False) or slicer._busy.locked():
+        return said + ". Saved each piece next to the file, but I'm already slicing one; ask me again in a minute.", True
+    last = printagent.recall() or {}
+    proc = preset.strip().lower() or last.get("process") or slicer.settings().get("default", slicer.DEFAULT_PROCESS)
+    try:
+        name, pfile = slicer._process_file(proc)
+        base = {**slicer.flatten(__import__("json").loads(pfile.read_text()), "process")}
+        overrides, _n = slicer.plan(tweaks, base) if tweaks else ({}, [])
+    except Exception as e:
+        return said + f". Saved the pieces, but I couldn't prepare the slice: {e}", True
+    ms = files
+
+    def work():
+        app._slicing = True
+        try:
+            with slicer._busy:
+                r = slicer.slice_model(ms[0], name, overrides, "custom" if overrides else "", others=ms[1:])
+            app.slice_last = {"model": str(ms[0]), "process": name, "overrides": overrides, "result": r, "models": [str(m) for m in ms]}
+            printagent.remember({"model": str(ms[0]), "process": name, "overrides": overrides, "result": r, "others": [str(m) for m in ms[1:]]})
+            try:
+                from batsy import plate
+
+                plate.done(ms)
+                slicer.show_3d(app)
+            except Exception:
+                log.debug("split slice extras", exc_info=True)
+            app.announce(slicer.describe(ms[0], r))
+        except Exception as e:
+            app.announce(f"The slice failed: {e}")
+        finally:
+            app._slicing = False
+
+    threading.Thread(target=work, daemon=True, name="slicing").start()
+    return said + f". Slicing all {len(files)} together on one bed with {name}; I'll announce when it's done. I won't start the print.", True
+
+
 @tool("printer", "The 3D printer: status, start the latest slice (asks if the bed is clear), pause, resume, stop, preheat.", {"action": _s("status | start | pause | resume | stop | preheat")}, ("action",),
       tags=r"print|printer|printing|nozzle|bed|pause|resume|cancel|stop the print|preheat|filament|how long", acts=True)
 def t_printer(app, action: str):
@@ -461,6 +514,85 @@ def t_led_lamp(app, command: str, hex: str = ""):
         return (f"The LED lamp didn't answer: {err}" if err else f"LED lamp set to #{h}."), True
     said = ledlamp.handle(app, "led lamp " + command.lower().strip())
     return (said or f"I couldn't turn '{command}' into something the LED lamp does. Try a colour, a mood, on/off, a brightness, or an effect number."), bool(said)
+
+
+@tool("web_research", "The research Jonathan runs on the Research page of the Batsy website and phone app (a topic Claude searched the web for: a report with a summary, findings, open questions, next steps and sources). Use it for 'how is the research on rats', 'what did we find about X', 'what's still open', 'next steps'. query = words from the topic (empty = list them all).",
+      {"query": _s("words from the research topic; empty = list every research"), "part": _s("summary | findings | open | next | sources | all (default summary)")},
+      (), tags=r"research|findings?|report|rats?|what did we find|open questions|next steps")
+def t_web_research(app, query: str = "", part: str = ""):
+    import json as _j
+    import re as _re
+
+    from batsy import web
+
+    rows = web._q("SELECT id, topic, status, data, done FROM research WHERE who = ? ORDER BY id DESC LIMIT 50", ("jonathan",)) or []
+    if not rows:
+        return "There's no research on the Research page yet.", True
+    words = [w for w in _re.findall(r"[a-z0-9]{3,}", (query or "").lower()) if w not in ("the", "research", "about", "how", "was", "our")]
+    pick = [r for r in rows if not words or any(w in (r["topic"] or "").lower() or w[:-1] in (r["topic"] or "").lower() for w in words)]
+    if not pick:
+        return "No research on that. I have: " + "; ".join(r["topic"] for r in rows[:6]) + ".", True
+    if not words and len(pick) > 1:
+        return "Research: " + "; ".join(f"{r['topic']} ({r['status']})" for r in pick[:8]) + ".", True
+    r = pick[0]
+    if r["status"] != "done":
+        return f"The research on {r['topic']} is {r['status']}: not finished yet.", True
+    d = _j.loads(r["data"] or "{}")
+    part = (part or "summary").lower()
+    fl = lambda items, k: "; ".join((f.get(k) if isinstance(f, dict) else str(f))[:160] for f in items[:6])
+    out = {"summary": d.get("summary", ""), "findings": fl(d.get("findings") or [], "text") or fl(d.get("findings") or [], "title"),
+           "open": "; ".join(map(str, (d.get("open_questions") or [])[:6])), "next": "; ".join(map(str, (d.get("next_steps") or [])[:6])),
+           "sources": f"{len(d.get('sources') or [])} sources"}
+    if part == "all":
+        return f"{d.get('title') or r['topic']}. " + " ".join(f"{k.capitalize()}: {v}" for k, v in out.items() if v), True
+    return f"{d.get('title') or r['topic']}: {out.get(part) or out['summary'] or 'no report yet'}", True
+
+
+@tool("company_info", "What DreamForge is and does: its services (3D printing, CAD, custom software, AI and automation, electronics), the software process and handover, how to introduce the company, and the team. Use it for 'what do we do', 'how do we describe the software service', or before drafting outreach.",
+      {"part": _s("empty = everything, or 'software' for just the software service")}, (),
+      tags=r"company|dreamforge|what do we (?:do|offer)|our services|about us|software service|introduce us|outreach")
+def t_company_info(app, part: str = ""):
+    from batsy.shop import company
+
+    t = company.profile()
+    if part.lower().startswith("soft") and "## Software service" in t:
+        t = "## Software service" + t.split("## Software service")[1].split("\n## ")[0]
+    return t or "No company profile written yet.", bool(t)
+
+
+@tool("client_project", "The software projects DreamForge builds for clients (StanChem). Learn a document or text for a project (so Batsy understands it and can answer the client in their WhatsApp group), show the project brief, or show what the client asked for and what the team decided. Learn = a received file (give its name) or pasted text.",
+      {"action": _s("learn | brief | requests"), "project": _s("the project/client name, e.g. StanChem"),
+       "text": _s("for learn: the text to keep (pasted context or requirements)"), "file": _s("for learn: the name of a file that was sent to Batsy (a PDF, Word or text file)"),
+       "internal": _s("yes if it is for the team only and must never be repeated to the client")},
+      ("action", "project"), tags=r"stanchem|client|project|requirements?|spec|brief|scope|software", acts=True)
+def t_client_project(app, action: str, project: str, text: str = "", file: str = "", internal: str = ""):
+    from pathlib import Path as _P
+
+    from batsy.shop import clientproject as cp, whatsapp
+
+    g = next((g for g in whatsapp.groups().values() if g.get("project", "").lower() == project.lower() or g["slug"] == project.lower()), None)
+    if not g:
+        return f"I don't have a client project called {project}.", False
+    slug, proj = g["slug"], g.get("project", project)
+    if action == "brief":
+        return cp.brief(slug, internal=True) or f"No brief for {proj} yet: give me its documents or text first.", True
+    if action == "requests":
+        return cp.log_text(slug) or f"Nothing logged for {proj} yet.", True
+    if action != "learn":
+        return "Learn, brief or requests.", False
+    shared = internal.lower() not in ("yes", "true", "1")
+    if file:
+        from batsy import docs
+
+        found = [p for p in docs.recent_files(limit=80) if file.lower() in p.name.lower()]
+        if not found:
+            return f"I can't find a file called {file}.", False
+        r = cp.add_file(slug, found[0], app.cfg.get("user.name") or "Jonathan", shared, proj, wait=True)
+    elif text:
+        r = cp.add(slug, "Note", text, app.cfg.get("user.name") or "Jonathan", shared, proj, wait=True)
+    else:
+        return "Give me the text or the file to learn.", False
+    return r["say"] + (f" The {proj} brief is updated." if r["ok"] else ""), r["ok"]
 
 
 @tool("tracker", "Things he keeps track of (a job or university application, a course, a project): their deadlines; start or stop tracking one. NOT for hackathons: those are on the hackathon radar (erp_hackathons: watch list).", {"action": _s("status | add | stop"), "name": _s("what it's called")}, ("action", "name"),

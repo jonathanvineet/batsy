@@ -169,6 +169,10 @@ def poll() -> None:
             _enquiries()
         except Exception:
             log.exception("weborders: enquiries")
+        try:
+            _feedback()
+        except Exception:
+            log.exception("weborders: feedback")
 
 
 def remember(row: dict) -> dict:
@@ -211,6 +215,39 @@ def _announce(row: dict, code: str = "") -> None:
         whatsapp.say(_app, ". ".join(bits) + ".")
     except Exception:
         log.exception("weborders: announce")
+
+
+FEEDBACK_URL = "https://www.dreamforge.tech/feedback"
+FEEDBACK_AFTER = 10 * 60    # a few minutes after "delivered", so it doesn't land while the parcel is still being handed over
+
+
+def feedback_text(name: str, code: str) -> str:
+    return (f"Hi {_first(name)}, thank you for ordering from DreamForge! Your order {code} has been delivered. "
+            f"If you have a minute, we'd love to know how it went: {FEEDBACK_URL}\n"
+            f"Your feedback helps us get better. If anything isn't right with your order, just reply here and we'll sort it out.")
+
+
+def _feedback() -> None:
+    """An order marked delivered (here, or on the PrintDesk board) -> its customer gets the feedback link on WhatsApp, once.
+    Only orders delivered after this was switched on (weborders.feedback_since); needs the customer's phone number."""
+    since = db.setting("weborders.feedback_since")
+    if not since:
+        db.set_setting("weborders.feedback_since", str(time.time()))
+        return
+    now = time.time()
+    for o in db.q("SELECT o.id, o.code, o.delivered, c.name AS cname, c.phone AS cphone, w.name AS wname, w.phone AS wphone "
+                  "FROM orders o LEFT JOIN customers c ON c.id = o.customer_id LEFT JOIN web_orders w ON w.order_id = o.id "
+                  "WHERE o.status = 'delivered' AND o.delivered > ? AND o.delivered < ?", (float(since), now - FEEDBACK_AFTER)):
+        if db.setting(f"feedback.sent.{o['id']}"):
+            continue
+        to = phone(o["wphone"] or o["cphone"] or "")
+        if len(to) < 10:
+            db.set_setting(f"feedback.sent.{o['id']}", "no number")
+            db.event(WHO, "feedback", f"{o['code']}: no phone number, so no feedback request was sent", f"order:{o['id']}")
+            continue
+        if _send(to, feedback_text(o["wname"] or o["cname"], o["code"])):
+            db.set_setting(f"feedback.sent.{o['id']}", str(now))
+            db.event(WHO, "feedback", f"Sent {o['wname'] or o['cname']} the feedback link on WhatsApp ({o['code']} was delivered)", f"order:{o['id']}")
 
 
 def _enquiries() -> None:

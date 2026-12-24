@@ -15,8 +15,11 @@ import urllib.request
 log = logging.getLogger("batsy.hosts")
 
 _lock = threading.Lock()
-_state = {"t": 0.0, "best": None}
+_state = {"t": 0.0, "best": None, "has": True, "slow_until": 0.0}
+WAIT_LOCAL = 25      # seconds the local model gets when a hosted model can answer instead
+SLOW_FOR = 300       # after it ran out of time, nothing waits for it for five minutes (the HP shares 7 GB with n8n, WhatsApp and the slicer)
 CHECK_EVERY = 15
+CHECK_EVERY_NONE = 120   # no host has the model at all: look again every two minutes (someone may pull it), not every call
 
 
 def hosts(cfg) -> list[str]:
@@ -41,15 +44,18 @@ def best(cfg) -> str:
     """The first host (in order) that's up and has the model. Checked at most every 15 s."""
     now = time.time()
     with _lock:
-        if _state["best"] and now - _state["t"] < CHECK_EVERY:
+        if _state["best"] and now - _state["t"] < (CHECK_EVERY if _state["has"] else CHECK_EVERY_NONE):
             return _state["best"]
     model = cfg.get("local.model")
     hs = hosts(cfg)
-    pick = next((h for h in hs if _up(h, model)), hs[-1])
+    found = next((h for h in hs if _up(h, model)), None)
+    pick = found or hs[-1]
     with _lock:
         if pick != _state["best"]:
             log.info("local model now on %s", pick)
-        _state.update(t=now, best=pick)
+        if bool(found) != _state["has"]:
+            log.warning("local model %s is %s", model, "back" if found else "not on any host: using the hosted models")
+        _state.update(t=now, best=pick, has=bool(found))
     return pick
 
 
@@ -61,6 +67,7 @@ def failed(cfg) -> None:
     """A request to the current host just failed: look again next time instead of waiting 15 s."""
     with _lock:
         _state["t"] = 0.0
+        _state["has"] = True   # (look properly, not the two-minute rest)
 
 
 def prepare_chat(body: dict) -> dict:
@@ -70,25 +77,72 @@ def prepare_chat(body: dict) -> dict:
 
 
 def open_chat(cfg, body: dict, timeout: int = 300):
-    """POST /api/chat to the best host; if the HP fails, once more on this laptop. Returns the open response."""
+    """POST /api/chat to the best host; if the HP fails, once more on this laptop; if the local model is gone altogether
+    (no Ollama, model not pulled: HTTP 404), the same question goes to the hosted models and the answer comes back in the
+    same shape, so nothing that asks the local AI just stops working. Returns the open response."""
     import json
     import urllib.error
 
     body = prepare_chat(body)
     base, own = best(cfg), cfg.get("local.url").rstrip("/")
+    if not _state["has"] or time.time() < _state["slow_until"]:   # no host has the model / it was too slow just now: straight to the hosted models
+        hosted = _hosted(body, RuntimeError("the local model isn't available" if not _state["has"] else "the local model is slow right now"))
+        if hosted is not None:
+            return hosted
+    try:
+        from batsy import groq
+
+        if groq.ready():
+            timeout = min(timeout, WAIT_LOCAL)   # a hosted model is there as the other option: don't wait a minute for this one
+    except Exception:
+        pass
     if "keep_alive" in body:  # the HP keeps it loaded for good; this laptop only for a while (its RAM)
         body = {**body, "keep_alive": -1 if base != own else cfg.get("local.keep_alive")}
     try:
-        return urllib.request.urlopen(urllib.request.Request(base + "/api/chat", data=json.dumps(body).encode(),
-                                      headers={"Content-Type": "application/json"}), timeout=timeout)
-    except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
-        if base == own:
+        try:
+            return urllib.request.urlopen(urllib.request.Request(base + "/api/chat", data=json.dumps(body).encode(),
+                                          headers={"Content-Type": "application/json"}), timeout=timeout)
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+            if base == own:
+                raise
+            log.warning("local model on %s failed (%s): using this laptop", base, e)
+            failed(cfg)
+            body = {**body, "keep_alive": cfg.get("local.keep_alive")} if "keep_alive" in body else body
+            return urllib.request.urlopen(urllib.request.Request(own + "/api/chat", data=json.dumps(body).encode(),
+                                          headers={"Content-Type": "application/json"}), timeout=timeout)
+    except Exception as e:
+        if isinstance(e, (TimeoutError, OSError)) and "timed out" in str(e).lower():
+            _state["slow_until"] = time.time() + SLOW_FOR
+            log.warning("local model too slow: hosted models for the next %d minutes", SLOW_FOR // 60)
+        hosted = _hosted(body, e)
+        if hosted is None:
             raise
-        log.warning("local model on %s failed (%s): using this laptop", base, e)
-        failed(cfg)
-        body = {**body, "keep_alive": cfg.get("local.keep_alive")} if "keep_alive" in body else body
-        return urllib.request.urlopen(urllib.request.Request(own + "/api/chat", data=json.dumps(body).encode(),
-                                      headers={"Content-Type": "application/json"}), timeout=timeout)
+        return hosted
+
+
+def _hosted(body: dict, why: Exception):
+    """The local model is unavailable: answer from the hosted models (Groq), shaped like Ollama's reply."""
+    import io
+    import json
+
+    try:
+        from batsy import groq
+
+        if not groq.ready():
+            return None
+        msgs = [{"role": m.get("role", "user"), "content": str(m.get("content") or "")} for m in body.get("messages", [])
+                if m.get("role") in ("system", "user", "assistant")]
+        if body.get("format") == "json" and msgs:
+            msgs[-1] = {**msgs[-1], "content": msgs[-1]["content"] + "\n\nReply with only a JSON object."}
+        text, _ = groq.chat(msgs, max_tokens=min(int((body.get("options") or {}).get("num_predict") or 400), 800))
+        if not text:
+            return None
+        log.warning("local model unavailable (%s): answered by the hosted model", why)
+        line = json.dumps({"model": "hosted", "message": {"role": "assistant", "content": text}, "done": True})
+        return io.BytesIO(line.encode() + b"\n")
+    except Exception:
+        log.exception("hosted fallback failed")
+        return None
 
 
 # --- you first: background jobs step aside while you're talking to Batsy ---------------------------------------

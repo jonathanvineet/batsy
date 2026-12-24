@@ -398,3 +398,20 @@ input, textarea, select { background: rgba(255, 255, 255, .07) !important; borde
 .msg.you .b { background: rgba(255, 90, 42, .22) !important; border: 1px solid rgba(255, 90, 42, .6) !important; }
 .msg.note .b { background: rgba(20, 17, 15, .6) !important; border: 1px solid var(--line) !important; font: 500 .85rem var(--mono); }
 .msg .meta, .msg small { color: var(--dim); font: 500 .68rem var(--mono); letter-spacing: .06em; }
+
+/* research */
+.rdot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; background: var(--line); } .rdot.running { background: var(--accent); animation: rpulse 1.2s infinite; } .rdot.failed { background: var(--bad); }
+@keyframes rpulse { 50% { opacity: .3; } }
+.rtext p { margin: 0 0 12px; } .rtext p:last-child { margin: 0; }
+.rlist { margin: 0; padding-left: 20px; display: grid; gap: 10px; } .rlist li::marker { color: var(--faint); } .rlist sup a { text-decoration: none; margin-left: 2px; }
+.rsrc { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; } .rsrc li { display: grid; grid-template-columns: 26px 1fr; }
+.rbar { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; margin-top: 10px; } .rbar b { display: block; height: 100%; width: 35%; background: var(--accent); animation: rslide 1.6s infinite ease-in-out; }
+@keyframes rslide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+.rmap { position: relative; height: clamp(320px, 62vh, 520px); border-radius: 14px; border: 1px solid var(--line); overflow: hidden; touch-action: none; background: radial-gradient(90% 90% at 50% 40%, #151922, #0b0d12); }
+.rmap svg { width: 100%; height: 100%; display: block; }
+.rmap .edge { stroke: #394152; stroke-width: 1.2; transition: opacity .15s; } .rmap .elabel { fill: var(--dim); font-size: 11px; text-anchor: middle; opacity: 0; pointer-events: none; paint-order: stroke; stroke: #0b0d12; stroke-width: 4px; }
+.rmap .node { transition: opacity .15s; } .rmap .node circle { stroke: #0b0d12; stroke-width: 2.5; } .rmap .node text { fill: #d9dbe2; font-size: 13px; pointer-events: none; paint-order: stroke; stroke: #0b0d12; stroke-width: 4px; }
+.rmap .node.core text { font: 700 18px var(--display); fill: var(--text); }
+.rmap.hov .node:not(.hl) { opacity: .22; } .rmap.hov .edge:not(.hl) { opacity: .1; } .rmap .edge.hl { stroke: var(--accent); opacity: 1; } .rmap .elabel.hl { opacity: 1; }
+.rnomap { position: absolute; inset: 0; z-index: 2; display: grid; place-content: center; justify-items: center; gap: 10px; }
+.rlegend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: .85rem; color: var(--dim); } .rlegend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }

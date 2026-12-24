@@ -29,6 +29,12 @@ MAC = {"idle": None, "t": 0.0}
 _lock = threading.Lock()
 
 
+def _dark() -> bool:
+    """Evening, night or early morning: coming in, the room light should come on even if it was off when he left."""
+    h = time.localtime().tm_hour
+    return h >= 18 or h < 6
+
+
 def away() -> bool:
     return bool(STATE["away"])
 
@@ -150,15 +156,21 @@ def _lights(app, on: bool) -> None:
             if not ledlamp.configured(app.cfg):
                 return
             if not on:  # the neon lamp never answers: always off (it may have been switched on from its own app)
-                STATE["lamp_before"] = dict(ledlamp._state())  # its effect / colour, to bring back exactly
+                st = dict(ledlamp._state())
+                if not STATE.get("lamp_pending"):  # (a second "away" while still away saw it already off, and forgot it had been on)
+                    STATE["lamp_was_on"] = bool(st.get("on"))
+                    STATE["lamp_before"] = st  # its effect / colour, to bring back exactly
+                    STATE["lamp_pending"] = True
                 for attempt in range(3):
                     err = ledlamp.power(app.cfg, False)
                     log.info("LED lamp off%s", f": {err} (try {attempt + 1})" if err else "")
                     if not err:
                         break
                     time.sleep(5)
-            else:
-                err = entrance(app, STATE.get("lamp_before"))
+            elif STATE.get("lamp_was_on") or _dark():  # (the neon lamp is the room light: coming in after dark, it comes on)
+                STATE["lamp_pending"] = False
+                # (it was off: just on, not its old colour)
+                err = entrance(app, (STATE.get("lamp_before") or {}) if STATE.get("lamp_was_on") else None)
                 log.info("LED lamp on%s", f": {err}" if err else "")
         except Exception as e:
             log.info("LED lamp: %s", e)
