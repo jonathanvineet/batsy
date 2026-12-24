@@ -27,7 +27,7 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
     /// Your usual signal at the desk (dBm). Starts at -65, then follows you while you work here.
     private var home: Double {
         get { UserDefaults.standard.object(forKey: "proximity.home") as? Double ?? -65 }
-        set { UserDefaults.standard.set(min(-45, max(-80, newValue)), forKey: "proximity.home") }
+        set { UserDefaults.standard.set(min(-58, max(-80, newValue)), forKey: "proximity.home") }  // (close to the Mac must not raise the bar)
     }
 
     var summary: String {
@@ -118,7 +118,10 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
         case .here:
             if Self.idle < 60, let lv { home = home * 0.995 + lv * 0.005 }  // working here: this is your desk level
             if silent || far { next = .left }
-        case .left: if near { next = .here }
+        case .left:  // coming back is quick: the last 3 s clearly in the room (gone, it's ~-80 or silent)
+            let last = packets.filter { now.timeIntervalSince($0.t) <= 3 }.map(\.v).sorted()
+            let back = last.count >= 2 && last[last.count / 2] >= home - 8
+            if near || back { next = .here }
         }
         if next != state {
             state = next
