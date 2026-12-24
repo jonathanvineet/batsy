@@ -236,6 +236,7 @@ struct SettingsView: View {
     @State private var spaceCorner = Prefs.spaceCorner
     @State private var phonePresence = Prefs.phonePresence
     @State private var phoneBlackout = Prefs.phoneBlackout
+    @State private var phoneQuick = Prefs.phoneQuick
     @State private var excluded = Prefs.excluded.joined(separator: "\n")
     @State private var test = ""
     @State private var atLogin = SMAppService.mainApp.status == .enabled
@@ -315,6 +316,9 @@ struct SettingsView: View {
                     .onChange(of: phonePresence) { _, v in Prefs.phonePresence = v }
                 Toggle("…and black out the screens (this Mac and the laptop), back on when I return", isOn: $phoneBlackout)
                     .onChange(of: phoneBlackout) { _, v in Prefs.phoneBlackout = v }
+                    .disabled(!phonePresence)
+                Toggle("Quick (reacts in seconds; for testing, a quiet phone can trip it)", isOn: $phoneQuick)
+                    .onChange(of: phoneQuick) { _, v in Prefs.phoneQuick = v }
                     .disabled(!phonePresence)
                 Text("Pick your phone once in the menu → Phone proximity test…. Nothing locks, and it never counts you away while you're using this Mac.")
                     .font(.caption).foregroundStyle(.secondary)

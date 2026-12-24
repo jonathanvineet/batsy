@@ -14,7 +14,7 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
     private(set) var state = State.unknown
     private var central: CBCentralManager?
     private var packets: [(t: Date, v: Double)] = []
-    private var lastHeard = Date.distantPast
+    private var lastHeard = Date()  // (from the start: "not heard yet" only counts once it's been long enough)
     private var belowSince: Date?
     private var nearSince: Date?
     private var timer: Timer?
@@ -58,10 +58,16 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
     }
     private var awaySince = Date()
 
+    // Careful: steady, ignores short trips. Quick (for testing): reacts in seconds, but a quiet phone can trip it.
+    private var silentAfter: Double { Prefs.phoneQuick ? 8 : 75 }
+    private var farFor: Double { Prefs.phoneQuick ? 4 : 30 }
+    private var nearFor: Double { Prefs.phoneQuick ? 2 : 6 }
+    private var window: Double { Prefs.phoneQuick ? 4 : 20 }
+
     func start() {
         if central == nil { central = CBCentralManager(delegate: self, queue: .main) }
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.evaluate() }
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.evaluate() }
     }
 
     func centralManagerDidUpdateState(_ c: CBCentralManager) {
@@ -83,8 +89,8 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
 
     /// The median of the last 20 s (nil with fewer than 2 heard): steadier than any single reading.
     private func level(_ now: Date) -> Double? {
-        let vs = packets.filter { now.timeIntervalSince($0.t) <= 20 }.map(\.v).sorted()
-        return vs.count >= 2 ? vs[vs.count / 2] : nil
+        let vs = packets.filter { now.timeIntervalSince($0.t) <= window }.map(\.v).sorted()
+        return vs.count >= (Prefs.phoneQuick ? 1 : 2) ? vs[vs.count / 2] : nil
     }
 
     /// Seconds since a key or the mouse on this Mac.
@@ -105,7 +111,7 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
         if let want = unsent, now.timeIntervalSince(lastTry) >= 10 { report(want) }
 
         // near: at (or close to) your desk level
-        if let lv, lv >= home - 7, recent >= 2 {
+        if let lv, lv >= home - 7, recent >= (Prefs.phoneQuick ? 1 : 2) {
             nearSince = nearSince ?? now
         } else {
             nearSince = nil
@@ -120,14 +126,14 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
         switch state {
         case .unknown:  // first look: here quietly; away (the app started with you gone) counts as leaving
             if let n = nearSince, now.timeIntervalSince(n) >= 4 { state = .here; Self.note("start: here"); report(true) }
-            else if now.timeIntervalSince(lastHeard) > 75 && !using { leave("not heard since the app started") }
+            else if now.timeIntervalSince(lastHeard) > silentAfter && !using { leave("not heard since the app started") }
         case .here:
             if using, let lv { home = home * 0.995 + lv * 0.005 }  // at the Mac, working: this is your desk level
-            let silent = now.timeIntervalSince(lastHeard) > 75
-            let far = belowSince.map { now.timeIntervalSince($0) >= 30 } ?? false
-            if (silent || far) && !using { leave(silent ? "not heard for 75 s" : "signal well below your desk level") }
+            let silent = now.timeIntervalSince(lastHeard) > silentAfter
+            let far = belowSince.map { now.timeIntervalSince($0) >= farFor } ?? false
+            if (silent || far) && !using { leave(silent ? "not heard for \(Int(silentAfter)) s" : "signal well below your desk level") }
         case .away:
-            if let n = nearSince, now.timeIntervalSince(n) >= 6 { arrive("phone is back") }
+            if let n = nearSince, now.timeIntervalSince(n) >= nearFor { arrive("phone is back") }
             else if macIdle < 3 { arrive("you touched the Mac") }
         }
     }

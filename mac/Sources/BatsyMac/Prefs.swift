@@ -46,6 +46,11 @@ enum Prefs {
         get { d.object(forKey: "phoneBlackout") as? Bool ?? true }
         set { d.set(newValue, forKey: "phoneBlackout") }
     }
+    /// Quick: react to the phone leaving in seconds (testing). Off: the careful timing (75 s / 30 s).
+    static var phoneQuick: Bool {
+        get { d.bool(forKey: "phoneQuick") }
+        set { d.set(newValue, forKey: "phoneQuick") }
+    }
     /// Resting the mouse in the top-right corner opens Batsy Space.
     static var spaceCorner: Bool {
         get { d.object(forKey: "spaceCorner") as? Bool ?? true }

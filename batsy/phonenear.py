@@ -2,7 +2,7 @@
 Batsy here (POST /api/mac/presence {here}) when the phone leaves the Mac or comes back.
 
   left     he's away: Batsy keeps quiet on its own initiative (the same as the camera not seeing him), and the
-           laptop's screen and cockpit go dark. Never while someone is using the laptop (a key or the mouse in the
+           laptop's screen and cockpit go dark, and the room light goes off (back on when he returns, if it was on). Never while someone is using the laptop (a key or the mouse in the
            last minute) or the camera saw him in the last two minutes: then the phone was left elsewhere, not him.
   back     the laptop's screen comes on, the cockpit opens, and Batsy welcomes him back (with what he missed)
 
@@ -16,7 +16,7 @@ import time
 
 log = logging.getLogger("batsy.phonenear")
 
-STATE = {"away": False, "since": 0.0, "dev": "", "dark": False}
+STATE = {"away": False, "since": 0.0, "dev": "", "dark": False, "light_was_on": False}
 _lock = threading.Lock()
 
 
@@ -46,6 +46,22 @@ def _screen(on: bool) -> bool:
         r = subprocess.run(["xset", "dpms", "force", "on" if on else "off"], capture_output=True, timeout=10)
         return r.returncode == 0
     return False
+
+
+def _light(app, on: bool | None = None) -> bool | None:
+    """The room light (home.lights, the first one): its state, or set it. None: no light, or it didn't answer."""
+    try:
+        from batsy import home
+
+        ls = home.lights(app.cfg)
+        if not ls:
+            return None
+        if on is None:
+            return ls[0].state()
+        return ls[0].set(on)
+    except Exception as e:
+        log.debug("light: %s", e)
+        return None
 
 
 def _someone_here(app) -> str:
@@ -89,6 +105,9 @@ def update(app, here: bool, dev: str = "mac") -> dict:
                 except Exception as e:
                     log.debug("cockpit close: %s", e)
                 dark = _screen(False)
+                STATE["light_was_on"] = bool(_light(app))
+                if STATE["light_was_on"]:
+                    _light(app, False)
             STATE["dark"] = dark
             return {"ok": True, "away": True, "dark": dark}
         if not was:
@@ -106,6 +125,8 @@ def update(app, here: bool, dev: str = "mac") -> dict:
         except Exception as e:
             log.debug("cockpit open: %s", e)
     STATE["dark"] = False
+    if STATE.pop("light_was_on", False):  # the light comes back only if it was on when he left
+        _light(app, True)
     pr = getattr(app, "presence", None)
     if gone >= 120 and pr is not None and hasattr(pr, "_greet"):
         threading.Thread(target=pr._greet, args=(gone,), daemon=True, name="phone-greet").start()
