@@ -84,17 +84,69 @@ def _laptop_idle():
         return None
 
 
-def _light(app, on=None):
-    try:
-        from batsy import home
+def _lights(app, on: bool) -> None:
+    """The room light (home.lights, its ESP32 is slow on Wi-Fi) and the LED lamp. Leaving: both off, remembering what
+    was on (a light that doesn't answer counts as on: switch it off anyway). Back: what was on comes back on."""
+    def run():
+        try:
+            from batsy import home
 
-        ls = home.lights(app.cfg)
-        if not ls:
-            return None
-        return ls[0].state() if on is None else ls[0].set(on)
-    except Exception as e:
-        log.debug("light: %s", e)
-        return None
+            ls = home.lights(app.cfg)
+        except Exception:
+            ls = []
+        for l in ls[:1]:
+            for attempt in range(3):
+                try:
+                    if not on:
+                        was = l.state()
+                        if attempt == 0:
+                            STATE["light_was_on"] = was is not False
+                        if was is False:
+                            log.info("light: already off")
+                            break
+                        got = l.set(False)
+                    else:
+                        if not STATE.get("light_was_on"):
+                            break
+                        got = l.set(True)
+                    if got is on:
+                        log.info("light %s", "on" if on else "off")
+                        break
+                    log.info("light didn't answer (try %d)", attempt + 1)
+                except Exception as e:
+                    log.info("light: %s (try %d)", e, attempt + 1)
+                time.sleep(3)
+        try:
+            from batsy import ledlamp
+
+            if ledlamp.configured(app.cfg):
+                if not on:  # the neon lamp never answers: always off (it may have been switched on from its own app)
+                    st = dict(ledlamp._state())
+                    STATE["lamp_was_on"] = bool(st.get("on"))
+                    STATE["lamp_before"] = st  # its effect / colour, to bring back exactly
+                    for attempt in range(3):
+                        err = ledlamp.power(app.cfg, False)
+                        log.info("LED lamp off%s", f": {err} (try {attempt + 1})" if err else "")
+                        if not err:
+                            break
+                        time.sleep(5)
+                elif STATE.get("lamp_was_on"):
+                    st = STATE.get("lamp_before") or {}
+                    if st.get("ambient") and st.get("scene"):
+                        err = ledlamp.scene(app.cfg, st["scene"])
+                    elif st.get("ambient"):
+                        err = ledlamp.ambient(app.cfg, None, st.get("level"), st.get("fade"), st.get("scene"))
+                    elif st.get("mode"):
+                        err = ledlamp.set_effect(app.cfg, st["mode"])
+                    elif st.get("rgb"):
+                        err = ledlamp.set_colour(app.cfg, tuple(st["rgb"]), st.get("level"))
+                    else:
+                        err = ledlamp.power(app.cfg, True)
+                    log.info("LED lamp on%s", f": {err}" if err else "")
+        except Exception as e:
+            log.info("LED lamp: %s", e)
+
+    threading.Thread(target=run, daemon=True, name="away-lights").start()
 
 
 def _black(app, on: bool) -> None:
@@ -116,9 +168,7 @@ def _go(app, why: str) -> None:
     STATE.update(away=True, since=time.time())
     log.info("away (%s): screens black", why)
     _black(app, True)
-    STATE["light_was_on"] = bool(_light(app))
-    if STATE["light_was_on"]:
-        _light(app, False)
+    _lights(app, False)
 
 
 def _back(app, why: str) -> None:
@@ -128,8 +178,7 @@ def _back(app, why: str) -> None:
     if HOME["home"] is False:
         HOME["home"] = None  # (so "left home" doesn't send him away again straight after)
     _black(app, False)
-    if STATE.pop("light_was_on", False):
-        _light(app, True)
+    _lights(app, True)
     pr = getattr(app, "presence", None)
     if gone >= 120 and pr is not None and hasattr(pr, "_greet"):
         threading.Thread(target=pr._greet, args=(gone,), daemon=True, name="back-greet").start()
