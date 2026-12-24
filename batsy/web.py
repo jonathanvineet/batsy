@@ -677,6 +677,15 @@ def remote_action(app, body: dict) -> dict:
         from batsy import roomwatch
 
         return roomwatch.from_home(app, bool(body.get("home")))
+    if a == "entrance":  # try the coming-back light now: {effect, seconds} to try one before setting it
+        from batsy import ledlamp, roomwatch
+
+        if not ledlamp.configured(app.cfg):
+            return {"ok": False, "say": "No lamp is set up."}
+        roomwatch.set_entrance(body.get("effect"), body.get("seconds"))
+        threading.Thread(target=roomwatch.entrance, args=(app, dict(ledlamp._state())), daemon=True).start()
+        n, secs = roomwatch._entrance_cfg(app)
+        return {"ok": True, "say": f"Entrance: effect {n} for {secs:g} s, then on." if n else "Entrance: straight on (no effect chosen)."}
     if a == "forget_screen":  # wipe what Batsy kept from watching the Mac's / PC's screen
         from batsy import macapi
 

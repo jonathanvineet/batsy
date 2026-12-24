@@ -84,37 +84,82 @@ def _laptop_idle():
         return None
 
 
+def _entrance_cfg(app) -> tuple[int, float]:
+    """The chosen running-light effect and how long it plays: set by trying them (web remote "entrance"), saved in
+    DATA_DIR/entrance.json; [presence] entrance_effect / entrance_seconds otherwise."""
+    import json
+
+    from batsy.config import DATA_DIR
+
+    try:
+        d = json.loads((DATA_DIR / "entrance.json").read_text())
+    except (OSError, ValueError):
+        d = {}
+    return int(d.get("effect", _cfg(app, "entrance_effect", 0)) or 0), float(d.get("seconds", _cfg(app, "entrance_seconds", 4)))
+
+
+def set_entrance(effect=None, seconds=None) -> None:
+    import json
+
+    from batsy.config import DATA_DIR
+
+    f = DATA_DIR / "entrance.json"
+    try:
+        d = json.loads(f.read_text())
+    except (OSError, ValueError):
+        d = {}
+    if effect is not None:
+        d["effect"] = int(effect)
+    if seconds is not None:
+        d["seconds"] = float(seconds)
+    f.write_text(json.dumps(d))
+
+
+def entrance(app, st: dict | None = None) -> str | None:
+    """Coming back: the dramatic way in. The lamp's running-light effect ([presence] entrance_effect, one of its
+    built-in effects by number: it lights one stretch running the length of the strip) for entrance_seconds, then
+    the light comes on: what it was showing before (st), or simply on. None when it worked, else what went wrong."""
+    from batsy import ledlamp
+
+    n, secs = _entrance_cfg(app)
+    if n > 0:
+        err = ledlamp.set_effect(app.cfg, n)
+        if err:
+            log.info("entrance effect %d: %s", n, err)
+        else:
+            time.sleep(secs)
+    st = st or {}
+    if st.get("on") and st.get("ambient") and st.get("scene"):
+        return ledlamp.scene(app.cfg, st["scene"])
+    if st.get("on") and st.get("ambient"):
+        return ledlamp.ambient(app.cfg, None, st.get("level"), st.get("fade"), None)
+    if st.get("on") and st.get("mode") and st["mode"] != n:
+        return ledlamp.set_effect(app.cfg, st["mode"])
+    if st.get("on") and st.get("rgb"):
+        return ledlamp.set_colour(app.cfg, tuple(st["rgb"]), st.get("level"))
+    return ledlamp.power(app.cfg, True)
+
+
 def _lights(app, on: bool) -> None:
-    """The neon lamp. Leaving: off (always: it may have been switched on from its own app). Back: exactly what it
-    was showing comes back, if it was on."""
+    """The neon lamp. Leaving: off (always: it may have been switched on from its own app). Back: the entrance,
+    then the light on (as it was, if it was on)."""
     def run():
         try:
             from batsy import ledlamp
 
-            if ledlamp.configured(app.cfg):
-                if not on:  # the neon lamp never answers: always off (it may have been switched on from its own app)
-                    st = dict(ledlamp._state())
-                    STATE["lamp_was_on"] = bool(st.get("on"))
-                    STATE["lamp_before"] = st  # its effect / colour, to bring back exactly
-                    for attempt in range(3):
-                        err = ledlamp.power(app.cfg, False)
-                        log.info("LED lamp off%s", f": {err} (try {attempt + 1})" if err else "")
-                        if not err:
-                            break
-                        time.sleep(5)
-                elif STATE.get("lamp_was_on"):
-                    st = STATE.get("lamp_before") or {}
-                    if st.get("ambient") and st.get("scene"):
-                        err = ledlamp.scene(app.cfg, st["scene"])
-                    elif st.get("ambient"):
-                        err = ledlamp.ambient(app.cfg, None, st.get("level"), st.get("fade"), st.get("scene"))
-                    elif st.get("mode"):
-                        err = ledlamp.set_effect(app.cfg, st["mode"])
-                    elif st.get("rgb"):
-                        err = ledlamp.set_colour(app.cfg, tuple(st["rgb"]), st.get("level"))
-                    else:
-                        err = ledlamp.power(app.cfg, True)
-                    log.info("LED lamp on%s", f": {err}" if err else "")
+            if not ledlamp.configured(app.cfg):
+                return
+            if not on:  # the neon lamp never answers: always off (it may have been switched on from its own app)
+                STATE["lamp_before"] = dict(ledlamp._state())  # its effect / colour, to bring back exactly
+                for attempt in range(3):
+                    err = ledlamp.power(app.cfg, False)
+                    log.info("LED lamp off%s", f": {err} (try {attempt + 1})" if err else "")
+                    if not err:
+                        break
+                    time.sleep(5)
+            else:
+                err = entrance(app, STATE.get("lamp_before"))
+                log.info("LED lamp on%s", f": {err}" if err else "")
         except Exception as e:
             log.info("LED lamp: %s", e)
 
