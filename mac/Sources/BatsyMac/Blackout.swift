@@ -21,6 +21,7 @@ final class Blackout {
             w.level = .screenSaver
             w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
             w.isReleasedWhenClosed = false
+            w.alphaValue = 1
             w.setFrame(screen.frame, display: true)
             w.orderFrontRegardless()
             windows.append(w)
@@ -37,12 +38,21 @@ final class Blackout {
         }
     }
 
+    /// The black lifts slowly (3 s), and the mouse and keys are yours straight away while it does.
     private func hide() {
         guard !windows.isEmpty else { return }
         watch?.invalidate()
         watch = nil
-        windows.forEach { $0.orderOut(nil) }
+        let going = windows
         windows = []
         NSCursor.unhide()
+        going.forEach { $0.ignoresMouseEvents = true }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 3
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            going.forEach { $0.animator().alphaValue = 0 }
+        }, completionHandler: {
+            going.forEach { $0.orderOut(nil) }
+        })
     }
 }

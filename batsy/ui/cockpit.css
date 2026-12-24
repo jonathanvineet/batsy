@@ -360,5 +360,8 @@ html { background: #0d0c0a !important; } body { background: transparent !importa
 #holo { width: 100%; height: 100%; display: block; }
 
 /* --- away (roomwatch.py): nothing but black; the display stays on --- */
-body.blackout { background: #000 !important; cursor: none; }
-body.blackout > * { visibility: hidden !important; }
+/* a black sheet over everything: on at once when he leaves, lifting slowly (3 s) when he's back */
+body::after { content: ""; position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; z-index: 2147483647;
+  transition: opacity 3s ease-in-out; }
+body.blackout::after { opacity: 1; transition: none; }
+body.blackout { cursor: none; }
