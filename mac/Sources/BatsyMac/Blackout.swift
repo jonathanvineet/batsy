@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.pwr_mgt
 
 /// You're away (batsy/roomwatch.py decided): a plain black picture over every screen. The display itself stays on,
 /// nothing sleeps or locks. Touch a key or the mouse and it lifts at once, and Batsy hears you're back.
@@ -7,6 +8,7 @@ final class Blackout {
     private var windows: [NSWindow] = []
     private var watch: Timer?
     private var shownAt = Date()
+    private var awake: IOPMAssertionID = 0  // the display stays on (black) while you're away: no sleep, so it fades back in
 
     func set(_ on: Bool) { on ? show() : hide() }
 
@@ -28,6 +30,10 @@ final class Blackout {
         }
         NSCursor.hide()
         shownAt = Date()
+        if awake == 0 {
+            IOPMAssertionCreateWithName(kIOPMAssertionTypeNoDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                        "Batsy: away, the screen is black" as CFString, &awake)
+        }
         watch = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self else { return }
             // touched since it went black: lift it now and tell Batsy straight away (it lifts the laptop's too)
@@ -45,6 +51,7 @@ final class Blackout {
         watch = nil
         let going = windows
         windows = []
+        if awake != 0 { IOPMAssertionRelease(awake); awake = 0 }
         NSCursor.unhide()
         going.forEach { $0.ignoresMouseEvents = true }
         NSAnimationContext.runAnimationGroup({ ctx in

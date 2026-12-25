@@ -118,7 +118,8 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
         case .unknown: next = near ? .here : (silent ? .left : .unknown)
         case .here:
             if Self.idle < 60, let lv { home = home * 0.995 + lv * 0.005 }  // working here: this is your desk level
-            if silent || far { next = .left }
+            // just back: a minute before it can count as gone again (the readings from while away still linger)
+            if (silent || far) && now.timeIntervalSince(since) >= 60 { next = .left }
         case .left:  // coming back is quick: the last 3 s clearly in the room (gone, it's ~-80 or silent)
             // (checked on every packet: two in the last 2 s near desk level, or one clearly at the desk)
             let last = packets.filter { now.timeIntervalSince($0.t) <= 2 }.map(\.v).sorted()
@@ -128,6 +129,9 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
         if next != state {
             state = next
             since = now
+            belowSince = nil
+            nearSince = nil
+            if next == .here { packets.removeAll { now.timeIntervalSince($0.t) > 2 } }  // forget the far-away readings
             Self.note("phone \(next.rawValue)" + (next == .left ? (silent ? " (not heard for 75 s)" : " (signal well below your desk level)") : ""))
             send()
         } else if now.timeIntervalSince(lastSent) >= 10 {

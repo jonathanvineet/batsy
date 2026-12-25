@@ -187,10 +187,26 @@ class Cockpit:
         """He's away (roomwatch.py): pure black over everything, the display itself stays on. Off: the black lifts
         (the cockpit stays if it was open, as after any time away)."""
         self.dark = on
+        self._stay_awake(on)
         if on and not self.visible:
             self.open(force=True)
         self.send("blackout", on=on)
         log.info("cockpit: blackout %s", "on" if on else "off")
+
+    _awake = None
+
+    def _stay_awake(self, on: bool) -> None:
+        """While it's black, GNOME mustn't switch the display off by itself (after its idle minutes): then coming
+        back would just snap on instead of fading in. The display stays on showing black; released when he's back."""
+        import shutil
+
+        if on and self._awake is None and shutil.which("gnome-session-inhibit"):
+            self._awake = subprocess.Popen(["gnome-session-inhibit", "--inhibit", "idle", "--reason",
+                                            "Batsy: away, the screen is black", "sleep", "43200"],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif not on and self._awake is not None:
+            self._awake.terminate()
+            self._awake = None
 
     def open(self, force: bool = False, by_batsy: bool = False) -> None:
         if self.visible or not (force or self._allowed()):
@@ -300,6 +316,7 @@ class Cockpit:
                     self.end_night("you touched the laptop")
                     if getattr(self, "dark", False):  # away's black screen lifts at once (roomwatch hears it next)
                         self.dark = False
+                        self._stay_awake(False)
                         self.send("blackout", on=False)
                     if self.visible and not self.pinned():  # a model / camera / picture keeps the mouse for itself
                         live = getattr(self.app.overlay, "live", {}) or {}

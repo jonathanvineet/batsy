@@ -237,6 +237,8 @@ def tick(app) -> None:
         if HOME["home"] is False and time.time() - HOME["t"] < 30:
             _go(app, "you left home")
             return
+        if time.time() - STATE["since"] < 90 and STATE["since"]:  # just came back: not away again straight away
+            return
         limit = float(_cfg(app, "away_idle", 120))
         if PHONE["here"] is False and lap is not None and lap >= limit and (mac is None or mac >= limit):
             _go(app, f"phone left the room, nothing touched for {int(limit)} s")
