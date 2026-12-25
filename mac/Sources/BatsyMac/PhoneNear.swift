@@ -84,6 +84,7 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
         lastHeard = now
         packets.append((now, v))
         packets.removeAll { now.timeIntervalSince($0.t) > 120 }
+        if state == .left { evaluate() }  // coming back: react to this packet now, not at the next tick
     }
 
     /// The median of the last 20 s (nil with fewer than 2 heard): steadier than any single reading.
@@ -119,8 +120,9 @@ final class PhoneNear: NSObject, CBCentralManagerDelegate {
             if Self.idle < 60, let lv { home = home * 0.995 + lv * 0.005 }  // working here: this is your desk level
             if silent || far { next = .left }
         case .left:  // coming back is quick: the last 3 s clearly in the room (gone, it's ~-80 or silent)
-            let last = packets.filter { now.timeIntervalSince($0.t) <= 3 }.map(\.v).sorted()
-            let back = last.count >= 2 && last[last.count / 2] >= home - 8
+            // (checked on every packet: two in the last 2 s near desk level, or one clearly at the desk)
+            let last = packets.filter { now.timeIntervalSince($0.t) <= 2 }.map(\.v).sorted()
+            let back = (last.count >= 2 && last[last.count / 2] >= home - 8) || (last.last ?? -200) >= home - 2
             if near || back { next = .here }
         }
         if next != state {
