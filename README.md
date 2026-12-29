@@ -20,7 +20,7 @@ Log out and back in once so the Arduino serial-port permission (`dialout` group)
 | "Batsy, open Firefox and VS Code" | launches apps in the background |
 | "Batsy, set volume to 40 and pause the music" | `wpctl`, `playerctl` |
 | "Batsy, write a sketch that blinks pin 13 twice a second and upload it" | writes it, compiles, fixes errors, flashes, reads serial to check |
-| "Batsy, open the camera" | opens a live window showing your Lenovo webcam (no Claude call, no tokens) |
+| "Batsy, open the camera" | opens a live window showing the configured webcam (no Claude call, no tokens) |
 | "Batsy, what am I holding?" / "what colour is this?" | grabs one small frame from that window and answers |
 | "Batsy, close the camera" | closes the window |
 | "Batsy, play Blinding Lights by The Weeknd" / "play my Gym playlist" / "play something chill" | plays on your iPad's Spotify (no tokens) |

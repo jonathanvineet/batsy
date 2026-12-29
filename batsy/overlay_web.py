@@ -55,7 +55,7 @@ class Shell(QWidget):
         self.camera_path: str | None = None
         self.camera_mtime = 0.0
         self.camera_looking = None
-        self.cam_timer = QTimer(self, interval=100, timeout=self._camera_frame)
+        self.cam_timer = QTimer(self, interval=33, timeout=self._camera_frame)
         self.hide_timer = QTimer(self, singleShot=True, timeout=lambda: self._dismiss(notify=True))
         self.present.connect(self.show_3d)
 

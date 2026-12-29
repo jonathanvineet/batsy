@@ -11,7 +11,7 @@ Work through this top to bottom. Tick each box as you go. Every test says **what
 - [ ] Fedora Workstation (GNOME) 41 or newer, logged in to a normal desktop session
 - [ ] 8 GB RAM or more, about 6 GB free disk, internet connection
 - [ ] A microphone and speakers (a headset works best: Batsy won't hear itself)
-- [ ] Lenovo webcam plugged in (for the camera tests)
+- [ ] A V4L2 webcam connected (for the camera tests)
 - [ ] Claude Pro account (for Claude Code)
 - [ ] Optional: Spotify Premium plus the iPad with Spotify open; an Arduino board and USB cable; a few STL files and PDFs to try
 
@@ -132,12 +132,12 @@ Talk normally. Say **"Batsy"**, wait for the chime, then speak. Or say it all in
 - [ ] `pkill -f "batsy run --worker"` → within a few seconds Batsy says "Batsy online." again (the supervisor restarted it).
 - [ ] Suspend the laptop, wake it, say "Batsy" → it still hears you (the log may show "microphone reopened").
 
-### I. Camera (Lenovo webcam)
+### I. Camera (V4L2 webcam)
 - [ ] "Open the camera" → a "Batsy camera" window shows the live feed.
 - [ ] Hold up an object: "What am I holding?" → the frame flashes yellow and Claude describes it (about 8–15 s).
 - [ ] "Which component is this?" (hold an Arduino or resistor) → identified.
 - [ ] "Close the camera" → window closes.
-- [ ] Wrong camera? `batsy doctor` lists the cameras; set `[camera] device = N` in the config.
+- [ ] Wrong camera? `batsy doctor` lists the cameras; set `[camera] name = "..."` or `[camera] device = N` in the config.
 
 ### J. Screen questions
 - [ ] Put an error message on screen: "Read this error on my screen" → Claude explains it.

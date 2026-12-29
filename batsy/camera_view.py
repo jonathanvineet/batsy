@@ -5,8 +5,10 @@ Nothing is sent to Claude from here: when the user asks a question, the `look` t
 one frame. This avoids reopening the device, which V4L2 usually won't allow while it's in use.
 """
 import argparse
+import fcntl
 import os
 import signal
+import struct
 import sys
 import time
 from pathlib import Path
@@ -20,8 +22,25 @@ FLASH_PATH = RUN_DIR / "batsy-cam.flash"  # touched by `look` so the window show
 WINDOW = "Batsy camera"
 
 
-def find_camera(name_hint: str) -> int:
-    """Index of the capture node whose V4L2 name contains name_hint (e.g. 'lenovo'), else the first camera."""
+def _capture_info(num: int) -> tuple[bool, str]:
+    """Whether a V4L2 node captures frames and its driver (used to prefer hardware over loopback)."""
+    try:
+        fd = os.open(f"/dev/video{num}", os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            cap = bytearray(104)  # struct v4l2_capability
+            fcntl.ioctl(fd, 0x80685600, cap, True)  # VIDIOC_QUERYCAP
+            capabilities, device_caps = struct.unpack_from("=II", cap, 84)
+            flags = device_caps if capabilities & 0x80000000 else capabilities
+            driver = bytes(cap[:16]).split(b"\0", 1)[0].decode(errors="replace")
+            return bool(flags & (0x00000001 | 0x00001000)), driver  # VIDEO_CAPTURE / VIDEO_CAPTURE_MPLANE
+        finally:
+            os.close(fd)
+    except OSError:
+        return False, ""
+
+
+def find_camera(name_hint: str) -> int | None:
+    """Find a V4L2 capture node by name, else the first node that can actually provide frames."""
     nodes = []
     for dev in sorted(Path("/sys/class/video4linux").glob("video*"), key=lambda p: int(p.name[5:])):
         try:
@@ -29,12 +48,15 @@ def find_camera(name_hint: str) -> int:
             index = int((dev / "index").read_text().strip()) if (dev / "index").exists() else 0
         except (OSError, ValueError):
             continue
-        if index == 0:  # index 1+ are metadata nodes of the same camera
-            nodes.append((int(dev.name[5:]), name))
-    for num, name in nodes:
+        can_capture, driver = _capture_info(int(dev.name[5:]))
+        if index == 0 and can_capture:  # skip metadata and output-only loopback nodes
+            nodes.append((int(dev.name[5:]), name, driver))
+    # If both a real sensor and a virtual camera advertise capture, use the real sensor first.
+    nodes.sort(key=lambda item: (item[2].lower() == "v4l2 loopback", item[0]))
+    for num, name, _ in nodes:
         if name_hint and name_hint.lower() in name.lower():
             return num
-    return nodes[0][0] if nodes else 0
+    return nodes[0][0] if nodes else None
 
 
 def list_cameras() -> list[str]:
@@ -59,6 +81,8 @@ def main() -> None:
     import cv2  # imported here so the rest of Batsy works without opencv installed
 
     device = args.device if args.device is not None else find_camera(args.name)
+    if device is None:
+        sys.exit("No V4L2 capture camera found.")
     cap = cv2.VideoCapture(device, cv2.CAP_V4L2) if sys.platform.startswith("linux") else cv2.VideoCapture(device)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
@@ -76,7 +100,8 @@ def main() -> None:
     if not args.headless:
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
         cv2.resizeWindow(WINDOW, 960, 540)
-    save_every = 0.12 if args.headless else 0.4  # the overlay's live view needs a smoother feed
+    # The HUD polls every ~33 ms; keep its source fresh enough to use that rate.
+    save_every = 1 / 30 if args.headless else 0.4
     last_save = 0.0
     tmp = FRAME_PATH.with_suffix(".tmp.jpg")
     try:
